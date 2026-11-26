@@ -3,10 +3,11 @@
 ## Status
 
 Accepted, 2026-10-15, for the internal first slice of RT-022; extended 2026-11-07
-for bounded constructor introduction and explicit existing-field reuse, and
-2026-11-26 for authored partial declarations. Constructor chains, explicit
-parameter bindings, property presets and public host admission remain separate
-delivery gates.
+for bounded constructor introduction and explicit existing-field reuse,
+2026-11-26 for authored partial declarations, and 2026-11-27 for single-rooted
+acyclic `: this(...)` constructor chains in new-field introduction. Explicit
+parameter bindings, property presets, constructor chains during existing-field
+reuse, and public host admission remain separate delivery gates.
 
 ## Context
 
@@ -53,17 +54,34 @@ a compiling candidate cannot replace or upgrade its acquisition evidence.
 
 The initial supported closure is one internal sealed, nongeneric, top-level class
 with one or more authored partial declarations in the selected project (requiring
-`partial` on all declarations when split across multiple declarations) and one
-ordinary unchained, non-partial instance constructor. Every declaration must be
-authored with an unambiguous absolute Roslyn path in the selected project (no
-source-generated, linked/shared cross-project, primary-constructor, or base-list
-declarations), and it has no custom base type, interfaces or activation
-attributes.
+`partial` on all declarations when split across multiple declarations) and either
+one ordinary unchained, non-partial instance constructor or a single-rooted
+acyclic `: this(...)` chain of ordinary block-bodied, non-partial instance
+constructors (each without `: base()`, activation attributes, varargs,
+expression bodies, or optional/`params`/`ref` parameters). Every declaration
+must be authored with an unambiguous absolute Roslyn path in the selected
+project (no source-generated, linked/shared cross-project, primary-constructor,
+or base-list declarations), and it has no custom base type, interfaces or
+activation attributes.
 Declaration scanning and escape analysis evaluate all authored declarations in
 deterministic `(FilePath, SpanStart)` order, checking field-name collisions
-across every part and emitting unique file-qualified blocker identifiers across
-partial and caller documents. The field and constructor parameter are introduced
-into the authored declaration that owns the sole explicit constructor.
+across every part and constructor-parameter name collisions across every
+constructor, and emitting unique file-qualified blocker identifiers across
+partial and caller documents. Selected calls inside constructor initializers
+refuse atomically (`introduction.context`), while selected calls in ordinary
+forwarding constructor bodies rewrite alongside instance methods. Cyclic
+constructor chains (for example `CS0768`) render workspace completeness `Partial`
+and block atomically before closure mutation without a candidate. The private
+readonly field and first-statement assignment are introduced only into the root
+constructor's owning declaration; every constructor appends the dependency
+parameter, every forwarding `: this(...)` initializer forwards that parameter
+without duplicating the field assignment in its body, every explicit caller is
+rewired to its exact target overload, `SymbolFinder.FindReferencesAsync` admits
+consumer type hits only at admitted creations and admitted forwarding
+`this` initializers, and `VerifyAsync` emits `ConstructorForwarding` closure
+records anchored at each `ConstructorInitializerSyntax` while rejecting
+corrupted forwarding arguments, reader forwarding, duplicate assignments,
+parameter mismatches, or wrong caller overloads.
 The selected class must not declare its own destructor/finalizer: runtime
 finalization cannot be confined to the declared dependency lifetime. Refuse such
 types before constructing a candidate; no general finalizer or runtime lifetime
@@ -147,11 +165,11 @@ remain explicit declared preconditions, separate from compiler structural proof.
 
 Both planners remain internal and unwired from public hosts. The bounded case
 introduces no framework registrations, guessed dependencies or writer effects.
-Supported constructor chains for new dependency introduction remain pending under
-issue 153, as do version 2 explicit parameter/dependency bindings and the
-characterized UTC property preset. Later multi-dependency planning must share
-one original closure; this bounded reuse policy does not implement that
-extension.
+Constructor chains during explicit existing-field reuse, version 2 explicit
+parameter/dependency bindings, the characterized UTC property preset, and public
+host admission remain separate delivery gates under issue 153. Later
+multi-dependency planning must share one original closure; this bounded reuse
+policy does not implement that extension.
 Existing recipe consolidation and shared host exposure must pass admission
 policy; MCP remains plan-only. This contract introduces no durable apply or
 recovery mechanism.

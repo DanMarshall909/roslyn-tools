@@ -366,3 +366,22 @@ this native checkpoint.
   partial-constructor refusal, and single-file/partial-method/BaseList boundary coverage.
 - Complete `--full --lane all --configuration Release` ticket verification and fresh independent
   candidate review follow on the final combined code + test + ADR/doc candidate.
+
+## Constructor chains verification, 2026-11-27
+
+- Bounded single-rooted acyclic `: this(...)` constructor-chain support for new-field dependency
+  introduction verified through Flo run `20261126230250859-143ad705` (runtime `62b39a85a71c`),
+  reaching complete checkpoint `83BA4217DB87E3330EB210009BE7C0887EB20E1DCA5C1BC212CDCDD4E355297D`
+  with `criterionUncoveredLines: 0` (`lineRate: 0.0499` across the solution), `299/299` scoped
+  suite tests, and `4,612/4,612` solution REFACTOR checks (`scripts/check-local.sh --full`).
+- Delivers multi-hop, 0-parameter, named-argument, and uncalled `: this(...)` forwarding
+  constructors across authored partial declarations, forwarding-body selected call rewrites,
+  root-only field + first-statement assignment, exact caller overload rewiring,
+  `ConstructorForwarding` closure records, `VerifyAsync` parameter/forwarding/caller corruption
+  rejection, and atomic refusals (`multiple-roots`, `: base()`, expression-body/optional/params/ref/
+  attributed/C# 14 partial constructors, parameter/local collisions, initializer calls, deferred and
+  state-machine captures, unbound callers, and `CS0768` cyclic chains), while preserving
+  unchained-constructor refusal in existing-field reuse (`StaticDependencyReceiverReuse`).
+- Remaining RT-022 slices keep issue 153 open: constructor chains under existing-field reuse
+  (where separately scoped), version 2 explicit parameter bindings, the UTC property preset,
+  and public host admission.

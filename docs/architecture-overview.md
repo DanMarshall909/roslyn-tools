@@ -77,16 +77,21 @@ returns complete document diffs through `PreparedChangeSet` without a writer.
 An unsupported selected site blocks the entire selection. Original authoritative
 acquisition, authored and generated inventories, and candidate compilation are
 separate evidence. The method grammar can use an existing instance field. A
-separate internal introduction service prepares a new field, one ordinary
-constructor and every explicitly bound synchronous caller in one candidate.
-Original consumer confinement and the receiver usage introduced by replacement
-are separate proof obligations; deferred captures and unsupported state-machine
-execution refuse the whole selection. The bounded introduction currently supports
-one internal sealed, nongeneric class across authored declarations in the
-selected project (no primary constructors, base lists, source-generated parts,
-or cross-project shared paths) and one ordinary unchained, non-partial
-constructor, evaluating declarations in deterministic `(FilePath, SpanStart)`
-order and checking name collisions and escapes across every part.
+separate internal introduction service prepares a new field, one single-rooted
+acyclic `: this(...)` constructor chain, and every explicitly bound synchronous
+caller in one candidate. Original consumer confinement and the receiver usage
+introduced by replacement are separate proof obligations; deferred captures and
+unsupported state-machine execution refuse the whole selection. For new-field
+introduction, the service supports one internal sealed, nongeneric class across
+authored declarations in the selected project (no primary constructors, base
+lists, source-generated parts, or cross-project shared paths) with ordinary
+block-bodied, non-partial constructors (single unchained root or acyclic
+`: this(...)` forwarding chain; refusing `: base()`, cycles, initializer calls,
+and optional/`params`/`ref`/attributed/C# 14 partial constructors), evaluating
+declarations in deterministic `(FilePath, SpanStart)` order and checking name
+collisions and escapes across every part and constructor, while forwarding the
+appended dependency parameter through each `: this(...)` initializer and
+introducing the field and assignment solely on the root constructor.
 It rejects a selected class's own destructor/finalizer before candidate
 construction because runtime finalization cannot be confined to the declared
 dependency lifetime; it makes no general finalizer or runtime lifetime proof.
@@ -120,11 +125,11 @@ change; the closure contains only mapped calls and resolution names the existing
 field with no parameter name. Refusals retain original site anchors and unselected
 dispositions, and atomically block all selected sites without a candidate or effects. Receiver
 availability, lifetime, non-null and adapter semantics remain declared
-preconditions. The v1 mapping fingerprint stays mapping-only. New-field
-introduction across supported constructor chains, version 2 explicit parameter
-bindings, the UTC preset and public host admission remain separate delivery gates
-in issue 153. Future multi-dependency planning must share one original closure;
-this slice does not implement that extension. Both planners remain internal.
+preconditions. The v1 mapping fingerprint stays mapping-only. Constructor chains
+under explicit existing-field reuse, version 2 explicit parameter bindings, the
+UTC preset and public host admission remain separate delivery gates in issue 153.
+Future multi-dependency planning must share one original closure; this slice
+does not implement that extension. Both planners remain internal.
 See [ADR-0107](adr/0107-semantic-static-dependency-planning.md).
 
 ### CI rule enforcement
