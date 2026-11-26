@@ -124,7 +124,8 @@ internal static class StaticDependencyMappingInventory
         return sites;
     }
 
-    internal static string? UnsupportedReason(StaticDependencyReference entry, bool allowConstructor = false)
+    internal static string? UnsupportedReason(StaticDependencyReference entry, bool allowConstructor = false,
+        bool allowConstructorInitializer = false)
     {
         if (entry.Document is SourceGeneratedDocument)
             return $"Generated selected context '{entry.Document.Name}' is unsupported; select authored sites or change the generator through a separately reviewed operation.";
@@ -132,9 +133,12 @@ internal static class StaticDependencyMappingInventory
             return "Method-group references are unsupported; select a direct static method invocation.";
         if (call.Ancestors().Any(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
             return "Lambda, local-function, anonymous-function and expression-tree contexts are unsupported; select an ordinary instance method invocation.";
+        if (call.Ancestors().Any(node => node is ConstructorInitializerSyntax))
+            return "Constructor initializer calls cannot use an instance receiver before construction.";
         var method = call.Ancestors().OfType<BaseMethodDeclarationSyntax>().FirstOrDefault();
         var isSupportedConstructor = allowConstructor
-            && method is ConstructorDeclarationSyntax { Body: not null, Initializer: null } constructor
+            && method is ConstructorDeclarationSyntax { Body: not null } constructor
+            && (allowConstructorInitializer || constructor.Initializer is null)
             && !constructor.Modifiers.Any(SyntaxKind.StaticKeyword);
         if (method is not MethodDeclarationSyntax && !isSupportedConstructor)
             return "Initializer, constructor and accessor contexts are unsupported; select an ordinary instance method invocation.";

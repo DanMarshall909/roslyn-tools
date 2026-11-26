@@ -1,0 +1,499 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+using RoslynTools.Core;
+using RoslynTools.Services;
+using RoslynTools.Tests.Infrastructure;
+using Shouldly;
+
+namespace RoslynTools.Tests.Mutation;
+
+public sealed class StaticDependencyMappingIntroductionConstructorChainTests
+{
+    private const string ProjectName = StaticDependencyReuseFixture.ProjectName;
+    private const string ConsumerId = StaticDependencyReuseFixture.ConsumerId;
+    private const string SourceId = StaticDependencyReuseFixture.SourceId;
+    private const string TargetId = StaticDependencyReuseFixture.TargetId;
+    private const string RootId = "M:Fixture.Consumer.#ctor(System.Int32,System.String)";
+    private const string ForwardId = "M:Fixture.Consumer.#ctor(System.String)";
+    private const string EmptyId = "M:Fixture.Consumer.#ctor";
+    private const string UncalledId = "M:Fixture.Consumer.#ctor(System.Boolean)";
+    private static readonly string[] OriginalConstructorIds = [RootId, ForwardId, EmptyId, UncalledId];
+    private static readonly string[] ChangedDocumentNames = ["Callers.cs", "Consumer.cs", "Consumer.Entry.cs", "Consumer.Forward.cs"];
+    private static readonly string[] CandidateCallerTargets =
+    [
+        "M:Fixture.Consumer.#ctor(System.Int32,System.String,Fixture.IReader)",
+        "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)",
+        "M:Fixture.Consumer.#ctor(Fixture.IReader)"
+    ];
+    private static readonly string[] CallerReaderNames = ["input", "alternate", "supplied"];
+    private static readonly (string CaseName, string Code)[] RefusalCases =
+    [
+        ("multiple-roots", "introduction.constructors"),
+        ("explicit-base", "introduction.constructor-shape"),
+        ("expression-body", "introduction.constructor-shape"),
+        ("optional", "introduction.constructor-shape"),
+        ("params", "introduction.constructor-shape"),
+        ("ref", "introduction.constructor-shape"),
+        ("attributed", "introduction.constructor-shape"),
+        ("partial", "introduction.constructor-shape"),
+        ("parameter-collision", "introduction.names"),
+        ("local-collision", "introduction.names"),
+        ("deferred-capture", "introduction."),
+        ("state-machine-capture", "introduction."),
+        ("selected-in-initializer", "introduction.context"),
+        ("unbound-caller", "introduction.consumer:"),
+        ("cycle", "introduction.constructors")
+    ];
+    private static readonly string[] CorruptionCases =
+    [
+        "null-forwarded-reader", "altered-initializer-argument",
+        "duplicate-forwarding-assignment", "extra-constructor-parameter",
+        "wrong-caller-overload"
+    ];
+
+    private const string Root = """
+        using FileAlias = System.IO.File;
+        namespace Fixture;
+        internal sealed partial class Consumer
+        {
+            private readonly int _code;
+            private readonly string _initial;
+            internal Consumer(int code, string path)
+            {
+                _code = code;
+                _initial = FileAlias.ReadAllText(path: path + "-root");
+            }
+        }
+        """;
+
+    private const string Forward = """
+        namespace Fixture;
+        internal sealed partial class Consumer
+        {
+            internal Consumer(string path) : this(7, path)
+            {
+                var forwarded = System.IO.File.ReadAllText(path);
+                _ = forwarded;
+            }
+            internal Consumer(bool flag) : this(flag ? "yes" : "no")
+            {
+            }
+        }
+        """;
+
+    private const string Entry = """
+        namespace Fixture;
+        internal sealed partial class Consumer
+        {
+            internal Consumer() : this(path: "zero")
+            {
+            }
+            internal string Read(string path) => _initial + _code + path;
+        }
+        """;
+
+    private const string Callers = """
+        namespace Fixture;
+        internal static class Callers
+        {
+            internal static string First(int code, IReader input, string path)
+            {
+                var consumer = new Consumer(code, path: path);
+                return consumer.Read(path);
+            }
+            internal static string Second(IReader alternate, string path)
+            {
+                var consumer = new Consumer(path: path);
+                return consumer.Read(path);
+            }
+            internal static string Third(IReader supplied)
+            {
+                var consumer = new Consumer();
+                return consumer.Read("zero");
+            }
+        }
+        """;
+
+    [Fact]
+    public async Task prepares_chained_constructors_across_authored_partial_declarations_and_explicit_callers()
+    {
+        using var fixture = await CreateAsync();
+        var original = fixture.Solution;
+        var oldCompilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        await StaticDependencyReuseFixture.AssertCompleteAsync(original);
+        var oldType = oldCompilation.GetTypeByMetadataName("Fixture.Consumer").ShouldNotBeNull();
+        oldType.InstanceConstructors.Select(constructor => constructor.GetDocumentationCommentId()).Order(StringComparer.Ordinal)
+            .ShouldBe(OriginalConstructorIds.Order(StringComparer.Ordinal));
+        var oldRoot = await ConstructorAsync(original, "Consumer.cs", RootId);
+        var oldForward = await ConstructorAsync(original, "Consumer.Forward.cs", ForwardId);
+        var oldEmpty = await ConstructorAsync(original, "Consumer.Entry.cs", EmptyId);
+        var oldUncalled = await ConstructorAsync(original, "Consumer.Forward.cs", UncalledId);
+        var oldCallers = await CreationsAsync(original);
+        oldCallers.Select(item => item.Operation.Constructor!.GetDocumentationCommentId())
+            .ShouldBe([RootId, ForwardId, EmptyId]);
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,
+            "one rooted this(...) chain across authored partial declarations must prepare as one atomic change");
+        var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+        candidate.ShouldNotBeSameAs(original);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+        plan.Changes.HasChanges.ShouldBeTrue();
+        plan.Changes.NewFiles.ShouldBeEmpty();
+        plan.Changes.DeletedFiles.ShouldBeEmpty();
+        plan.Documents.Select(change => change.Path)
+            .ShouldBe(ChangedDocumentNames.Select(fixture.PathFor).Order(StringComparer.Ordinal));
+
+        var newCompilation = (await candidate.Projects.Single().GetCompilationAsync()).ShouldNotBeNull();
+        var newType = newCompilation.GetTypeByMetadataName("Fixture.Consumer").ShouldNotBeNull();
+        var field = newType.GetMembers("_reader").OfType<IFieldSymbol>().ShouldHaveSingleItem();
+        field.IsReadOnly.ShouldBeTrue();
+        field.DeclaredAccessibility.ShouldBe(Accessibility.Private);
+        field.Type.GetDocumentationCommentId().ShouldBe("T:Fixture.IReader");
+        field.DeclaringSyntaxReferences.ShouldHaveSingleItem().SyntaxTree.FilePath.ShouldBe(fixture.PathFor("Consumer.cs"));
+        var newRoot = await ConstructorAsync(candidate, "Consumer.cs", "M:Fixture.Consumer.#ctor(System.Int32,System.String,Fixture.IReader)");
+        var newForward = await ConstructorAsync(candidate, "Consumer.Forward.cs", "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)");
+        var newEmpty = await ConstructorAsync(candidate, "Consumer.Entry.cs", "M:Fixture.Consumer.#ctor(Fixture.IReader)");
+        var newUncalled = await ConstructorAsync(candidate, "Consumer.Forward.cs", "M:Fixture.Consumer.#ctor(System.Boolean,Fixture.IReader)");
+        newRoot.Syntax.ParameterList.Parameters.Count.ShouldBe(3);
+        newRoot.Syntax.Initializer.ShouldBeNull();
+        newRoot.Syntax.Body!.Statements.Count.ShouldBe(oldRoot.Syntax.Body!.Statements.Count + 1);
+        var assignment = newRoot.Model.GetOperation(newRoot.Syntax.Body!.Statements[0])
+            .ShouldBeAssignableTo<IExpressionStatementOperation>()!.Operation
+            .ShouldBeAssignableTo<ISimpleAssignmentOperation>()!;
+        SymbolEqualityComparer.Default.Equals(assignment.Target.ShouldBeAssignableTo<IFieldReferenceOperation>()!.Field, field)
+            .ShouldBeTrue();
+        assignment.Value.ShouldBeAssignableTo<IParameterReferenceOperation>()!.Parameter.Ordinal.ShouldBe(2);
+        foreach (var (before, after, targetId) in new[]
+        {
+            (oldForward, newForward, "M:Fixture.Consumer.#ctor(System.Int32,System.String,Fixture.IReader)"),
+            (oldEmpty, newEmpty, "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)"),
+            (oldUncalled, newUncalled, "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)")
+        })
+        {
+            after.Syntax.ParameterList.Parameters.Count.ShouldBe(before.Syntax.ParameterList.Parameters.Count + 1);
+            after.Syntax.Body!.Statements.Count.ShouldBe(before.Syntax.Body!.Statements.Count,
+                "forwarding bodies must not duplicate the root assignment");
+            after.Syntax.Body!.DescendantNodes().OfType<AssignmentExpressionSyntax>()
+                .ShouldNotContain(node => node.Left.ToString() == "this._reader");
+            var initializer = after.Syntax.Initializer.ShouldNotBeNull();
+            after.Model.GetSymbolInfo(initializer).Symbol.ShouldNotBeNull().GetDocumentationCommentId().ShouldBe(targetId);
+            var beforeInitializer = before.Syntax.Initializer.ShouldNotBeNull();
+            initializer.ArgumentList.Arguments.Count.ShouldBe(beforeInitializer.ArgumentList.Arguments.Count + 1);
+            initializer.ArgumentList.Arguments.Take(beforeInitializer.ArgumentList.Arguments.Count)
+                .Select(argument => argument.ToString())
+                .ShouldBe(beforeInitializer.ArgumentList.Arguments.Select(argument => argument.ToString()));
+            var forwarded = after.Model.GetOperation(initializer.ArgumentList.Arguments.Last().Expression)
+                .ShouldBeAssignableTo<IParameterReferenceOperation>()!;
+            forwarded.Parameter.Name.ShouldBe("reader");
+            forwarded.Parameter.Ordinal.ShouldBe(after.Syntax.ParameterList.Parameters.Count - 1);
+        }
+        var oldForwardCall = oldForward.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.ToString() == "System.IO.File.ReadAllText(path)");
+        var newForwardCall = newForward.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.ToString() == "this._reader.ReadAllText(path)");
+        oldForward.Model.GetOperation(oldForwardCall).ShouldBeAssignableTo<IInvocationOperation>()!
+            .TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+        newForward.Model.GetOperation(newForwardCall).ShouldBeAssignableTo<IInvocationOperation>()!
+            .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+
+        var newCallers = await CreationsAsync(candidate);
+        newCallers.Length.ShouldBe(oldCallers.Length);
+        foreach (var (index, oldCreation, newCreation) in oldCallers.Zip(newCallers,
+                     (before, after) => (before, after)).Select((pair, index) => (index, pair.before, pair.after)))
+        {
+            newCreation.Operation.Constructor!.GetDocumentationCommentId().ShouldBe(CandidateCallerTargets[index]);
+            newCreation.Operation.Arguments.Length.ShouldBe(oldCreation.Operation.Arguments.Length + 1);
+            newCreation.Operation.Arguments.Take(oldCreation.Operation.Arguments.Length)
+                .Select(argument => (argument.Parameter!.Ordinal, argument.Syntax.ToString()))
+                .ShouldBe(oldCreation.Operation.Arguments.Select(argument => (argument.Parameter!.Ordinal, argument.Syntax.ToString())));
+            var passed = newCreation.Operation.Arguments.Last().Value.ShouldBeAssignableTo<IParameterReferenceOperation>()!;
+            passed.Parameter.Name.ShouldBe(CallerReaderNames[index]);
+            newCreation.Operation.Arguments.Last().Parameter!.Ordinal.ShouldBe(oldCreation.Operation.Arguments.Length);
+        }
+        var forwarding = plan.Closure.Where(change => change.Kind == StaticDependencyClosureChangeKind.ConstructorForwarding).ToArray();
+        forwarding.Select(change => (change.Path, change.SpanStart, change.SpanLength)).ShouldBe(
+            new[] { oldEmpty.Syntax.Initializer!, oldForward.Syntax.Initializer!, oldUncalled.Syntax.Initializer! }
+                .OrderBy(node => node.SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(node => node.SpanStart)
+                .Select(node => (node.SyntaxTree.FilePath, node.SpanStart, node.Span.Length)));
+        plan.Closure.Count(change => change.Kind == StaticDependencyClosureChangeKind.ConstructorParameter).ShouldBe(4);
+        plan.Closure.Count(change => change.Kind == StaticDependencyClosureChangeKind.ConstructorAssignment).ShouldBe(1);
+        plan.Closure.Count(change => change.Kind == StaticDependencyClosureChangeKind.ConstructionArgument).ShouldBe(3);
+        await fixture.AssertUntouchedAsync();
+        await AssertRefusalsAsync();
+        await AssertCorruptionsAsync();
+    }
+
+    private static async Task AssertRefusalsAsync()
+    {
+        foreach (var (caseName, code) in RefusalCases)
+        {
+            var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
+            switch (caseName)
+            {
+                case "multiple-roots":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace(": this(7, path)", "", StringComparison.Ordinal);
+                    break;
+                case "explicit-base":
+                    overrides["Consumer.cs"] = Root.Replace("Consumer(int code, string path)",
+                        "Consumer(int code, string path) : base()", StringComparison.Ordinal);
+                    break;
+                case "expression-body":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("internal Consumer(bool flag) : this(flag ? \"yes\" : \"no\")\n    {\n    }",
+                        "internal Consumer(bool flag) : this(flag ? \"yes\" : \"no\") => _ = flag;", StringComparison.Ordinal);
+                    break;
+                case "optional":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("Consumer(bool flag)", "Consumer(bool flag = false)", StringComparison.Ordinal);
+                    break;
+                case "params":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("Consumer(bool flag)", "Consumer(params bool[] flags)", StringComparison.Ordinal)
+                        .Replace("flag ?", "flags.Length > 0 ?", StringComparison.Ordinal);
+                    break;
+                case "ref":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("Consumer(bool flag)", "Consumer(ref bool flag)", StringComparison.Ordinal);
+                    break;
+                case "attributed":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("internal Consumer(bool flag)",
+                        "[System.Obsolete] internal Consumer(bool flag)", StringComparison.Ordinal);
+                    break;
+                case "partial":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("internal Consumer(bool flag) : this(flag ? \"yes\" : \"no\")\n    {\n    }",
+                        "internal partial Consumer(bool flag);", StringComparison.Ordinal);
+                    overrides["Consumer.Entry.cs"] = Entry.Replace("internal Consumer()", "internal partial Consumer(bool flag) : this(flag ? \"yes\" : \"no\") { }\n    internal Consumer()", StringComparison.Ordinal);
+                    break;
+                case "parameter-collision":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("Consumer(bool flag)", "Consumer(bool reader)", StringComparison.Ordinal)
+                        .Replace("flag ?", "reader ?", StringComparison.Ordinal);
+                    break;
+                case "local-collision":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("var forwarded =", "var reader = path;\n        var forwarded =", StringComparison.Ordinal);
+                    break;
+                case "deferred-capture":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("var forwarded =",
+                        "System.Func<string> later = () => _initial;\n        _ = later;\n        var forwarded =", StringComparison.Ordinal);
+                    break;
+                case "state-machine-capture":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("var forwarded =",
+                        "System.Collections.Generic.IEnumerable<string> Later() { yield return _initial; }\n        var later = Later();\n        _ = later;\n        var forwarded =", StringComparison.Ordinal);
+                    break;
+                case "selected-in-initializer":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("this(7, path)",
+                        "this(7, System.IO.File.ReadAllText(path))", StringComparison.Ordinal);
+                    break;
+                case "cycle":
+                    overrides["Consumer.cs"] = Root.Replace("Consumer(int code, string path)",
+                        "Consumer(int code, string path) : this(path)", StringComparison.Ordinal);
+                    break;
+            }
+            using var fixture = await CreateAsync(overrides, caseName == "cycle" ? LanguageVersion.CSharp12 :
+                caseName == "partial" ? LanguageVersion.Preview : LanguageVersion.CSharp12,
+                requireComplete: caseName != "cycle", requireCompilation: caseName != "cycle");
+            var request = caseName == "unbound-caller"
+                ? fixture.Request with { Callers = fixture.Request.Callers.Take(2).ToArray() }
+                : fixture.Request;
+            if (caseName == "cycle")
+            {
+                var completeness = await WorkspaceCompleteness.AssessSemanticAsync(fixture.Solution, CancellationToken.None);
+                completeness.State.ShouldBe(WorkspaceCompletenessState.Partial,
+                    "CS0768 makes cyclic constructor source incomplete before planning");
+            }
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(fixture.Solution, request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, caseName);
+            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked
+                && (caseName == "cycle" || site.Code.StartsWith(code, StringComparison.Ordinal)), caseName);
+            plan.Documents.ShouldBeEmpty();
+            plan.Closure.ShouldBeEmpty();
+            plan.Changes.HasChanges.ShouldBeFalse();
+            plan.Changes.ChangedSolution.ShouldBeSameAs(fixture.Solution);
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    private static async Task AssertCorruptionsAsync()
+    {
+        foreach (var corruption in CorruptionCases)
+        {
+            using var fixture = await CreateAsync();
+            var original = fixture.Solution;
+            var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+                fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+            acquired.Blockers.ShouldBeEmpty();
+            var receiver = compilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+            var parameters = fixture.Request.Callers.Select(binding =>
+                DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, compilation)
+                    .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+            var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request, receiver);
+            (await closure.AnalyzeAsync(parameters, CancellationToken.None)).ShouldBeEmpty();
+            var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+            await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+            var verified = await closure.VerifyAsync(introduced, CancellationToken.None);
+            verified.Blockers.ShouldBeEmpty();
+
+            var file = corruption == "null-forwarded-reader" ? "Consumer.Entry.cs"
+                : corruption == "wrong-caller-overload" ? "Callers.cs" : "Consumer.Forward.cs";
+            var document = StaticDependencyReuseFixture.Document(introduced, file);
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            SyntaxNode changed;
+            if (corruption == "null-forwarded-reader")
+            {
+                var initializer = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                    .Single(constructor => constructor.ParameterList.Parameters.Count == 1).Initializer.ShouldNotBeNull();
+                var argument = initializer.ArgumentList.Arguments.Last();
+                changed = root.ReplaceNode(argument, argument.WithExpression(
+                    SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression)));
+            }
+            else if (corruption == "altered-initializer-argument")
+            {
+                var initializer = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                    .Single(constructor => constructor.ParameterList.Parameters.Count == 2
+                        && constructor.ParameterList.Parameters[0].Type!.ToString() == "string").Initializer.ShouldNotBeNull();
+                var argument = initializer.ArgumentList.Arguments[0];
+                changed = root.ReplaceNode(argument, argument.WithExpression(
+                    SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(8))));
+            }
+            else if (corruption == "duplicate-forwarding-assignment")
+            {
+                var constructor = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                    .Single(node => node.ParameterList.Parameters.Count == 2
+                        && node.ParameterList.Parameters[0].Type!.ToString() == "string");
+                var assignment = SyntaxFactory.ParseStatement("this._reader = reader;");
+                changed = root.ReplaceNode(constructor, constructor.WithBody(constructor.Body.ShouldNotBeNull()
+                    .WithStatements(constructor.Body!.Statements.Insert(0, assignment))));
+            }
+            else if (corruption == "extra-constructor-parameter")
+            {
+                var constructor = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                    .Single(node => node.ParameterList.Parameters.Count == 2
+                        && node.ParameterList.Parameters[0].Type!.ToString() == "bool");
+                var extra = SyntaxFactory.Parameter(SyntaxFactory.Identifier("extra"))
+                    .WithType(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.IntKeyword))
+                        .WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithDefault(SyntaxFactory.EqualsValueClause(
+                        SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(0))))
+                    .WithLeadingTrivia(SyntaxFactory.Space);
+                changed = root.ReplaceNode(constructor,
+                    constructor.WithParameterList(constructor.ParameterList.AddParameters(extra)));
+            }
+            else
+            {
+                var creation = root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
+                    .Single(node => node.ArgumentList!.Arguments.Any(argument => argument.NameColon?.Name.Identifier.ValueText == "path")
+                        && node.ArgumentList.Arguments.Count == 2);
+                var argument = creation.ArgumentList!.Arguments[0];
+                changed = root.ReplaceNode(argument, argument.WithNameColon(
+                    SyntaxFactory.NameColon(SyntaxFactory.IdentifierName("flag"))).WithExpression(
+                    SyntaxFactory.LiteralExpression(SyntaxKind.TrueLiteralExpression)));
+            }
+            var corrupted = introduced.WithDocumentSyntaxRoot(document.Id, changed);
+            await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+
+            var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+            result.Blockers.ShouldNotBeEmpty(corruption);
+            result.Changes.ShouldBeEmpty("a corrupted constructor closure cannot expose partial edits");
+            result.Blockers.ShouldAllBe(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked);
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    private static async Task<StaticDependencyReuseFixture> CreateAsync(
+        IReadOnlyDictionary<string, string>? overrides = null, LanguageVersion languageVersion = LanguageVersion.CSharp12,
+        bool requireComplete = true, bool requireCompilation = true)
+    {
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Contracts.cs"] = StaticDependencyReuseFixture.Contracts,
+            ["Consumer.cs"] = Root,
+            ["Consumer.Forward.cs"] = Forward,
+            ["Consumer.Entry.cs"] = Entry,
+            ["Callers.cs"] = Callers
+        };
+        if (overrides is not null)
+            foreach (var (name, source) in overrides)
+                sources[name] = source;
+        var root = Path.Combine(Path.GetTempPath(), "rt153-chain-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        foreach (var (name, source) in sources)
+            await File.WriteAllTextAsync(Path.Combine(root, name), source);
+        await File.WriteAllTextAsync(Path.Combine(root, ProjectName + ".csproj"), "<Project />");
+        var workspace = StaticDependencyReuseFixture.CreateWorkspace(root, sources);
+        try
+        {
+            var solution = workspace.CurrentSolution;
+            if (languageVersion != LanguageVersion.CSharp12)
+            {
+                var project = solution.Projects.Single();
+                solution = solution.WithProjectParseOptions(project.Id, new CSharpParseOptions(languageVersion));
+                workspace.TryApplyChanges(solution).ShouldBeTrue();
+                solution = workspace.CurrentSolution;
+            }
+            var compilation = requireCompilation
+                ? await StaticDependencyReuseFixture.AssertCompilesAsync(solution)
+                : (await solution.Projects.Single().GetCompilationAsync()).ShouldNotBeNull();
+            await ExplicitWorkspaceAcquisition.AttachAsync(solution, [ProjectName]);
+            if (requireComplete)
+                await StaticDependencyReuseFixture.AssertCompleteAsync(solution);
+            var source = DocumentationCommentId.GetSymbolsForDeclarationId(SourceId, compilation).ShouldHaveSingleItem();
+            var target = DocumentationCommentId.GetSymbolsForDeclarationId(TargetId, compilation).ShouldHaveSingleItem();
+            var mapping = new StaticDependencyIntroductionMapping("rt.static-dependency.mapping.v1",
+                new StaticDependencySymbol(SourceId, source.ContainingAssembly.Identity.ToString()),
+                new StaticDependencySymbol("T:Fixture.IReader", target.ContainingAssembly.Identity.ToString()),
+                new StaticDependencySymbol(TargetId, target.ContainingAssembly.Identity.ToString()),
+                new StaticDependencyPreconditions(
+                    "Assign the caller reader before the root constructor body executes.",
+                    "Callers guarantee reader lifetime covers the constructed instance.",
+                    "Callers guarantee their supplied reader is non-null.",
+                    "The adapter forwards the exact BCL overload and exceptions.",
+                    "The adapter preserves the BCL one-string encoding behavior.",
+                    "Both synchronous contracts have no cancellation parameter.",
+                    "The adapter retains no resources.",
+                    ["Controlled adapter source; caller availability, lifetime and non-null are declared preconditions."]));
+            var projectPath = Path.Combine(root, ProjectName + ".csproj");
+            StaticDependencyCallerParameter[] callers =
+            [
+                new(projectPath, "M:Fixture.Callers.First(System.Int32,Fixture.IReader,System.String)", 1),
+                new(projectPath, "M:Fixture.Callers.Second(Fixture.IReader,System.String)", 0),
+                new(projectPath, "M:Fixture.Callers.Third(Fixture.IReader)", 0)
+            ];
+            var request = new StaticDependencyIntroductionRequest(mapping,
+                new StaticDependencySelection(projectPath, ConsumerId), await SolutionRevision.ComputeAsync(solution),
+                "_reader", "reader", callers);
+            return new StaticDependencyReuseFixture(workspace, solution, root, sources, request,
+                WorkspaceAcquisitionRegistry.Get(workspace).Receipt);
+        }
+        catch
+        {
+            workspace.Dispose();
+            Directory.Delete(root, recursive: true);
+            throw;
+        }
+    }
+
+    private static async Task<(ConstructorDeclarationSyntax Syntax, SemanticModel Model)> ConstructorAsync(
+        Solution solution, string file, string documentationId)
+    {
+        var document = StaticDependencyReuseFixture.Document(solution, file);
+        var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+        var model = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
+        var syntax = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+            .Single(node => model.GetDeclaredSymbol(node)?.GetDocumentationCommentId() == documentationId);
+        return (syntax, model);
+    }
+
+    private static async Task<(ObjectCreationExpressionSyntax Syntax, IObjectCreationOperation Operation)[]> CreationsAsync(
+        Solution solution)
+    {
+        var document = StaticDependencyReuseFixture.Document(solution, "Callers.cs");
+        var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+        var model = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
+        return root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
+            .Select(node => (Syntax: node, Operation: model.GetOperation(node).ShouldBeAssignableTo<IObjectCreationOperation>()!))
+            .ToArray();
+    }
+}

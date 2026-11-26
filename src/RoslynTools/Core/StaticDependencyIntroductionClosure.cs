@@ -13,12 +13,11 @@ internal sealed class StaticDependencyIntroductionClosure
     private readonly StaticDependencyIntroductionRequest _request;
     private readonly INamedTypeSymbol _receiverType;
     private readonly List<Creation> _creations = [];
+    private readonly List<Constructor> _constructors = [];
     private readonly SyntaxAnnotation _typeAnnotation = new();
-    private readonly SyntaxAnnotation _constructorAnnotation = new();
     private Document _document = null!;
     private ClassDeclarationSyntax _type = null!;
-    private ConstructorDeclarationSyntax _constructor = null!;
-    private IMethodSymbol _constructorSymbol = null!;
+    private Constructor _root = null!;
 
     internal StaticDependencyIntroductionClosure(StaticDependencyPreparation preparation,
         StaticDependencyIntroductionRequest request, INamedTypeSymbol receiverType)
@@ -77,31 +76,58 @@ internal sealed class StaticDependencyIntroductionClosure
                 return [Block("document", "Every class declaration must have one authored, unambiguous document path in the selected project.")];
             declarations.Add((declaration, document));
         }
-        if (type.InstanceConstructors.Length != 1 || type.InstanceConstructors[0].IsImplicitlyDeclared
+        if (type.InstanceConstructors.Length == 0 || type.InstanceConstructors.Any(method => method.IsImplicitlyDeclared)
             || type.StaticConstructors.Length != 0)
-            return [Block("constructors", "Exactly one explicitly declared instance constructor is supported.")];
-        _constructorSymbol = type.InstanceConstructors[0];
-        if (_constructorSymbol.PartialDefinitionPart is not null
-            || _constructorSymbol.PartialImplementationPart is not null
-            || _constructorSymbol.DeclaringSyntaxReferences.Length != 1)
-            return [Block("constructor-shape", "Only an ordinary, non-partial constructor is supported.")];
-        var constructorSyntax = await _constructorSymbol.DeclaringSyntaxReferences[0].GetSyntaxAsync(cancellationToken);
-        if (constructorSyntax is not ConstructorDeclarationSyntax { Body: not null, Initializer: null } constructor
-            || _constructorSymbol.IsVararg || _constructorSymbol.GetAttributes().Length != 0
-            || _constructorSymbol.Parameters.Any(parameter => parameter.RefKind != RefKind.None || parameter.IsOptional || parameter.IsParams))
-            return [Block("constructor-shape", "Only an ordinary block-bodied constructor without chaining, activation attributes or adapted parameters is supported.")];
-        _constructor = constructor;
-        var owner = declarations.Single(part => part.Syntax.SyntaxTree == constructor.SyntaxTree
-            && part.Syntax.Span.Contains(constructor.Span));
-        _type = owner.Syntax;
-        _document = owner.Document;
+            return [Block("constructors", "Every instance constructor must be explicitly declared in the selected type.")];
+        foreach (var symbol in type.InstanceConstructors)
+        {
+            if (symbol.PartialDefinitionPart is not null || symbol.PartialImplementationPart is not null
+                || symbol.DeclaringSyntaxReferences.Length != 1)
+                return [Block("constructor-shape", "Only ordinary, non-partial constructors are supported.")];
+            var syntax = await symbol.DeclaringSyntaxReferences[0].GetSyntaxAsync(cancellationToken);
+            if (syntax is not ConstructorDeclarationSyntax { Body: not null } constructor
+                || constructor.Modifiers.Any(SyntaxKind.PartialKeyword)
+                || constructor.Initializer is { } initializer && !initializer.IsKind(SyntaxKind.ThisConstructorInitializer)
+                || symbol.IsVararg || symbol.GetAttributes().Length != 0
+                || symbol.Parameters.Any(parameter => parameter.RefKind != RefKind.None || parameter.IsOptional || parameter.IsParams))
+                return [Block("constructor-shape", "Only ordinary block-bodied constructors with optional this(...) forwarding and ordinary parameters are supported.")];
+            var owner = declarations.Single(part => part.Syntax.SyntaxTree == constructor.SyntaxTree
+                && part.Syntax.Span.Contains(constructor.Span));
+            var model = (await owner.Document.GetSemanticModelAsync(cancellationToken))!;
+            var target = constructor.Initializer is null ? null
+                : model.GetSymbolInfo(constructor.Initializer, cancellationToken).Symbol as IMethodSymbol;
+            _constructors.Add(new Constructor(owner.Document, constructor, symbol, target, new SyntaxAnnotation()));
+        }
+        _constructors.Sort((first, second) =>
+        {
+            var path = StringComparer.Ordinal.Compare(first.Document.FilePath, second.Document.FilePath);
+            return path != 0 ? path : first.Syntax.SpanStart.CompareTo(second.Syntax.SpanStart);
+        });
+        var roots = _constructors.Where(item => item.Syntax.Initializer is null).ToArray();
+        bool ReachesRoot(Constructor start)
+        {
+            var seen = new HashSet<Constructor>();
+            var current = start;
+            while (current.Target is not null && seen.Add(current))
+                current = _constructors.Single(item => SameSymbol(item.Symbol, current.Target));
+            return ReferenceEquals(current, roots[0]);
+        }
+        var invalidRootsOrTargets = roots.Length != 1 || _constructors.Any(item => item.Syntax.Initializer is not null
+            && (item.Target is null || !_constructors.Any(other => SameSymbol(other.Symbol, item.Target))));
+        if (invalidRootsOrTargets || _constructors.Any(item => !ReachesRoot(item)))
+            return [Block("constructors", "The constructor chain must have exactly one root, resolve each this(...) target, and be acyclic.")];
+        _root = roots[0];
+        var rootOwner = declarations.Single(part => part.Syntax.SyntaxTree == _root.Syntax.SyntaxTree
+            && part.Syntax.Span.Contains(_root.Syntax.Span));
+        _type = rootOwner.Syntax;
+        _document = rootOwner.Document;
         if (_request.ExistingReceiverFieldDocumentationId is not null
             || !SyntaxFacts.IsValidIdentifier(FieldName) || !SyntaxFacts.IsValidIdentifier(_request.PreferredParameterName)
             || FieldName == _request.PreferredParameterName || type.GetMembers(FieldName).Length != 0
             || declarations.Any(part => part.Syntax.DescendantTokens().Any(token =>
                 token.IsKind(SyntaxKind.IdentifierToken) && token.ValueText == FieldName))
-            || constructor.DescendantTokens().Any(token => token.IsKind(SyntaxKind.IdentifierToken)
-                && token.ValueText == _request.PreferredParameterName))
+            || _constructors.Any(item => item.Syntax.DescendantTokens().Any(token =>
+                token.IsKind(SyntaxKind.IdentifierToken) && token.ValueText == _request.PreferredParameterName)))
             return [Block("names", "Use unused field and constructor-parameter identifiers; existing receiver reuse is outside this slice.")];
 
         var blockers = new List<StaticDependencySite>();
@@ -131,7 +157,7 @@ internal sealed class StaticDependencyIntroductionClosure
                     var bindings = callers.Where(parameter => SameSymbol(parameter.ContainingSymbol, method)).ToArray();
                     if (creation is not ObjectCreationExpressionSyntax explicitCreation
                         || document is SourceGeneratedDocument || document.Project.Id != _preparation.Project.Id
-                        || !HasUniquePath(document) || !SameSymbol(operation.Constructor, _constructorSymbol)
+                        || !HasUniquePath(document) || !_constructors.Any(item => SameSymbol(operation.Constructor, item.Symbol))
                         || method is null || method.IsGenericMethod || method.ContainingType is not { IsGenericType: false }
                         || method.MethodKind != MethodKind.Ordinary
                         || method.DeclaringSyntaxReferences.Length != 1 || method.GetAttributes().Length != 0
@@ -168,7 +194,10 @@ internal sealed class StaticDependencyIntroductionClosure
             if (!_creations.Any(creation => creation.Document.Id == reference.Document.Id
                 && (creation.Node.Type.Span.Contains(reference.Location.SourceSpan)
                     || creation.Node.Parent?.Parent?.Parent is VariableDeclarationSyntax local
-                    && local.Type.Span.Contains(reference.Location.SourceSpan))))
+                    && local.Type.Span.Contains(reference.Location.SourceSpan)))
+                && !_constructors.Any(item => item.Document.Id == reference.Document.Id
+                    && item.Syntax.Initializer is { } initializer
+                    && initializer.ThisOrBaseKeyword.Span.Contains(reference.Location.SourceSpan)))
                 blockers.Add(Block("type-use:" + reference.Document.FilePath + ":" + reference.Location.SourceSpan.Start,
                     "A consumer type reference is outside the admitted explicit creation closure."));
         }
@@ -298,27 +327,14 @@ internal sealed class StaticDependencyIntroductionClosure
     internal async Task<Solution> IntroduceAsync(Solution annotated, CancellationToken cancellationToken)
     {
         var candidate = annotated;
-        foreach (var id in _creations.Select(creation => creation.Document.Id).Append(_document.Id).Distinct())
+        foreach (var id in _creations.Select(creation => creation.Document.Id)
+                     .Concat(_constructors.Select(item => item.Document.Id)).Distinct())
         {
             var root = (await candidate.GetDocument(id)!.GetSyntaxRootAsync(cancellationToken))!;
             var nodes = new Dictionary<SyntaxNode, Func<SyntaxNode, SyntaxNode>>();
             if (id == _document.Id)
             {
                 var type = root.DescendantNodes().OfType<ClassDeclarationSyntax>().Single(node => node.Span == _type.Span);
-                var constructor = type.Members.OfType<ConstructorDeclarationSyntax>().Single(node => node.Span == _constructor.Span);
-                nodes.Add(constructor, current =>
-                {
-                    var changed = (ConstructorDeclarationSyntax)current;
-                    var parameter = SyntaxFactory.Parameter(SyntaxFactory.Identifier(_request.PreferredParameterName))
-                        .WithType(SyntaxFactory.ParseTypeName(_receiverType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
-                            .WithTrailingTrivia(SyntaxFactory.Space)).WithLeadingTrivia(SyntaxFactory.Space);
-                    var assignment = SyntaxFactory.ParseStatement($"this.{FieldName} = {_request.PreferredParameterName};")
-                        .WithLeadingTrivia(SyntaxFactory.ParseLeadingTrivia("        "))
-                        .WithTrailingTrivia(SyntaxFactory.LineFeed);
-                    return changed.WithParameterList(changed.ParameterList.AddParameters(parameter))
-                        .WithBody(changed.Body!.WithStatements(changed.Body!.Statements.Insert(0, assignment)))
-                        .WithAdditionalAnnotations(_constructorAnnotation);
-                });
                 nodes.Add(type, current =>
                 {
                     var field = SyntaxFactory.ParseMemberDeclaration(
@@ -326,6 +342,34 @@ internal sealed class StaticDependencyIntroductionClosure
                         .WithLeadingTrivia(SyntaxFactory.ParseLeadingTrivia("    ")).WithTrailingTrivia(SyntaxFactory.LineFeed);
                     return ((ClassDeclarationSyntax)current).WithMembers(((ClassDeclarationSyntax)current).Members.Insert(0, field))
                         .WithAdditionalAnnotations(_typeAnnotation);
+                });
+            }
+            foreach (var item in _constructors.Where(item => item.Document.Id == id))
+            {
+                var constructor = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                    .Single(node => node.Span == item.Syntax.Span);
+                nodes.Add(constructor, current =>
+                {
+                    var changed = (ConstructorDeclarationSyntax)current;
+                    var parameter = SyntaxFactory.Parameter(SyntaxFactory.Identifier(_request.PreferredParameterName))
+                        .WithType(SyntaxFactory.ParseTypeName(_receiverType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                            .WithTrailingTrivia(SyntaxFactory.Space)).WithLeadingTrivia(SyntaxFactory.Space);
+                    changed = changed.WithParameterList(changed.ParameterList.AddParameters(parameter));
+                    if (item.Target is null)
+                    {
+                        var assignment = SyntaxFactory.ParseStatement($"this.{FieldName} = {_request.PreferredParameterName};")
+                            .WithLeadingTrivia(SyntaxFactory.ParseLeadingTrivia("        "))
+                            .WithTrailingTrivia(SyntaxFactory.LineFeed);
+                        changed = changed.WithBody(changed.Body!.WithStatements(changed.Body.Statements.Insert(0, assignment)));
+                    }
+                    else
+                    {
+                        var argument = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(Escape(_request.PreferredParameterName)))
+                            .WithLeadingTrivia(SyntaxFactory.Space);
+                        changed = changed.WithInitializer(changed.Initializer!.WithArgumentList(
+                            changed.Initializer.ArgumentList.AddArguments(argument)));
+                    }
+                    return changed.WithAdditionalAnnotations(item.Annotation);
                 });
             }
             foreach (var creation in _creations.Where(creation => creation.Document.Id == id))
@@ -356,39 +400,97 @@ internal sealed class StaticDependencyIntroductionClosure
         var root = (await document.GetSyntaxRootAsync(cancellationToken))!;
         var model = (await document.GetSemanticModelAsync(cancellationToken))!;
         var type = (ClassDeclarationSyntax)root.GetAnnotatedNodes(_typeAnnotation).Single();
-        var constructor = (ConstructorDeclarationSyntax)root.GetAnnotatedNodes(_constructorAnnotation).Single();
         var typeSymbol = model.GetDeclaredSymbol(type, cancellationToken)!;
-        var constructorSymbol = model.GetDeclaredSymbol(constructor, cancellationToken)!;
         var fields = typeSymbol.GetMembers(FieldName).OfType<IFieldSymbol>().ToArray();
         var receiver = fields.Length == 1 ? fields[0] : null;
-        var parameter = constructorSymbol.Parameters[^1];
         if (receiver is not { IsReadOnly: true, IsStatic: false, DeclaredAccessibility: Accessibility.Private }
-            || !SameSymbol(receiver.Type, _receiverType) || !SameSymbol(parameter.Type, _receiverType)
-            || parameter.Name != _request.PreferredParameterName || parameter.Ordinal != _constructorSymbol.Parameters.Length
-            || constructorSymbol.Parameters.Length != _constructorSymbol.Parameters.Length + 1
-            || !_constructorSymbol.Parameters.Zip(constructorSymbol.Parameters).All(pair =>
-                pair.First.Name == pair.Second.Name && pair.First.RefKind == pair.Second.RefKind && SameSymbol(pair.First.Type, pair.Second.Type))
-            || constructor.Body!.Statements.Count != _constructor.Body!.Statements.Count + 1
-            || model.GetOperation(constructor.Body!.Statements[0], cancellationToken) is not IExpressionStatementOperation
-            {
-                Operation: ISimpleAssignmentOperation
-                {
-                    Target: IFieldReferenceOperation { Instance: IInstanceReferenceOperation } target,
-                    Value: IParameterReferenceOperation value
-                }
-            }
-            || !SameSymbol(target.Field, receiver) || !SymbolEqualityComparer.Default.Equals(value.Parameter, parameter))
-            blockers.Add(Block("wiring", "Candidate must store the appended reader parameter in the private readonly field before original body statements."));
+            || !SameSymbol(receiver.Type, _receiverType))
+            blockers.Add(Block("wiring", "Candidate must declare the exact private readonly reader field."));
         if (blockers.Count != 0)
             return ([], blockers);
 
-        var constructorId = constructorSymbol.GetDocumentationCommentId()!;
         changes.Add(Change(StaticDependencyClosureChangeKind.Field, _document, _type, null,
             receiver!.GetDocumentationCommentId()!, "Introduce the private readonly reader field."));
-        changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorParameter, _document, _constructor,
-            _constructorSymbol.GetDocumentationCommentId(), constructorId, "Append the explicitly typed reader parameter."));
-        changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorAssignment, _document, _constructor,
-            _constructorSymbol.GetDocumentationCommentId(), constructorId, "Assign the reader before all original constructor body uses."));
+        var rebound = new List<(Constructor Original, IMethodSymbol Symbol)>();
+        foreach (var item in _constructors)
+        {
+            var constructorDocument = candidate.GetDocument(item.Document.Id)!;
+            var constructorRoot = (await constructorDocument.GetSyntaxRootAsync(cancellationToken))!;
+            var constructorModel = (await constructorDocument.GetSemanticModelAsync(cancellationToken))!;
+            var constructor = (ConstructorDeclarationSyntax)constructorRoot.GetAnnotatedNodes(item.Annotation).Single();
+            var symbol = constructorModel.GetDeclaredSymbol(constructor, cancellationToken)!;
+            var parameter = symbol.Parameters[^1];
+            if (symbol.Parameters.Length != item.Symbol.Parameters.Length + 1
+                || parameter.Name != _request.PreferredParameterName || parameter.Ordinal != item.Symbol.Parameters.Length
+                || !SameSymbol(parameter.Type, _receiverType)
+                || !item.Symbol.Parameters.Zip(symbol.Parameters).All(pair =>
+                    pair.First.Name == pair.Second.Name && pair.First.RefKind == pair.Second.RefKind
+                    && SameSymbol(pair.First.Type, pair.Second.Type)))
+            {
+                blockers.Add(BlockAt("wiring", item.Document, item.Syntax.SpanStart,
+                    "Candidate constructor must preserve the original parameters and append the exact reader parameter."));
+                continue;
+            }
+            rebound.Add((item, symbol));
+            var candidateId = symbol.GetDocumentationCommentId()!;
+            changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorParameter, item.Document, item.Syntax,
+                item.Symbol.GetDocumentationCommentId(), candidateId, "Append the explicitly typed reader parameter."));
+            if (ReferenceEquals(item, _root))
+            {
+                if (constructor.Initializer is not null
+                    || constructor.Body!.Statements.Count != item.Syntax.Body!.Statements.Count + 1
+                    || constructorModel.GetOperation(constructor.Body.Statements[0], cancellationToken) is not IExpressionStatementOperation
+                    {
+                        Operation: ISimpleAssignmentOperation
+                        {
+                            Target: IFieldReferenceOperation { Instance: IInstanceReferenceOperation } target,
+                            Value: IParameterReferenceOperation value
+                        }
+                    }
+                    || !SameSymbol(target.Field, receiver) || !SymbolEqualityComparer.Default.Equals(value.Parameter, parameter))
+                    blockers.Add(BlockAt("wiring", item.Document, item.Syntax.SpanStart,
+                        "Candidate root must store the reader before its original body statements."));
+                changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorAssignment, item.Document, item.Syntax,
+                    item.Symbol.GetDocumentationCommentId(), candidateId, "Assign the reader before all original constructor body uses."));
+            }
+            else
+            {
+                var before = item.Syntax.Initializer!;
+                var after = constructor.Initializer;
+                var target = after is null ? null : constructorModel.GetSymbolInfo(after, cancellationToken).Symbol;
+                var originalModel = (await item.Document.GetSemanticModelAsync(cancellationToken))!;
+                var originalCall = originalModel.GetOperation(before, cancellationToken) as IInvocationOperation;
+                var candidateCall = after is null ? null
+                    : constructorModel.GetOperation(after, cancellationToken) as IInvocationOperation;
+                var expected = rebound.FirstOrDefault(pair => SameSymbol(pair.Original.Symbol, item.Target)).Symbol;
+                // Target declarations may follow this constructor in file order.
+                expected ??= item.Target is null ? null : symbol.ContainingType.InstanceConstructors
+                    .SingleOrDefault(other => other.Parameters.Length == item.Target.Parameters.Length + 1
+                        && item.Target.Parameters.Zip(other.Parameters).All(pair => SameSymbol(pair.First.Type, pair.Second.Type)));
+                if (after is null || !SameSymbol(target, expected)
+                    || originalCall is null || candidateCall is null
+                    || candidateCall.Arguments.Length != originalCall.Arguments.Length + 1
+                    || !originalCall.Arguments.Zip(candidateCall.Arguments).All(pair =>
+                        StaticDependencyMappingSemantics.SameArgumentBinding(pair.First, pair.Second))
+                    || after.ArgumentList.Arguments.Count != before.ArgumentList.Arguments.Count + 1
+                    || !before.ArgumentList.Arguments.Select(argument => argument.ToString()).SequenceEqual(
+                        after.ArgumentList.Arguments.Take(before.ArgumentList.Arguments.Count)
+                            .Select(argument => argument.ToString()), StringComparer.Ordinal)
+                    || constructorModel.GetOperation(after.ArgumentList.Arguments[^1].Expression, cancellationToken)
+                        is not IParameterReferenceOperation forwarded
+                    || !SymbolEqualityComparer.Default.Equals(forwarded.Parameter, parameter)
+                    || constructor.Body!.Statements.Count != item.Syntax.Body!.Statements.Count
+                    || constructor.Body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(assignment =>
+                        constructorModel.GetSymbolInfo(assignment.Left, cancellationToken).Symbol is IFieldSymbol field
+                        && SameSymbol(field, receiver)))
+                    blockers.Add(BlockAt("forwarding", item.Document, item.Syntax.SpanStart,
+                        "Candidate forwarding must preserve its target and original arguments, forward the reader, and leave its body without reader assignments."));
+                changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorForwarding, item.Document, before,
+                    item.Symbol.GetDocumentationCommentId(), candidateId, "Forward the appended reader through this(...)."));
+            }
+        }
+        if (blockers.Count != 0)
+            return ([], blockers);
         foreach (var creation in _creations)
         {
             var callerDocument = candidate.GetDocument(creation.Document.Id)!;
@@ -396,7 +498,8 @@ internal sealed class StaticDependencyIntroductionClosure
             var callerModel = (await callerDocument.GetSemanticModelAsync(cancellationToken))!;
             var node = callerRoot.GetAnnotatedNodes(creation.Annotation).Single();
             var operation = callerModel.GetOperation(node, cancellationToken) as IObjectCreationOperation;
-            if (operation is null || !SameSymbol(operation.Constructor, constructorSymbol)
+            var originalConstructor = rebound.Single(pair => SameSymbol(pair.Original.Symbol, creation.Operation.Constructor));
+            if (operation is null || !SameSymbol(operation.Constructor, originalConstructor.Symbol)
                 || operation.Arguments.Length != creation.Operation.Arguments.Length + 1
                 || !creation.Operation.Arguments.Zip(operation.Arguments).All(pair =>
                     StaticDependencyMappingSemantics.SameArgumentBinding(pair.First, pair.Second))
@@ -405,11 +508,14 @@ internal sealed class StaticDependencyIntroductionClosure
                     Parameter: { } destination, InConversion.IsIdentity: true,
                     Value: IParameterReferenceOperation supplied
                 }
-                || destination.Ordinal != parameter.Ordinal || !SameSymbol(supplied.Parameter, creation.Parameter))
+                || destination.Ordinal != originalConstructor.Symbol.Parameters.Length - 1
+                || !SameSymbol(supplied.Parameter, creation.Parameter))
                 blockers.Add(BlockAt("caller-binding", creation.Document, creation.Node.SpanStart,
                     "Candidate creation must preserve original ordered bindings and pass exactly the declared caller parameter."));
             changes.Add(Change(StaticDependencyClosureChangeKind.ConstructionArgument, creation.Document, creation.Node,
-                _constructorSymbol.GetDocumentationCommentId(), constructorId, "Append the declared caller parameter after all original argument evaluations."));
+                originalConstructor.Original.Symbol.GetDocumentationCommentId(),
+                originalConstructor.Symbol.GetDocumentationCommentId()!,
+                "Append the declared caller parameter after all original argument evaluations."));
         }
         return blockers.Count == 0 ? (changes, blockers) : ([], blockers);
     }
@@ -445,4 +551,7 @@ internal sealed class StaticDependencyIntroductionClosure
 
     private sealed record Creation(Document Document, ObjectCreationExpressionSyntax Node,
         IObjectCreationOperation Operation, IParameterSymbol Parameter, SyntaxAnnotation Annotation);
+
+    private sealed record Constructor(Document Document, ConstructorDeclarationSyntax Syntax,
+        IMethodSymbol Symbol, IMethodSymbol? Target, SyntaxAnnotation Annotation);
 }

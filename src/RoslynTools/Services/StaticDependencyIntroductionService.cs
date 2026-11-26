@@ -95,7 +95,8 @@ internal sealed class StaticDependencyIntroductionService : IRtService
             Block("sites", "Every selected site must resolve in the acquired original project and type.");
         foreach (var entry in selected)
         {
-            var reason = StaticDependencyMappingInventory.UnsupportedReason(entry, allowConstructor: true);
+            var reason = StaticDependencyMappingInventory.UnsupportedReason(entry, allowConstructor: true,
+                allowConstructorInitializer: existingField is null);
             if (reason is null)
             {
                 var model = (await entry.Document.GetSemanticModelAsync(cancellationToken))!;
