@@ -664,7 +664,7 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
                 type.InstanceConstructors.Length.ShouldBe(2);
                 constructorRoot.DescendantNodes().OfType<ConstructorDeclarationSyntax>().ShouldHaveSingleItem();
                 var overload = probe.Members.OfType<ConstructorDeclarationSyntax>().ShouldHaveSingleItem();
-                overload.Initializer.ShouldNotBeNull().IsKind(SyntaxKind.ThisConstructorInitializer).ShouldBeTrue();
+                overload.Initializer.ShouldBeNull();
                 original.GetDocument(overload.SyntaxTree).ShouldNotBeNull().FilePath.ShouldBe(fixture.PathFor(UnselectedPart));
                 break;
         }
@@ -2716,7 +2716,7 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
             "async" => "private async System.Threading.Tasks.Task<string> PartialProbe() { await System.Threading.Tasks.Task.Yield(); return _initial; }",
             "iterator" => "private System.Collections.Generic.IEnumerable<string> PartialProbe() { yield return _initial; }",
             "finalizer" => "~Consumer() { _ = _initial; }",
-            "multiple" => "internal Consumer(string path) : this(0, path) { }",
+            "multiple" => "internal Consumer(string path) { _code = 0; _initial = path; }",
             _ => Probe
         };
         var probePart = $"internal sealed partial class Consumer\n{{\n    {probeMember}\n}}";
@@ -2772,7 +2772,7 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
         };
         if (refusal == "multiple-constructors")
             sources["Consumer.cs"] = Consumer.Replace("internal Consumer(int code, string path)",
-                "internal Consumer(string path) : this(0, path) { }\n    internal Consumer(int code, string path)", StringComparison.Ordinal);
+                "internal Consumer(string path) { _code = 0; _initial = path; }\n    internal Consumer(int code, string path)", StringComparison.Ordinal);
         if (refusal == "public-consumer")
             sources["Consumer.cs"] = Consumer.Replace("internal sealed class Consumer", "public sealed class Consumer", StringComparison.Ordinal);
         if (refusal == "escaping-consumer")
