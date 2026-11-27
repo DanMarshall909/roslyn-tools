@@ -498,9 +498,16 @@ internal sealed class StaticDependencyIntroductionClosure
                     || constructor.Body!.Statements.Count != item.Syntax.Body!.Statements.Count
                     || constructor.Body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(assignment =>
                         constructorModel.GetSymbolInfo(assignment.Left, cancellationToken).Symbol is IFieldSymbol field
-                        && SameSymbol(field, receiver)))
+                        && SameSymbol(field, receiver))
+                    || constructorModel.GetOperation(constructor.Body, cancellationToken)?.DescendantsAndSelf()
+                        .OfType<IArgumentOperation>().Any(argument => argument.Parameter is { RefKind: not RefKind.None }
+                            && argument.Value.DescendantsAndSelf().OfType<IFieldReferenceOperation>()
+                                .Any(reference => SameSymbol(reference.Field, receiver))) == true
+                    || constructor.Body.DescendantNodes().OfType<RefExpressionSyntax>().Any(reference =>
+                        constructorModel.GetOperation(reference.Expression, cancellationToken) is IFieldReferenceOperation field
+                        && SameSymbol(field.Field, receiver)))
                     blockers.Add(BlockAt("forwarding", item.Document, item.Syntax.SpanStart,
-                        "Candidate forwarding must preserve its target and original arguments, forward the reader, and leave its body without reader assignments."));
+                        "Candidate forwarding must preserve its target and original arguments, forward the reader, and leave its body without reader writes or reference escapes."));
                 changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorForwarding, item.Document, before,
                     item.Symbol.GetDocumentationCommentId(), candidateId, "Forward the appended reader through this(...)."));
             }

@@ -675,6 +675,46 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task rejects_forwarding_body_reference_escape_of_introduced_reader()
+    {
+        using var fixture = await CreateAsync();
+        var original = fixture.Solution;
+        var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+            fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+        acquired.Blockers.ShouldBeEmpty();
+        var receiver = compilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+        var parameters = fixture.Request.Callers.Select(binding =>
+            DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, compilation)
+                .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+        var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request, receiver);
+        (await closure.AnalyzeAsync(parameters, CancellationToken.None)).ShouldBeEmpty();
+        var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+        (await closure.VerifyAsync(introduced, CancellationToken.None)).Blockers.ShouldBeEmpty();
+
+        var document = StaticDependencyReuseFixture.Document(introduced, "Consumer.Forward.cs");
+        var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+        var constructor = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+            .Single(node => node.ParameterList.Parameters[0].Type!.ToString() == "string");
+        var body = constructor.Body.ShouldNotBeNull();
+        body.Statements.Count.ShouldBe(2);
+        var escaped = SyntaxFactory.ParseStatement(
+            "_ = System.Threading.Interlocked.Exchange(ref this._reader, null!);");
+        var changedBody = body.WithStatements(body.Statements.Replace(body.Statements[1], escaped));
+        changedBody.Statements.Count.ShouldBe(body.Statements.Count);
+        var corrupted = introduced.WithDocumentSyntaxRoot(document.Id,
+            root.ReplaceNode(constructor, constructor.WithBody(changedBody)));
+        await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+
+        var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+        result.Blockers.ShouldNotBeEmpty("a forwarding constructor may not pass the introduced reader field by ref");
+        result.Changes.ShouldBeEmpty("a rejected candidate cannot expose partial edits");
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
     public async Task rejects_nonrequired_or_byref_appended_reader_parameters()
     {
         foreach (var (caseName, declaration) in new[]
