@@ -521,6 +521,36 @@ internal sealed class StaticDependencyIntroductionClosure
                 blockers.Add(BlockAt("compiler-arguments", item.Document, item.Syntax.SpanStart,
                     "Candidate constructor body must preserve compiler-supplied invocation arguments and their bound values."));
         }
+        var rootConstructor = rebound.Single(item => ReferenceEquals(item.Original, _root));
+        var firstRootStatement = rootConstructor.Syntax.Body!.Statements.FirstOrDefault();
+        var rootAssignment = firstRootStatement is null ? null
+            : (rootConstructor.Model.GetOperation(firstRootStatement, cancellationToken)
+                as IExpressionStatementOperation)?.Operation as ISimpleAssignmentOperation;
+        foreach (var declarationReference in typeSymbol.DeclaringSyntaxReferences)
+        {
+            var declaration = (ClassDeclarationSyntax)(await declarationReference.GetSyntaxAsync(cancellationToken));
+            var declarationDocument = candidate.GetDocument(declaration.SyntaxTree)!;
+            var declarationModel = (await declarationDocument.GetSemanticModelAsync(cancellationToken))!;
+            var references = declaration.DescendantNodes()
+                .Select(node => declarationModel.GetOperation(node, cancellationToken))
+                .Where(operation => operation is { Parent: null }).Distinct()
+                .SelectMany(operation => operation!.DescendantsAndSelf())
+                .OfType<IFieldReferenceOperation>()
+                .Where(field => SameSymbol(field.Field, receiver));
+            foreach (var field in references)
+            {
+                var isRootAssignment = declarationDocument.Id == rootConstructor.Original.Document.Id
+                    && rootAssignment is { Target: IFieldReferenceOperation rootField }
+                    && rootField.Syntax.Span == field.Syntax.Span
+                    && rootField.Syntax.SyntaxTree == field.Syntax.SyntaxTree;
+                var isMappedReceiver = field.Parent is IInvocationOperation invocation
+                    && ReferenceEquals(invocation.Instance, field)
+                    && StaticDependencyMappingSemantics.Matches(invocation.TargetMethod, _request.Mapping.Target);
+                if (!isRootAssignment && !isMappedReceiver)
+                    blockers.Add(BlockAt("reader-use", declarationDocument, field.Syntax.SpanStart,
+                        "Candidate reader field may only be assigned by the root's first statement or receive the exact mapped target call."));
+            }
+        }
         foreach (var id in candidate.GetChanges(_preparation.Original).GetProjectChanges()
                      .SelectMany(change => change.GetChangedDocuments()))
         {

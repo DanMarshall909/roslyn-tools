@@ -1387,6 +1387,87 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task rejects_unapproved_reader_field_uses_in_root_and_forwarders()
+    {
+        const string classContracts = """
+            namespace Fixture;
+            internal sealed class IReader
+            {
+                public string ReadAllText(string path) => System.IO.File.ReadAllText(path);
+                public static IReader operator ++(IReader value) => null!;
+            }
+            """;
+        foreach (var (name, file, statement, useClass, allowUnsafe) in new[]
+        {
+            ("root repeat assignment", "Consumer.cs", "this._reader = null!;", false, false),
+            ("forwarding increment", "Consumer.Forward.cs", "this._reader++;", true, false),
+            ("forwarding address escape", "Consumer.Forward.cs",
+                "unsafe { fixed (IReader* address = &this._reader) { *address = null; } }", true, true)
+        })
+        {
+            var overrides = useClass ? new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Contracts.cs"] = classContracts
+            } : null;
+            using var fixture = await CreateAsync(overrides: overrides, allowUnsafe: allowUnsafe);
+            var original = fixture.Solution;
+            var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
+            var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+            await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+            foreach (var mappedFile in new[] { "Consumer.cs", "Consumer.Forward.cs" })
+            {
+                var mappedDocument = StaticDependencyReuseFixture.Document(candidate, mappedFile);
+                var mappedRoot = (await mappedDocument.GetSyntaxRootAsync()).ShouldNotBeNull();
+                var mappedModel = (await mappedDocument.GetSemanticModelAsync()).ShouldNotBeNull();
+                var mappedCall = mappedRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                    .Single(call => call.Expression.ToString() == "this._reader.ReadAllText");
+                var invocation = mappedModel.GetOperation(mappedCall).ShouldBeAssignableTo<IInvocationOperation>()!;
+                invocation.TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId, name);
+                invocation.Instance.ShouldBeAssignableTo<IFieldReferenceOperation>()!
+                    .Field.Name.ShouldBe("_reader", name);
+            }
+
+            var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+                fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+            acquired.Blockers.ShouldBeEmpty();
+            var receiver = compilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+            var parameters = fixture.Request.Callers.Select(binding =>
+                DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, compilation)
+                    .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+            var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request, receiver);
+            (await closure.AnalyzeAsync(parameters, CancellationToken.None)).ShouldBeEmpty();
+            var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+            await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+            (await closure.VerifyAsync(introduced, CancellationToken.None)).Blockers.ShouldBeEmpty();
+
+            var document = StaticDependencyReuseFixture.Document(introduced, file);
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var constructor = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                .Single(node => file == "Consumer.cs" || node.ParameterList.Parameters[0].Type!.ToString() == "string");
+            var body = constructor.Body.ShouldNotBeNull();
+            body.Statements.Count.ShouldBe(file == "Consumer.cs" ? 3 : 2);
+            if (file == "Consumer.cs")
+                body.Statements[0].ToString().ShouldBe("this._reader = reader;");
+            var corruptedBody = body.WithStatements(body.Statements.Replace(body.Statements[1],
+                SyntaxFactory.ParseStatement(statement)));
+            var corrupted = introduced.WithDocumentSyntaxRoot(document.Id,
+                root.ReplaceNode(constructor, constructor.WithBody(corruptedBody)));
+            var corruptedCompilation = await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+            if (allowUnsafe)
+                corruptedCompilation.GetDiagnostics().ShouldContain(diagnostic => diagnostic.Id == "CS8500");
+
+            var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+            result.Blockers.ShouldContain(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked,
+                "reader field use must block " + name);
+            result.Changes.ShouldBeEmpty("reader field corruption cannot expose partial changes");
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
     public async Task rejects_nonrequired_or_byref_appended_reader_parameters()
     {
         foreach (var (caseName, declaration) in new[]
