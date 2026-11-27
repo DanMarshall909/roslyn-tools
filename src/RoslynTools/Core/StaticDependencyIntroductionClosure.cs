@@ -365,6 +365,8 @@ internal sealed class StaticDependencyIntroductionClosure
                     else
                     {
                         var argument = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(Escape(_request.PreferredParameterName)))
+                            .WithNameColon(SyntaxFactory.NameColon(SyntaxFactory.IdentifierName(_request.PreferredParameterName))
+                                .WithTrailingTrivia(SyntaxFactory.Space))
                             .WithLeadingTrivia(SyntaxFactory.Space);
                         changed = changed.WithInitializer(changed.Initializer!.WithArgumentList(
                             changed.Initializer.ArgumentList.AddArguments(argument)));
@@ -411,7 +413,8 @@ internal sealed class StaticDependencyIntroductionClosure
 
         changes.Add(Change(StaticDependencyClosureChangeKind.Field, _document, _type, null,
             receiver!.GetDocumentationCommentId()!, "Introduce the private readonly reader field."));
-        var rebound = new List<(Constructor Original, IMethodSymbol Symbol)>();
+        var rebound = new List<(Constructor Original, IMethodSymbol Symbol,
+            ConstructorDeclarationSyntax Syntax, SemanticModel Model)>();
         foreach (var item in _constructors)
         {
             var constructorDocument = candidate.GetDocument(item.Document.Id)!;
@@ -419,9 +422,14 @@ internal sealed class StaticDependencyIntroductionClosure
             var constructorModel = (await constructorDocument.GetSemanticModelAsync(cancellationToken))!;
             var constructor = (ConstructorDeclarationSyntax)constructorRoot.GetAnnotatedNodes(item.Annotation).Single();
             var symbol = constructorModel.GetDeclaredSymbol(constructor, cancellationToken)!;
+            if (symbol.Parameters.Length != item.Symbol.Parameters.Length + 1)
+            {
+                blockers.Add(BlockAt("wiring", item.Document, item.Syntax.SpanStart,
+                    "Candidate constructor must preserve the original parameters and append the exact reader parameter."));
+                continue;
+            }
             var parameter = symbol.Parameters[^1];
-            if (symbol.Parameters.Length != item.Symbol.Parameters.Length + 1
-                || parameter.Name != _request.PreferredParameterName || parameter.Ordinal != item.Symbol.Parameters.Length
+            if (parameter.Name != _request.PreferredParameterName || parameter.Ordinal != item.Symbol.Parameters.Length
                 || !SameSymbol(parameter.Type, _receiverType)
                 || !item.Symbol.Parameters.Zip(symbol.Parameters).All(pair =>
                     pair.First.Name == pair.Second.Name && pair.First.RefKind == pair.Second.RefKind
@@ -431,7 +439,14 @@ internal sealed class StaticDependencyIntroductionClosure
                     "Candidate constructor must preserve the original parameters and append the exact reader parameter."));
                 continue;
             }
-            rebound.Add((item, symbol));
+            rebound.Add((item, symbol, constructor, constructorModel));
+        }
+        if (blockers.Count != 0)
+            return ([], blockers);
+
+        foreach (var (item, symbol, constructor, constructorModel) in rebound)
+        {
+            var parameter = symbol.Parameters[^1];
             var candidateId = symbol.GetDocumentationCommentId()!;
             changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorParameter, item.Document, item.Syntax,
                 item.Symbol.GetDocumentationCommentId(), candidateId, "Append the explicitly typed reader parameter."));
@@ -462,11 +477,7 @@ internal sealed class StaticDependencyIntroductionClosure
                 var originalCall = originalModel.GetOperation(before, cancellationToken) as IInvocationOperation;
                 var candidateCall = after is null ? null
                     : constructorModel.GetOperation(after, cancellationToken) as IInvocationOperation;
-                var expected = rebound.FirstOrDefault(pair => SameSymbol(pair.Original.Symbol, item.Target)).Symbol;
-                // Target declarations may follow this constructor in file order.
-                expected ??= item.Target is null ? null : symbol.ContainingType.InstanceConstructors
-                    .SingleOrDefault(other => other.Parameters.Length == item.Target.Parameters.Length + 1
-                        && item.Target.Parameters.Zip(other.Parameters).All(pair => SameSymbol(pair.First.Type, pair.Second.Type)));
+                var expected = rebound.Single(pair => SameSymbol(pair.Original.Symbol, item.Target)).Symbol;
                 if (after is null || !SameSymbol(target, expected)
                     || originalCall is null || candidateCall is null
                     || candidateCall.Arguments.Length != originalCall.Arguments.Length + 1
@@ -476,8 +487,12 @@ internal sealed class StaticDependencyIntroductionClosure
                     || !before.ArgumentList.Arguments.Select(argument => argument.ToString()).SequenceEqual(
                         after.ArgumentList.Arguments.Take(before.ArgumentList.Arguments.Count)
                             .Select(argument => argument.ToString()), StringComparer.Ordinal)
-                    || constructorModel.GetOperation(after.ArgumentList.Arguments[^1].Expression, cancellationToken)
-                        is not IParameterReferenceOperation forwarded
+                    || candidateCall.Arguments[^1] is not
+                    {
+                        Parameter: { } destination, InConversion.IsIdentity: true,
+                        Value: IParameterReferenceOperation forwarded
+                    }
+                    || destination.Ordinal != expected.Parameters.Length - 1
                     || !SymbolEqualityComparer.Default.Equals(forwarded.Parameter, parameter)
                     || constructor.Body!.Statements.Count != item.Syntax.Body!.Statements.Count
                     || constructor.Body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(assignment =>
@@ -536,7 +551,9 @@ internal sealed class StaticDependencyIntroductionClosure
 
     internal static bool SameSymbol(ISymbol? before, ISymbol? after) => before is not null && after is not null
         && before.Kind == after.Kind && before.MetadataName == after.MetadataName
-        && before.GetDocumentationCommentId() == after.GetDocumentationCommentId()
+        && (before is ITypeSymbol leftType && after is ITypeSymbol rightType
+            ? StaticDependencyMappingSemantics.TypeIdentity(leftType) == StaticDependencyMappingSemantics.TypeIdentity(rightType)
+            : before.GetDocumentationCommentId() == after.GetDocumentationCommentId())
         && before.ContainingAssembly?.Identity.ToString() == after.ContainingAssembly?.Identity.ToString()
         && (before is not IParameterSymbol parameter || after is IParameterSymbol changed
             && parameter.Ordinal == changed.Ordinal && SameSymbol(parameter.ContainingSymbol, changed.ContainingSymbol));

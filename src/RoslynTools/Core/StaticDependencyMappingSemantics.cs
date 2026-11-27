@@ -122,6 +122,6 @@ internal static class StaticDependencyMappingSemantics
     private static string? SymbolIdentity(ISymbol? symbol) => symbol is null ? null
         : $"{symbol.GetDocumentationCommentId()}|{symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{symbol.ContainingAssembly?.Identity}";
 
-    private static string? TypeIdentity(ITypeSymbol? type) => type is null ? null
+    internal static string? TypeIdentity(ITypeSymbol? type) => type is null ? null
         : $"{type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{type.ContainingAssembly?.Identity}";
 }

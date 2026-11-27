@@ -28,6 +28,12 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         "M:Fixture.Consumer.#ctor(Fixture.IReader)"
     ];
     private static readonly string[] CallerReaderNames = ["input", "alternate", "supplied"];
+    private static readonly string[] OverloadDocumentNames = ["Consumer.A.cs", "Consumer.Z.cs"];
+    private static readonly (string OldType, string ReplacementType)[] OverloadCorruptions =
+    [
+        ("int[]", "long[]"),
+        ("System.Collections.Generic.List<int>", "System.Collections.Generic.List<long>")
+    ];
     private static readonly (string CaseName, string Code)[] RefusalCases =
     [
         ("multiple-roots", "introduction.constructors"),
@@ -115,6 +121,153 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             }
         }
         """;
+
+    private const string OverloadForwarders = """
+        namespace Fixture;
+        internal sealed partial class Consumer
+        {
+            internal Consumer() : this(new[] { "zero" })
+            {
+            }
+            internal Consumer(int code) : this(path: code.ToString(), code: code)
+            {
+            }
+        }
+        """;
+
+    private const string OverloadTargets = """
+        using FileAlias = System.IO.File;
+        namespace Fixture;
+        internal sealed partial class Consumer
+        {
+            private readonly string _initial;
+            internal Consumer(int[] values) : this(values.Length)
+            {
+            }
+            internal Consumer(string[] values) : this(values.Length)
+            {
+            }
+            internal Consumer(System.Collections.Generic.List<int> values) : this(values.Count)
+            {
+            }
+            internal Consumer(System.Collections.Generic.List<string> values) : this(values.Count)
+            {
+            }
+            internal Consumer(int code, string path)
+            {
+                _initial = FileAlias.ReadAllText(path);
+            }
+            internal string Read(string path) => _initial + path;
+        }
+        """;
+
+    private const string OverloadCallers = """
+        namespace Fixture;
+        internal static class Callers
+        {
+            internal static string First(int code, IReader input, string path)
+            {
+                var consumer = new Consumer(code, path: path);
+                return consumer.Read(path);
+            }
+            internal static string Second(IReader alternate, string path)
+            {
+                var consumer = new Consumer(new[] { path });
+                return consumer.Read(path);
+            }
+            internal static string Third(IReader supplied)
+            {
+                var consumer = new Consumer();
+                return consumer.Read("zero");
+            }
+        }
+        """;
+
+    [Fact]
+    public async Task prepares_forwarding_chains_with_array_and_generic_overloads_declared_after_forwarder_and_named_arguments()
+    {
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Contracts.cs"] = StaticDependencyReuseFixture.Contracts,
+            ["Consumer.A.cs"] = OverloadForwarders,
+            ["Consumer.Z.cs"] = OverloadTargets,
+            ["Callers.cs"] = OverloadCallers
+        };
+        using var fixture = await CreateAsync(sources: sources);
+        var original = fixture.Solution;
+        var originalCompilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        await StaticDependencyReuseFixture.AssertCompleteAsync(original);
+        originalCompilation.GetTypeByMetadataName("Fixture.Consumer").ShouldNotBeNull()
+            .InstanceConstructors.Length.ShouldBe(7);
+
+        StaticDependencyIntroductionPlan? plan = null;
+        await Should.NotThrowAsync(async () =>
+        {
+            plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+        });
+
+        var prepared = plan.ShouldNotBeNull();
+        prepared.Status.ShouldBe(StaticDependencyPlanStatus.Prepared);
+        var candidate = prepared.Changes.ChangedSolution.ShouldNotBeNull();
+        var candidateCompilation = await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+        candidateCompilation.GetTypeByMetadataName("Fixture.Consumer").ShouldNotBeNull()
+            .InstanceConstructors.Length.ShouldBe(7);
+        prepared.Closure.Count(change => change.Kind == StaticDependencyClosureChangeKind.ConstructorParameter).ShouldBe(7);
+        prepared.Closure.Count(change => change.Kind == StaticDependencyClosureChangeKind.ConstructorForwarding).ShouldBe(6);
+        prepared.Closure.Count(change => change.Kind == StaticDependencyClosureChangeKind.ConstructorAssignment).ShouldBe(1);
+        foreach (var file in OverloadDocumentNames)
+        {
+            var document = StaticDependencyReuseFixture.Document(candidate, file);
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var model = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
+            foreach (var constructor in root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                         .Where(node => node.Initializer is not null))
+            {
+                var initializer = constructor.Initializer.ShouldNotBeNull();
+                var forwarded = initializer.ArgumentList.Arguments.Last();
+                forwarded.NameColon.ShouldNotBeNull().Name.Identifier.ValueText.ShouldBe("reader");
+                var parameter = model.GetDeclaredSymbol(constructor).ShouldNotBeNull().Parameters[^1];
+                var call = model.GetOperation(initializer).ShouldBeAssignableTo<IInvocationOperation>()!;
+                var argument = call.Arguments.Last();
+                argument.Parameter.ShouldNotBeNull().Ordinal.ShouldBe(call.TargetMethod.Parameters.Length - 1);
+                argument.InConversion.IsIdentity.ShouldBeTrue();
+                SymbolEqualityComparer.Default.Equals(
+                    argument.Value.ShouldBeAssignableTo<IParameterReferenceOperation>()!.Parameter, parameter)
+                    .ShouldBeTrue();
+            }
+        }
+
+        var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+            fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+        acquired.Blockers.ShouldBeEmpty();
+        var receiver = originalCompilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+        var callerParameters = fixture.Request.Callers.Select(binding =>
+            DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, originalCompilation)
+                .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+        var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request, receiver);
+        (await closure.AnalyzeAsync(callerParameters, CancellationToken.None)).ShouldBeEmpty();
+        var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+        (await closure.VerifyAsync(introduced, CancellationToken.None)).Blockers.ShouldBeEmpty();
+        foreach (var (oldType, replacementType) in OverloadCorruptions)
+        {
+            var document = StaticDependencyReuseFixture.Document(introduced, "Consumer.Z.cs");
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var parameter = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                .Single(node => node.ParameterList.Parameters[0].Type!.ToString() == oldType)
+                .ParameterList.Parameters[0];
+            var changed = root.ReplaceNode(parameter, parameter.WithType(
+                SyntaxFactory.ParseTypeName(replacementType).WithTriviaFrom(parameter.Type.ShouldNotBeNull())));
+            var corrupted = introduced.WithDocumentSyntaxRoot(document.Id, changed);
+            await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+
+            var verified = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+            verified.Blockers.ShouldNotBeEmpty($"{oldType} must not rebound to {replacementType}");
+            verified.Changes.ShouldBeEmpty();
+        }
+        await fixture.AssertUntouchedAsync();
+    }
 
     [Fact]
     public async Task prepares_chained_constructors_across_authored_partial_declarations_and_explicit_callers()
@@ -404,25 +557,26 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
     private static async Task<StaticDependencyReuseFixture> CreateAsync(
         IReadOnlyDictionary<string, string>? overrides = null, LanguageVersion languageVersion = LanguageVersion.CSharp12,
-        bool requireComplete = true, bool requireCompilation = true)
+        bool requireComplete = true, bool requireCompilation = true,
+        IReadOnlyDictionary<string, string>? sources = null)
     {
-        var sources = new Dictionary<string, string>(StringComparer.Ordinal)
+        var sourceFiles = sources is null ? new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["Contracts.cs"] = StaticDependencyReuseFixture.Contracts,
             ["Consumer.cs"] = Root,
             ["Consumer.Forward.cs"] = Forward,
             ["Consumer.Entry.cs"] = Entry,
             ["Callers.cs"] = Callers
-        };
+        } : new Dictionary<string, string>(sources, StringComparer.Ordinal);
         if (overrides is not null)
             foreach (var (name, source) in overrides)
-                sources[name] = source;
+                sourceFiles[name] = source;
         var root = Path.Combine(Path.GetTempPath(), "rt153-chain-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        foreach (var (name, source) in sources)
+        foreach (var (name, source) in sourceFiles)
             await File.WriteAllTextAsync(Path.Combine(root, name), source);
         await File.WriteAllTextAsync(Path.Combine(root, ProjectName + ".csproj"), "<Project />");
-        var workspace = StaticDependencyReuseFixture.CreateWorkspace(root, sources);
+        var workspace = StaticDependencyReuseFixture.CreateWorkspace(root, sourceFiles);
         try
         {
             var solution = workspace.CurrentSolution;
@@ -464,7 +618,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             var request = new StaticDependencyIntroductionRequest(mapping,
                 new StaticDependencySelection(projectPath, ConsumerId), await SolutionRevision.ComputeAsync(solution),
                 "_reader", "reader", callers);
-            return new StaticDependencyReuseFixture(workspace, solution, root, sources, request,
+            return new StaticDependencyReuseFixture(workspace, solution, root, sourceFiles, request,
                 WorkspaceAcquisitionRegistry.Get(workspace).Receipt);
         }
         catch
