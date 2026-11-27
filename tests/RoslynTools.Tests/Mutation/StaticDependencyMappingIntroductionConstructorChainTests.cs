@@ -657,6 +657,143 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task blocks_changed_generated_arguments_inside_nested_functions_and_initializers()
+    {
+        var cases = new[]
+        {
+            (Name: "static local function", Member: """
+                internal static void Observe()
+                {
+                    static void Local()
+                    {
+                        using var resource = new R();
+                    }
+                    Local();
+                }
+                """),
+            (Name: "block lambda", Member: """
+                internal static System.Action Observe()
+                {
+                    return () =>
+                    {
+                        using var resource = new R();
+                    };
+                }
+                """),
+            (Name: "expression-bodied method lambda", Member: """
+                internal static System.Action Observe() => () =>
+                {
+                    using var resource = new R();
+                };
+                """),
+            (Name: "expression-bodied property lambda", Member: """
+                internal static System.Action Observe => () =>
+                {
+                    using var resource = new R();
+                };
+                """),
+            (Name: "Witness static field initializer lambda", Member: """
+                internal static readonly System.Action Observe = () =>
+                {
+                    using var resource = new R();
+                };
+                """),
+            (Name: "Witness constructor initializer argument lambda", Member: """
+                internal Witness() : this(() =>
+                {
+                    using var resource = new R();
+                }) { }
+                private Witness(System.Action action) { }
+                """),
+            (Name: "lambda nested inside local function", Member: """
+                internal static System.Action Observe()
+                {
+                    static System.Action Local() => () =>
+                    {
+                        using var resource = new R();
+                    };
+                    return Local();
+                }
+                """)
+        };
+
+        foreach (var (name, member) in cases)
+        {
+            var witness = """
+                internal sealed class Witness
+                {
+                    private static int _disposedLine;
+                    /* member */
+                    internal ref struct R
+                    {
+                        public void Dispose([System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+                        {
+                            _disposedLine = line;
+                        }
+                    }
+                }
+                """.Replace("/* member */", member, StringComparison.Ordinal);
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Consumer.cs"] = Root + "\n" + witness
+            });
+            var original = fixture.Solution;
+            var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var document = StaticDependencyReuseFixture.Document(original, "Consumer.cs");
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var consumer = root.DescendantNodes().OfType<ClassDeclarationSyntax>()
+                .Single(declaration => declaration.Identifier.ValueText == "Consumer");
+            var witnessType = root.DescendantNodes().OfType<ClassDeclarationSyntax>()
+                .Single(declaration => declaration.Identifier.ValueText == "Witness");
+            witnessType.SpanStart.ShouldBeGreaterThan(consumer.Span.End, name);
+            var usingDeclaration = witnessType.DescendantNodes().OfType<LocalDeclarationStatementSyntax>()
+                .Single(declaration => declaration.UsingKeyword != default);
+            usingDeclaration.DescendantNodes().OfType<InvocationExpressionSyntax>().ShouldBeEmpty(
+                "Dispose is compiler generated in " + name);
+            var witnessSymbol = compilation.GetTypeByMetadataName("Fixture.Witness").ShouldNotBeNull();
+            witnessSymbol.GetMembers("_disposedLine").OfType<IFieldSymbol>().ShouldHaveSingleItem();
+            var dispose = witnessSymbol.GetTypeMembers("R").ShouldHaveSingleItem()
+                .GetMembers("Dispose").OfType<IMethodSymbol>().ShouldHaveSingleItem();
+            dispose.Parameters.ShouldHaveSingleItem().GetAttributes()
+                .ShouldContain(attribute => attribute.AttributeClass != null
+                    && attribute.AttributeClass.Name == "CallerLineNumberAttribute");
+
+            var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+                fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+            acquired.Blockers.ShouldBeEmpty(name);
+            var receiver = compilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+            var callerParameters = fixture.Request.Callers.Select(binding =>
+                DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, compilation)
+                    .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+            var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(),
+                fixture.Request, receiver);
+            (await closure.AnalyzeAsync(callerParameters, CancellationToken.None)).ShouldBeEmpty(name);
+            var candidate = await closure.IntroduceAsync(original, CancellationToken.None);
+            await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+            var candidateRoot = (await StaticDependencyReuseFixture.Document(candidate, "Consumer.cs")
+                .GetSyntaxRootAsync()).ShouldNotBeNull();
+            var candidateUsing = candidateRoot.DescendantNodes().OfType<ClassDeclarationSyntax>()
+                .Single(declaration => declaration.Identifier.ValueText == "Witness")
+                .DescendantNodes().OfType<LocalDeclarationStatementSyntax>()
+                .Single(declaration => declaration.UsingKeyword != default);
+            candidateUsing.GetLocation().GetLineSpan().StartLinePosition.Line
+                .ShouldBeGreaterThan(usingDeclaration.GetLocation().GetLineSpan().StartLinePosition.Line, name);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
+                "compiler-generated Dispose arguments must keep their original CallerLineNumber in " + name);
+            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked
+                && site.Code.StartsWith("introduction.compiler-arguments:", StringComparison.Ordinal), name);
+            plan.Documents.ShouldBeEmpty(name);
+            plan.Closure.ShouldBeEmpty(name);
+            plan.Changes.HasChanges.ShouldBeFalse(name);
+            plan.Changes.ChangedSolution.ShouldBeSameAs(original, name);
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
     public async Task allows_selected_calls_nested_in_other_invocation_arguments()
     {
         const string sourceCall = "FileAlias.ReadAllText(path: path + \"-root\")";

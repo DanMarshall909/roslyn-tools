@@ -730,34 +730,41 @@ internal sealed class StaticDependencyIntroductionClosure
         static IInvocationOperation[] BoundImplicitInvocations(SyntaxNode root, SemanticModel model,
             CancellationToken cancellationToken)
         {
-            var bodies = root.DescendantNodes().OfType<BaseMethodDeclarationSyntax>()
-                .Where(declaration => declaration.Body is not null)
-                .Select(declaration => (Declaration: (SyntaxNode)declaration, Body: declaration.Body!))
-                .Concat(root.DescendantNodes().OfType<AccessorDeclarationSyntax>()
-                    .Where(accessor => accessor.Body is not null)
-                    .Select(accessor => (Declaration: (SyntaxNode)accessor, Body: accessor.Body!)));
-            return bodies.Select(body => model.GetOperation(body.Body, cancellationToken)
-                    ?? model.GetOperation(body.Declaration, cancellationToken))
-                .Where(operation => operation is not null)
-                .Select(operation =>
+            var invocations = new List<IInvocationOperation>();
+            foreach (var operation in root.DescendantNodesAndSelf()
+                         .Select(node => model.GetOperation(node, cancellationToken))
+                         .Where(operation => operation is { Parent: null }).Distinct()
+                         .Where(operation => operation is IBlockOperation or IConstructorBodyOperation
+                             or IMethodBodyOperation or IFieldInitializerOperation or IPropertyInitializerOperation
+                             or IParameterInitializerOperation or IAttributeOperation))
+            {
+                VisitGraph(ControlFlowGraph.Create(operation!.Syntax, model, cancellationToken)!);
+            }
+            return invocations.ToArray();
+
+            void VisitGraph(ControlFlowGraph graph)
+            {
+                foreach (var block in graph.Blocks)
                 {
-                    IOperation rootOperation = operation!;
-                    while (rootOperation.Parent is not null)
-                        rootOperation = rootOperation.Parent;
-                    return rootOperation;
-                })
-                .Distinct()
-                .Where(operation => operation is IConstructorBodyOperation or IMethodBodyOperation)
-                .Select(operation => operation is IConstructorBodyOperation constructor
-                    ? ControlFlowGraph.Create(constructor, cancellationToken)
-                    : ControlFlowGraph.Create((IMethodBodyOperation)operation, cancellationToken))
-                .SelectMany(graph => graph.Blocks)
-                .SelectMany(block => block.Operations.Concat(
-                    block.BranchValue is { } branch ? new[] { branch } : Array.Empty<IOperation>()))
-                .SelectMany(operation => operation.DescendantsAndSelf())
-                .OfType<IInvocationOperation>()
-                .Where(invocation => invocation.IsImplicit)
-                .ToArray();
+                    foreach (var operation in block.Operations)
+                        VisitOperation(graph, operation);
+                    if (block.BranchValue is { } branch)
+                        VisitOperation(graph, branch);
+                }
+                foreach (var localFunction in graph.LocalFunctions)
+                    VisitGraph(graph.GetLocalFunctionControlFlowGraph(localFunction, cancellationToken));
+            }
+
+            void VisitOperation(ControlFlowGraph graph, IOperation operation)
+            {
+                foreach (var nested in operation.DescendantsAndSelf())
+                {
+                    if (nested is IInvocationOperation { IsImplicit: true } invocation)
+                        invocations.Add(invocation);
+                    if (nested is IFlowAnonymousFunctionOperation anonymous)
+                        VisitGraph(graph.GetAnonymousFunctionControlFlowGraph(anonymous, cancellationToken));
+                }
+            }
         }
     }
 
