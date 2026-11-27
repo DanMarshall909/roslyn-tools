@@ -407,6 +407,23 @@ this native checkpoint.
   interrupted exit-143 gate attempts before a passing retry; the `6c19f8d` RED fixture needed
   one build correction before its verified RED. Compact cycle evidence is under
   `/home/dan/code/tool-run-temp/rt153-constructor-chains-archive-2026-11-26/`.
+- Candidate `83b57f7` passed its exact-head full Release gate (309 MCP and 4,648
+  core/CLI tests, nine existing skips; formatting clean), but renewed independent
+  review returned `FAIL` on four cases: a forwarding-body `CallerLineNumber`
+  value moved, a safe mapped result passed by `in` was blocked, deconstruction
+  could overwrite the reader field, and aliased nested/pointer/function-pointer
+  parameter substitutions passed type identity checks.
+- Four further serial Flo cycles repaired those cases: `9a441bc`
+  (`20261127030926691-993a5992`, safe `in` result), `a99d283`
+  (`20261127032531516-34c9894d`, deconstruction write), `00f84cf`
+  (`20261127034147185-95ee9355`, implicit body arguments), and `6b134da`
+  (`20261127040501053-a999db39`, recursive aliased type identity). Each had
+  reviewed RED, passing GREEN and the full Release REFACTOR gate. The first three
+  reported zero uncovered criterion lines. The last scoped coverage pass flagged
+  the unchanged simple-named-type fallback after nearby edits; the existing
+  direct-alias tests exercise that path in the full suite. Two discarded safe-`in`
+  RED attempts, one interrupted alias RED attempt, and a reviewed correction to
+  the alias test fixture are retained with the compact cycle evidence.
 - Final exact-head full Release verification and renewed independent completion review remain
   required before merging or publishing the constructor-chain slice. Mutation testing remains
   disabled by repository policy.

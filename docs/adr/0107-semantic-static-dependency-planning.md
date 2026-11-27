@@ -83,14 +83,18 @@ records anchored at each `ConstructorInitializerSyntax` while rejecting
 corrupted forwarding arguments, reader forwarding, duplicate assignments,
 parameter mismatches, or wrong caller overloads. Appended reader parameters
 remain ordinary required values, and forwarding bodies cannot write or escape
-the introduced field by reference. Bound argument comparison includes
-compiler-supplied constants such as `CallerLineNumber`; a changed value blocks
+the introduced field by reference. Assignment targets are checked semantically,
+including deconstruction. A by-reference argument blocks when it exposes the
+reader field itself; passing the result of a call that reads the field is allowed.
+Bound argument comparison includes compiler-supplied constants such as
+`CallerLineNumber` in initializers and constructor bodies; a changed value blocks
 the entire candidate. Contextual keyword reader names are escaped as expressions
 without changing their bound parameter identity.
 Constructor documentation IDs must be unique within the selected type; aliased
 overloads with colliding IDs receive a typed refusal before chain traversal.
 Candidate verification compares method parameter types and recursively includes
-array element and constructed-generic argument assembly identity, so a compiling
+array elements, constructed generic arguments and containing types, pointer
+targets, and function-pointer signatures with assembly identity, so a compiling
 same-named type substitution from another assembly cannot pass as unchanged.
 The selected class must not declare its own destructor/finalizer: runtime
 finalization cannot be confined to the declared dependency lifetime. Refuse such
