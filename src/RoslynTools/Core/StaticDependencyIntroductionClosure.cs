@@ -502,10 +502,12 @@ internal sealed class StaticDependencyIntroductionClosure
                     || constructor.Body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(assignment =>
                         constructorModel.GetSymbolInfo(assignment.Left, cancellationToken).Symbol is IFieldSymbol field
                         && SameSymbol(field, receiver))
+                    // A nested call may read the field while its result is passed by in;
+                    // only passing the field itself exposes its storage by reference.
                     || constructorModel.GetOperation(constructor.Body, cancellationToken)?.DescendantsAndSelf()
                         .OfType<IArgumentOperation>().Any(argument => argument.Parameter is { RefKind: not RefKind.None }
-                            && argument.Value.DescendantsAndSelf().OfType<IFieldReferenceOperation>()
-                                .Any(reference => SameSymbol(reference.Field, receiver))) == true
+                            && argument.Value is IFieldReferenceOperation reference
+                            && SameSymbol(reference.Field, receiver)) == true
                     || constructor.Body.DescendantNodes().OfType<RefExpressionSyntax>().Any(reference =>
                         constructorModel.GetOperation(reference.Expression, cancellationToken) is IFieldReferenceOperation field
                         && SameSymbol(field.Field, receiver)))

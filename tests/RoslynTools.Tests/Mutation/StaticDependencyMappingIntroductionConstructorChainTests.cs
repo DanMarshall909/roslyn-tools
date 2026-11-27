@@ -207,6 +207,56 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         """;
 
     [Fact]
+    public async Task prepares_forwarding_body_when_mapped_result_is_passed_by_in()
+    {
+        var forward = Forward
+            .Replace("var forwarded = System.IO.File.ReadAllText(path);",
+                "var forwarded = Echo(System.IO.File.ReadAllText(path));", StringComparison.Ordinal)
+            .Replace("    internal Consumer(bool flag)",
+                "    private static string Echo(in string text) => text;\n    internal Consumer(bool flag)",
+                StringComparison.Ordinal);
+        using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Forward.cs"] = forward
+        });
+        var original = fixture.Solution;
+        var before = await ConstructorAsync(original, "Consumer.Forward.cs", ForwardId);
+        var forwarded = before.Syntax.Body!.Statements[0].ShouldBeOfType<LocalDeclarationStatementSyntax>()
+            .Declaration.Variables.ShouldHaveSingleItem();
+        forwarded.Identifier.ValueText.ShouldBe("forwarded");
+        var echoSyntax = before.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "Echo");
+        forwarded.Initializer.ShouldNotBeNull().Value.ShouldBeSameAs(echoSyntax);
+        var sourceSyntax = echoSyntax.ArgumentList.Arguments.ShouldHaveSingleItem().Expression
+            .ShouldBeOfType<InvocationExpressionSyntax>();
+        sourceSyntax.ToString().ShouldBe("System.IO.File.ReadAllText(path)");
+        var echoOperation = before.Model.GetOperation(echoSyntax).ShouldBeAssignableTo<IInvocationOperation>()!;
+        echoOperation.TargetMethod.IsStatic.ShouldBeTrue();
+        echoOperation.TargetMethod.ReturnType.SpecialType.ShouldBe(SpecialType.System_String);
+        echoOperation.TargetMethod.Parameters.ShouldHaveSingleItem().RefKind.ShouldBe(RefKind.In);
+        echoOperation.Arguments.ShouldHaveSingleItem().Value.ShouldBeAssignableTo<IInvocationOperation>()!
+            .TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared);
+        var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+        await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+        var after = await ConstructorAsync(candidate, "Consumer.Forward.cs",
+            "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)");
+        var candidateEcho = after.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "Echo");
+        var mappedSyntax = candidateEcho.ArgumentList.Arguments.ShouldHaveSingleItem().Expression
+            .ShouldBeOfType<InvocationExpressionSyntax>();
+        mappedSyntax.ToString().ShouldBe("this._reader.ReadAllText(path)");
+        var candidateEchoOperation = after.Model.GetOperation(candidateEcho).ShouldBeAssignableTo<IInvocationOperation>()!;
+        candidateEchoOperation.TargetMethod.Parameters.ShouldHaveSingleItem().RefKind.ShouldBe(RefKind.In);
+        candidateEchoOperation.Arguments.ShouldHaveSingleItem().Value.ShouldBeAssignableTo<IInvocationOperation>()!
+            .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
     public async Task prepares_forwarding_chains_with_contextual_keyword_reader_name()
     {
         using var fixture = await CreateAsync();
