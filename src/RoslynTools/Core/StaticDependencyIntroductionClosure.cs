@@ -2,6 +2,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace RoslynTools.Core;
@@ -567,9 +568,9 @@ internal sealed class StaticDependencyIntroductionClosure
             if (!await SameImplicitDocumentArgumentsAsync(originalDocument, candidateDocument, cancellationToken))
                 blockers.Add(BlockAt("compiler-arguments", originalDocument, 0,
                     "Candidate document must preserve compiler-supplied invocation and object-creation argument values."));
-            if (!await SameImplicitDisposalLinesAsync(originalDocument, candidateDocument, cancellationToken))
-                blockers.Add(BlockAt("disposal", originalDocument, 0,
-                    "Candidate document must preserve compiler-supplied disposal line numbers."));
+            if (!await SameBoundImplicitInvocationsAsync(originalDocument, candidateDocument, cancellationToken))
+                blockers.Add(BlockAt("compiler-arguments", originalDocument, 0,
+                    "Candidate document must preserve bound compiler-generated invocations and their arguments."));
         }
         if (blockers.Count != 0)
             return ([], blockers);
@@ -632,6 +633,9 @@ internal sealed class StaticDependencyIntroductionClosure
                     && originalPointer.Arguments.Length == candidatePointer.Arguments.Length
                     && originalPointer.Arguments.Zip(candidatePointer.Arguments).All(arguments =>
                         StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second));
+            if (originalOperation is IDynamicInvocationOperation
+                && candidateOperation is IDynamicInvocationOperation)
+                return pair.First.ToFullString() == pair.Second.ToFullString();
             if (originalCall is null || candidateCall is null)
                 return false;
             var originalArguments = originalCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
@@ -665,33 +669,53 @@ internal sealed class StaticDependencyIntroductionClosure
             .ToArray();
     }
 
-    private static async Task<bool> SameImplicitDisposalLinesAsync(Document original, Document candidate,
+    private static async Task<bool> SameBoundImplicitInvocationsAsync(Document original, Document candidate,
         CancellationToken cancellationToken)
     {
         var originalRoot = (await original.GetSyntaxRootAsync(cancellationToken))!;
         var candidateRoot = (await candidate.GetSyntaxRootAsync(cancellationToken))!;
         var originalModel = (await original.GetSemanticModelAsync(cancellationToken))!;
-        var originalUsings = originalRoot.DescendantNodes().OfType<UsingStatementSyntax>().ToArray();
-        var candidateUsings = candidateRoot.DescendantNodes().OfType<UsingStatementSyntax>().ToArray();
-        return originalUsings.Zip(candidateUsings).All(pair =>
-            pair.First.GetLocation().GetMappedLineSpan().StartLinePosition.Line
-                == pair.Second.GetLocation().GetMappedLineSpan().StartLinePosition.Line
-            || !HasCallerLineDisposal(pair.First, originalModel, cancellationToken));
+        var candidateModel = (await candidate.GetSemanticModelAsync(cancellationToken))!;
+        var before = BoundImplicitInvocations(originalRoot, originalModel, cancellationToken);
+        var after = BoundImplicitInvocations(candidateRoot, candidateModel, cancellationToken);
+        return before.Length == after.Length && before.Zip(after).All(pair =>
+            SameSymbol(pair.First.TargetMethod, pair.Second.TargetMethod)
+            && pair.First.Arguments.Length == pair.Second.Arguments.Length
+            && pair.First.Arguments.Zip(pair.Second.Arguments).All(arguments =>
+                StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second,
+                    compareSyntax: false)));
 
-        static bool HasCallerLineDisposal(UsingStatementSyntax syntax, SemanticModel model,
+        static IInvocationOperation[] BoundImplicitInvocations(SyntaxNode root, SemanticModel model,
             CancellationToken cancellationToken)
         {
-            var resourceType = syntax.Expression is { } expression
-                ? model.GetTypeInfo(expression, cancellationToken).Type
-                : syntax.Declaration?.Variables.FirstOrDefault() is { } variable
-                    ? (model.GetDeclaredSymbol(variable, cancellationToken) as ILocalSymbol)?.Type
-                    : null;
-            return resourceType is { IsRefLikeType: true }
-                && resourceType.GetMembers(WellKnownMemberNames.DisposeMethodName).OfType<IMethodSymbol>()
-                    .Any(method => !method.IsStatic && method.Parameters.Any(parameter => parameter.IsOptional
-                        && parameter.GetAttributes().Any(attribute =>
-                            attribute.AttributeClass?.ToDisplayString()
-                                == "System.Runtime.CompilerServices.CallerLineNumberAttribute")));
+            var bodies = root.DescendantNodes().OfType<BaseMethodDeclarationSyntax>()
+                .Where(declaration => declaration.Body is not null)
+                .Select(declaration => (Declaration: (SyntaxNode)declaration, Body: declaration.Body!))
+                .Concat(root.DescendantNodes().OfType<AccessorDeclarationSyntax>()
+                    .Where(accessor => accessor.Body is not null)
+                    .Select(accessor => (Declaration: (SyntaxNode)accessor, Body: accessor.Body!)));
+            return bodies.Select(body => model.GetOperation(body.Body, cancellationToken)
+                    ?? model.GetOperation(body.Declaration, cancellationToken))
+                .Where(operation => operation is not null)
+                .Select(operation =>
+                {
+                    IOperation rootOperation = operation!;
+                    while (rootOperation.Parent is not null)
+                        rootOperation = rootOperation.Parent;
+                    return rootOperation;
+                })
+                .Distinct()
+                .Where(operation => operation is IConstructorBodyOperation or IMethodBodyOperation)
+                .Select(operation => operation is IConstructorBodyOperation constructor
+                    ? ControlFlowGraph.Create(constructor, cancellationToken)
+                    : ControlFlowGraph.Create((IMethodBodyOperation)operation, cancellationToken))
+                .SelectMany(graph => graph.Blocks)
+                .SelectMany(block => block.Operations.Concat(
+                    block.BranchValue is { } branch ? new[] { branch } : Array.Empty<IOperation>()))
+                .SelectMany(operation => operation.DescendantsAndSelf())
+                .OfType<IInvocationOperation>()
+                .Where(invocation => invocation.IsImplicit)
+                .ToArray();
         }
     }
 

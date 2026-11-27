@@ -657,6 +657,138 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task compares_bound_compiler_generated_arguments_without_false_refusals()
+    {
+        const string synchronousResource = """
+            internal ref struct LineResource
+            {
+                public void Dispose([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) { }
+            }
+            """;
+        const string asynchronousResource = """
+            internal sealed class AsyncLineResource
+            {
+                public System.Threading.Tasks.ValueTask DisposeAsync(
+                    [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => default;
+            }
+            """;
+        const string asynchronousSequence = """
+            internal sealed class LineSequence
+            {
+                public LineEnumerator GetAsyncEnumerator(
+                    [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => new(line);
+            }
+            internal sealed class LineEnumerator(int line)
+            {
+                public int Current => line;
+                public System.Threading.Tasks.ValueTask<bool> MoveNextAsync() => new(false);
+                public System.Threading.Tasks.ValueTask DisposeAsync() => default;
+            }
+            """;
+        var cases = new[]
+        {
+            (Name: "using declaration", Source: """
+                internal sealed partial class Consumer
+                {
+                    internal static void ObserveDisposal()
+                    {
+                        using var resource = new LineResource();
+                    }
+                }
+                """ + "\n" + synchronousResource, MustBlock: true, NeedsDynamicBinder: false),
+            (Name: "await using declaration", Source: """
+                internal sealed partial class Consumer
+                {
+                    internal static async System.Threading.Tasks.Task ObserveAsyncDisposal()
+                    {
+                        await using var resource = new AsyncLineResource();
+                    }
+                }
+                """ + "\n" + asynchronousResource, MustBlock: true, NeedsDynamicBinder: false),
+            (Name: "await foreach", Source: """
+                internal sealed partial class Consumer
+                {
+                    internal static async System.Threading.Tasks.Task ObserveAsyncEnumeration()
+                    {
+                        await foreach (var value in new LineSequence())
+                            _ = value;
+                    }
+                }
+                """ + "\n" + asynchronousSequence, MustBlock: true, NeedsDynamicBinder: false),
+            (Name: "property accessor using declaration", Source: """
+                internal sealed partial class Consumer
+                {
+                    internal int ObservedLine
+                    {
+                        get
+                        {
+                            using var resource = new LineResource();
+                            return _code;
+                        }
+                    }
+                }
+                """ + "\n" + synchronousResource, MustBlock: true, NeedsDynamicBinder: false),
+            (Name: "parameterless Dispose wins overload resolution", Source: """
+                internal sealed partial class Consumer
+                {
+                    internal static void ObserveDisposal()
+                    {
+                        using var resource = new LineResource();
+                    }
+                }
+                internal ref struct LineResource
+                {
+                    public void Dispose() { }
+                    public void Dispose([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) { }
+                }
+                """, MustBlock: false, NeedsDynamicBinder: false),
+            (Name: "unchanged dynamic invocation", Source: "", MustBlock: false, NeedsDynamicBinder: true)
+        };
+
+        foreach (var (name, source, mustBlock, needsDynamicBinder) in cases)
+        {
+            var root = name == "unchanged dynamic invocation"
+                ? Root.Replace("_code = code;", "_code = code;\n        _ = ((dynamic)path).ToString();",
+                    StringComparison.Ordinal)
+                : Root;
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Consumer.cs"] = root + "\n" + source
+            }, dynamicBinder: needsDynamicBinder);
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            if (needsDynamicBinder)
+            {
+                var constructor = await ConstructorAsync(original, "Consumer.cs", RootId);
+                var dynamicCall = constructor.Syntax.Body.ShouldNotBeNull().DescendantNodes()
+                    .OfType<InvocationExpressionSyntax>()
+                    .Single(call => call.Expression.ToString() == "((dynamic)path).ToString");
+                constructor.Model.GetOperation(dynamicCall).ShouldBeAssignableTo<IDynamicInvocationOperation>();
+            }
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            if (mustBlock)
+            {
+                plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked
+                    && site.Code.StartsWith("introduction.compiler-arguments:", StringComparison.Ordinal),
+                    "compiler-generated arguments must block " + name);
+                plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
+                plan.Documents.ShouldBeEmpty(name);
+                plan.Closure.ShouldBeEmpty(name);
+                plan.Changes.HasChanges.ShouldBeFalse(name);
+                plan.Changes.ChangedSolution.ShouldBeSameAs(original, name);
+            }
+            else
+            {
+                plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
+                await StaticDependencyReuseFixture.AssertCompilesAsync(plan.Changes.ChangedSolution.ShouldNotBeNull());
+            }
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
     public async Task blocks_changed_document_compiler_supplied_values_outside_forwarding_invocations()
     {
         var forward = CallerLineForward
@@ -1731,7 +1863,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         IReadOnlyDictionary<string, string>? overrides = null, LanguageVersion languageVersion = LanguageVersion.CSharp12,
         bool requireComplete = true, bool requireCompilation = true,
         IReadOnlyDictionary<string, string>? sources = null, bool aliasedReferences = false,
-        bool allowUnsafe = false)
+        bool allowUnsafe = false, bool dynamicBinder = false)
     {
         var sourceFiles = sources is null ? new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -1753,6 +1885,16 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         try
         {
             var solution = workspace.CurrentSolution;
+            if (dynamicBinder)
+            {
+                var projectId = solution.ProjectIds.Single();
+                solution = solution.AddMetadataReference(projectId,
+                    MetadataReference.CreateFromFile(typeof(Microsoft.CSharp.RuntimeBinder.Binder).Assembly.Location))
+                    .AddMetadataReference(projectId,
+                        MetadataReference.CreateFromFile(typeof(System.Linq.Expressions.Expression).Assembly.Location));
+                workspace.TryApplyChanges(solution).ShouldBeTrue();
+                solution = workspace.CurrentSolution;
+            }
             if (aliasedReferences)
             {
                 var projectId = solution.ProjectIds.Single();
