@@ -97,6 +97,8 @@ internal static class StaticDependencyMappingSemantics
     private static bool SameValueBinding(IOperation before, IOperation after) =>
         before.Kind == after.Kind
         && TypeIdentity(before.Type) == TypeIdentity(after.Type)
+        && before.ConstantValue.HasValue == after.ConstantValue.HasValue
+        && (!before.ConstantValue.HasValue || Equals(before.ConstantValue.Value, after.ConstantValue.Value))
         && (before is not IConversionOperation conversion
             || after is IConversionOperation changed
             && conversion.IsChecked == changed.IsChecked

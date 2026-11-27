@@ -89,6 +89,22 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         }
         """;
 
+    private const string CallerLineForward = """
+        internal sealed partial class Consumer
+        {
+            internal Consumer(string path) : this(7, AtLine(path))
+            {
+                var forwarded = System.IO.File.ReadAllText(path);
+                _ = forwarded;
+            }
+            internal Consumer(bool flag) : this(flag ? "yes" : "no")
+            {
+            }
+            private static string AtLine(string path,
+                [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => path + line;
+        }
+        """;
+
     private const string Entry = """
         namespace Fixture;
         internal sealed partial class Consumer
@@ -249,6 +265,40 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             argument.Parameter.ShouldNotBeNull().Name.ShouldBe("async");
             argument.Value.ShouldBeAssignableTo<IParameterReferenceOperation>()!.Parameter.Name.ShouldBe(callerName);
         }
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
+    public async Task blocks_constructor_chain_when_compiler_supplied_initializer_value_would_change()
+    {
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Contracts.cs"] = StaticDependencyReuseFixture.Contracts,
+            ["Consumer.cs"] = Root + "\n" + CallerLineForward,
+            ["Consumer.Entry.cs"] = Entry,
+            ["Callers.cs"] = Callers
+        };
+        using var fixture = await CreateAsync(sources: sources);
+        var original = fixture.Solution;
+        var forward = await ConstructorAsync(original, "Consumer.cs", ForwardId);
+        var invocation = forward.Syntax.Initializer.ShouldNotBeNull().ArgumentList.Arguments[1].Expression
+            .ShouldBeOfType<InvocationExpressionSyntax>();
+        invocation.ArgumentList.Arguments.Count.ShouldBe(1);
+        var arguments = forward.Model.GetOperation(invocation).ShouldBeAssignableTo<IInvocationOperation>()!.Arguments;
+        arguments.Length.ShouldBe(2);
+        var compilerArgument = arguments[1];
+        compilerArgument.Value.ConstantValue.Value.ShouldBe(
+            invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1);
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
+            "moving the constructor initializer must not silently change its compiler-supplied CallerLineNumber value");
+        plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked);
+        plan.Documents.ShouldBeEmpty();
+        plan.Closure.ShouldBeEmpty();
+        plan.Changes.HasChanges.ShouldBeFalse();
+        plan.Changes.ChangedSolution.ShouldBeSameAs(original);
         await fixture.AssertUntouchedAsync();
     }
 
