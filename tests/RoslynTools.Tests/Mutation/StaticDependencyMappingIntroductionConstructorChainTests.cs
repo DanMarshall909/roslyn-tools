@@ -184,6 +184,75 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         """;
 
     [Fact]
+    public async Task prepares_forwarding_chains_with_contextual_keyword_reader_name()
+    {
+        using var fixture = await CreateAsync();
+        var original = fixture.Solution;
+        var request = fixture.Request with { PreferredParameterName = "async" };
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,
+            "a contextual keyword reader name must not leave the constructor chain Blocked");
+        var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+        await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+
+        var root = await ConstructorAsync(candidate, "Consumer.cs",
+            "M:Fixture.Consumer.#ctor(System.Int32,System.String,Fixture.IReader)");
+        var assignment = root.Model.GetOperation(root.Syntax.Body!.Statements[0])
+            .ShouldBeAssignableTo<IExpressionStatementOperation>()!.Operation
+            .ShouldBeAssignableTo<ISimpleAssignmentOperation>()!;
+        assignment.Target.ShouldBeAssignableTo<IFieldReferenceOperation>()!.Field.Name.ShouldBe("_reader");
+        var rootParameter = root.Model.GetDeclaredSymbol(root.Syntax).ShouldNotBeNull().Parameters.Last();
+        rootParameter.Name.ShouldBe("async");
+        root.Syntax.ParameterList.Parameters.Last().Identifier.Text.ShouldBe("async");
+        SymbolEqualityComparer.Default.Equals(
+            assignment.Value.ShouldBeAssignableTo<IParameterReferenceOperation>()!.Parameter, rootParameter)
+            .ShouldBeTrue();
+
+        foreach (var (file, documentationId, targetId) in new[]
+        {
+            ("Consumer.Forward.cs", "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)",
+                "M:Fixture.Consumer.#ctor(System.Int32,System.String,Fixture.IReader)"),
+            ("Consumer.Entry.cs", "M:Fixture.Consumer.#ctor(Fixture.IReader)",
+                "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)"),
+            ("Consumer.Forward.cs", "M:Fixture.Consumer.#ctor(System.Boolean,Fixture.IReader)",
+                "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)")
+        })
+        {
+            var constructor = await ConstructorAsync(candidate, file, documentationId);
+            var parameter = constructor.Model.GetDeclaredSymbol(constructor.Syntax).ShouldNotBeNull().Parameters.Last();
+            parameter.Name.ShouldBe("async");
+            constructor.Syntax.ParameterList.Parameters.Last().Identifier.Text.ShouldBe("async");
+            var initializer = constructor.Syntax.Initializer.ShouldNotBeNull();
+            var argumentSyntax = initializer.ArgumentList.Arguments.Last();
+            argumentSyntax.NameColon.ShouldNotBeNull().Name.Identifier.ValueText.ShouldBe("async");
+            argumentSyntax.Expression.ShouldBeOfType<IdentifierNameSyntax>().Identifier.ValueText.ShouldBe("async");
+            var call = constructor.Model.GetOperation(initializer).ShouldBeAssignableTo<IInvocationOperation>()!;
+            call.TargetMethod.GetDocumentationCommentId().ShouldBe(targetId);
+            var argument = call.Arguments.Last();
+            argument.Parameter.ShouldNotBeNull().Name.ShouldBe("async");
+            argument.InConversion.IsIdentity.ShouldBeTrue();
+            SymbolEqualityComparer.Default.Equals(
+                argument.Value.ShouldBeAssignableTo<IParameterReferenceOperation>()!.Parameter, parameter)
+                .ShouldBeTrue();
+        }
+
+        var creations = await CreationsAsync(candidate);
+        creations.Select(creation => creation.Operation.Constructor!.GetDocumentationCommentId())
+            .ShouldBe(CandidateCallerTargets);
+        foreach (var (creation, callerName) in creations.Zip(CallerReaderNames))
+        {
+            var argumentSyntax = creation.Syntax.ArgumentList!.Arguments.Last();
+            argumentSyntax.NameColon.ShouldNotBeNull().Name.Identifier.ValueText.ShouldBe("async");
+            var argument = creation.Operation.Arguments.Last();
+            argument.Parameter.ShouldNotBeNull().Name.ShouldBe("async");
+            argument.Value.ShouldBeAssignableTo<IParameterReferenceOperation>()!.Parameter.Name.ShouldBe(callerName);
+        }
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
     public async Task prepares_forwarding_chains_with_array_and_generic_overloads_declared_after_forwarder_and_named_arguments()
     {
         var sources = new Dictionary<string, string>(StringComparer.Ordinal)

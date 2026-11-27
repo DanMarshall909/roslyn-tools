@@ -364,7 +364,7 @@ internal sealed class StaticDependencyIntroductionClosure
                     }
                     else
                     {
-                        var argument = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(Escape(_request.PreferredParameterName)))
+                        var argument = SyntaxFactory.Argument(SyntaxFactory.ParseExpression(Escape(_request.PreferredParameterName)))
                             .WithNameColon(SyntaxFactory.NameColon(SyntaxFactory.IdentifierName(_request.PreferredParameterName))
                                 .WithTrailingTrivia(SyntaxFactory.Space))
                             .WithLeadingTrivia(SyntaxFactory.Space);
