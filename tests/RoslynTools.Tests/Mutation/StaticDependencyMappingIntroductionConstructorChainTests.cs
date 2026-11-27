@@ -577,6 +577,86 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task preserves_implicit_disposal_line_numbers_and_allows_unchanged_function_pointer_calls()
+    {
+        var disposalSource = Root + "\n" + """
+            internal sealed partial class Consumer
+            {
+                private static int _disposedLine;
+
+                internal static int ObserveDisposal()
+                {
+                    using (var resource = new LineResource())
+                    {
+                    }
+                    return _disposedLine;
+                }
+
+                internal ref struct LineResource
+                {
+                    public void Dispose([System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+                    {
+                        _disposedLine = line;
+                    }
+                }
+            }
+            """;
+        using (var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.cs"] = disposalSource
+        }))
+        {
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var document = StaticDependencyReuseFixture.Document(original, "Consumer.cs");
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var constructor = (await ConstructorAsync(original, "Consumer.cs", RootId)).Syntax;
+            var usingStatement = root.DescendantNodes().OfType<UsingStatementSyntax>().ShouldHaveSingleItem();
+            usingStatement.SpanStart.ShouldBeGreaterThan(constructor.Span.End);
+            usingStatement.DescendantNodes().OfType<InvocationExpressionSyntax>().ShouldBeEmpty(
+                "Dispose is called by the compiler, not by authored source");
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
+                "compiler-generated disposal must preserve the CallerLineNumber stored by Dispose");
+            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked);
+            plan.Documents.ShouldBeEmpty();
+            plan.Closure.ShouldBeEmpty();
+            plan.Changes.HasChanges.ShouldBeFalse();
+            plan.Changes.ChangedSolution.ShouldBeSameAs(original);
+            await fixture.AssertUntouchedAsync();
+        }
+
+        var functionPointerForward = Forward.Replace("_ = forwarded;",
+            "unsafe { delegate*<int> pointer = &Value; _ = pointer(); }", StringComparison.Ordinal) + "\n" + """
+            internal sealed partial class Consumer
+            {
+                private static int Value() => 7;
+            }
+            """;
+        using (var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Forward.cs"] = functionPointerForward
+        }, allowUnsafe: true))
+        {
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var forward = await ConstructorAsync(original, "Consumer.Forward.cs", ForwardId);
+            var pointerCall = forward.Syntax.Body.ShouldNotBeNull().DescendantNodes()
+                .OfType<InvocationExpressionSyntax>().Single(call => call.Expression.ToString() == "pointer");
+            forward.Model.GetOperation(pointerCall).ShouldBeAssignableTo<IFunctionPointerInvocationOperation>();
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,
+                "an unchanged function-pointer invocation must remain safe to introduce");
+            await StaticDependencyReuseFixture.AssertCompilesAsync(plan.Changes.ChangedSolution.ShouldNotBeNull());
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
     public async Task blocks_changed_document_compiler_supplied_values_outside_forwarding_invocations()
     {
         var forward = CallerLineForward

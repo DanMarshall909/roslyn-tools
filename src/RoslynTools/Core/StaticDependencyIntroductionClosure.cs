@@ -563,9 +563,13 @@ internal sealed class StaticDependencyIntroductionClosure
                      .SelectMany(change => change.GetChangedDocuments()))
         {
             var originalDocument = _preparation.Original.GetDocument(id)!;
-            if (!await SameImplicitDocumentArgumentsAsync(originalDocument, candidate.GetDocument(id)!, cancellationToken))
+            var candidateDocument = candidate.GetDocument(id)!;
+            if (!await SameImplicitDocumentArgumentsAsync(originalDocument, candidateDocument, cancellationToken))
                 blockers.Add(BlockAt("compiler-arguments", originalDocument, 0,
                     "Candidate document must preserve compiler-supplied invocation and object-creation argument values."));
+            if (!await SameImplicitDisposalLinesAsync(originalDocument, candidateDocument, cancellationToken))
+                blockers.Add(BlockAt("disposal", originalDocument, 0,
+                    "Candidate document must preserve compiler-supplied disposal line numbers."));
         }
         if (blockers.Count != 0)
             return ([], blockers);
@@ -622,6 +626,12 @@ internal sealed class StaticDependencyIntroductionClosure
                     && Equals(originalNameOf.ConstantValue.Value, candidateNameOf.ConstantValue.Value);
             var originalCall = originalOperation as IInvocationOperation;
             var candidateCall = candidateOperation as IInvocationOperation;
+            if (originalOperation is IFunctionPointerInvocationOperation originalPointer
+                && candidateOperation is IFunctionPointerInvocationOperation candidatePointer)
+                return pair.First.ToFullString() == pair.Second.ToFullString()
+                    && originalPointer.Arguments.Length == candidatePointer.Arguments.Length
+                    && originalPointer.Arguments.Zip(candidatePointer.Arguments).All(arguments =>
+                        StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second));
             if (originalCall is null || candidateCall is null)
                 return false;
             var originalArguments = originalCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
@@ -653,6 +663,36 @@ internal sealed class StaticDependencyIntroductionClosure
             .OfType<IArgumentOperation>()
             .Where(argument => argument.IsImplicit && argument.ArgumentKind == ArgumentKind.DefaultValue)
             .ToArray();
+    }
+
+    private static async Task<bool> SameImplicitDisposalLinesAsync(Document original, Document candidate,
+        CancellationToken cancellationToken)
+    {
+        var originalRoot = (await original.GetSyntaxRootAsync(cancellationToken))!;
+        var candidateRoot = (await candidate.GetSyntaxRootAsync(cancellationToken))!;
+        var originalModel = (await original.GetSemanticModelAsync(cancellationToken))!;
+        var originalUsings = originalRoot.DescendantNodes().OfType<UsingStatementSyntax>().ToArray();
+        var candidateUsings = candidateRoot.DescendantNodes().OfType<UsingStatementSyntax>().ToArray();
+        return originalUsings.Zip(candidateUsings).All(pair =>
+            pair.First.GetLocation().GetMappedLineSpan().StartLinePosition.Line
+                == pair.Second.GetLocation().GetMappedLineSpan().StartLinePosition.Line
+            || !HasCallerLineDisposal(pair.First, originalModel, cancellationToken));
+
+        static bool HasCallerLineDisposal(UsingStatementSyntax syntax, SemanticModel model,
+            CancellationToken cancellationToken)
+        {
+            var resourceType = syntax.Expression is { } expression
+                ? model.GetTypeInfo(expression, cancellationToken).Type
+                : syntax.Declaration?.Variables.FirstOrDefault() is { } variable
+                    ? (model.GetDeclaredSymbol(variable, cancellationToken) as ILocalSymbol)?.Type
+                    : null;
+            return resourceType is { IsRefLikeType: true }
+                && resourceType.GetMembers(WellKnownMemberNames.DisposeMethodName).OfType<IMethodSymbol>()
+                    .Any(method => !method.IsStatic && method.Parameters.Any(parameter => parameter.IsOptional
+                        && parameter.GetAttributes().Any(attribute =>
+                            attribute.AttributeClass?.ToDisplayString()
+                                == "System.Runtime.CompilerServices.CallerLineNumberAttribute")));
+        }
     }
 
     private bool HasUniquePath(Document document) => document.FilePath is { } path && Path.IsPathFullyQualified(path)
