@@ -360,6 +360,46 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task blocks_constructor_chain_when_compiler_supplied_forwarding_body_value_would_change()
+    {
+        var bodyForward = CallerLineForward
+            .Replace("this(7, AtLine(path))", "this(7, path)", StringComparison.Ordinal)
+            .Replace("_ = forwarded;", "_ = AtLine(path);", StringComparison.Ordinal);
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Contracts.cs"] = StaticDependencyReuseFixture.Contracts,
+            ["Consumer.cs"] = Root + "\n" + bodyForward,
+            ["Consumer.Entry.cs"] = Entry,
+            ["Callers.cs"] = Callers
+        };
+        using var fixture = await CreateAsync(sources: sources);
+        var original = fixture.Solution;
+        await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        var forward = await ConstructorAsync(original, "Consumer.cs", ForwardId);
+        var invocation = forward.Syntax.Body.ShouldNotBeNull().DescendantNodes()
+            .OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "AtLine");
+        invocation.ArgumentList.Arguments.Count.ShouldBe(1);
+        var arguments = forward.Model.GetOperation(invocation).ShouldBeAssignableTo<IInvocationOperation>()!.Arguments;
+        arguments.Length.ShouldBe(2);
+        var compilerArgument = arguments[1];
+        compilerArgument.IsImplicit.ShouldBeTrue();
+        compilerArgument.Value.ConstantValue.Value.ShouldBe(
+            invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1);
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
+            "adding the root reader assignment must not change the forwarding body's compiler-supplied CallerLineNumber value");
+        plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked);
+        plan.Documents.ShouldBeEmpty();
+        plan.Closure.ShouldBeEmpty();
+        plan.Changes.HasChanges.ShouldBeFalse();
+        plan.Changes.ChangedSolution.ShouldBeSameAs(original);
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
     public async Task prepares_forwarding_chains_with_array_and_generic_overloads_declared_after_forwarder_and_named_arguments()
     {
         var sources = new Dictionary<string, string>(StringComparer.Ordinal)

@@ -452,6 +452,7 @@ internal sealed class StaticDependencyIntroductionClosure
         {
             var parameter = symbol.Parameters[^1];
             var candidateId = symbol.GetDocumentationCommentId()!;
+            var originalModel = (await item.Document.GetSemanticModelAsync(cancellationToken))!;
             changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorParameter, item.Document, item.Syntax,
                 item.Symbol.GetDocumentationCommentId(), candidateId, "Append the explicitly typed reader parameter."));
             if (ReferenceEquals(item, _root))
@@ -477,7 +478,6 @@ internal sealed class StaticDependencyIntroductionClosure
                 var before = item.Syntax.Initializer!;
                 var after = constructor.Initializer;
                 var target = after is null ? null : constructorModel.GetSymbolInfo(after, cancellationToken).Symbol;
-                var originalModel = (await item.Document.GetSemanticModelAsync(cancellationToken))!;
                 var originalCall = originalModel.GetOperation(before, cancellationToken) as IInvocationOperation;
                 var candidateCall = after is null ? null
                     : constructorModel.GetOperation(after, cancellationToken) as IInvocationOperation;
@@ -516,6 +516,10 @@ internal sealed class StaticDependencyIntroductionClosure
                 changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorForwarding, item.Document, before,
                     item.Symbol.GetDocumentationCommentId(), candidateId, "Forward the appended reader through this(...)."));
             }
+            if (!SameImplicitBodyArguments(item.Syntax.Body!, originalModel, constructor.Body!, constructorModel,
+                    ReferenceEquals(item, _root), cancellationToken))
+                blockers.Add(BlockAt("compiler-arguments", item.Document, item.Syntax.SpanStart,
+                    "Candidate constructor body must preserve compiler-supplied invocation arguments and their bound values."));
         }
         if (blockers.Count != 0)
             return ([], blockers);
@@ -546,6 +550,27 @@ internal sealed class StaticDependencyIntroductionClosure
                 "Append the declared caller parameter after all original argument evaluations."));
         }
         return blockers.Count == 0 ? (changes, blockers) : ([], blockers);
+    }
+
+    private static bool SameImplicitBodyArguments(BlockSyntax original, SemanticModel originalModel,
+        BlockSyntax candidate, SemanticModel candidateModel, bool addedFirstStatement,
+        CancellationToken cancellationToken)
+    {
+        var before = original.DescendantNodes().OfType<InvocationExpressionSyntax>().ToArray();
+        var after = candidate.Statements.Skip(addedFirstStatement ? 1 : 0)
+            .SelectMany(statement => statement.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()).ToArray();
+        return before.Length == after.Length && before.Zip(after).All(pair =>
+        {
+            var originalCall = originalModel.GetOperation(pair.First, cancellationToken) as IInvocationOperation;
+            var candidateCall = candidateModel.GetOperation(pair.Second, cancellationToken) as IInvocationOperation;
+            if (originalCall is null || candidateCall is null)
+                return false;
+            var originalArguments = originalCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
+            var candidateArguments = candidateCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
+            return originalArguments.Length == candidateArguments.Length
+                && originalArguments.Zip(candidateArguments).All(arguments =>
+                    StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second));
+        });
     }
 
     private bool HasUniquePath(Document document) => document.FilePath is { } path && Path.IsPathFullyQualified(path)
