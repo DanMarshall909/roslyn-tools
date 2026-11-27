@@ -207,6 +207,82 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         """;
 
     [Fact]
+    public async Task prepares_forwarding_body_with_nameof_and_unchanged_implicit_argument()
+    {
+        var variants = new[]
+        {
+            (Name: "nameof", ForwardSource: Forward.Replace("_ = forwarded;", "_ = nameof(forwarded);",
+                StringComparison.Ordinal), HasNameof: true),
+            (Name: "optional Echo argument", ForwardSource: Forward
+                .Replace("var forwarded = System.IO.File.ReadAllText(path);",
+                    "var forwarded = Echo(System.IO.File.ReadAllText(path));", StringComparison.Ordinal)
+                .Replace("    internal Consumer(bool flag)",
+                    "    private static string Echo(string text, int unchanged = 7) => text;\n    internal Consumer(bool flag)",
+                    StringComparison.Ordinal), HasNameof: false)
+        };
+
+        foreach (var (name, forwardSource, hasNameof) in variants)
+        {
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Consumer.Forward.cs"] = forwardSource
+            });
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var before = await ConstructorAsync(original, "Consumer.Forward.cs", ForwardId);
+            var originalCall = before.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.ToString() == "System.IO.File.ReadAllText(path)");
+            before.Model.GetOperation(originalCall).ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+            if (hasNameof)
+            {
+                var nameOf = before.Syntax.Body.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                    .Single(call => call.Expression.ToString() == "nameof");
+                before.Model.GetOperation(nameOf).ShouldBeAssignableTo<INameOfOperation>()!
+                    .ConstantValue.Value.ShouldBe("forwarded");
+            }
+            else
+            {
+                var echo = before.Syntax.Body.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                    .Single(call => call.Expression.ToString() == "Echo");
+                var implicitArgument = before.Model.GetOperation(echo).ShouldBeAssignableTo<IInvocationOperation>()!
+                    .Arguments.Single(argument => argument.IsImplicit);
+                implicitArgument.Parameter.ShouldNotBeNull().Name.ShouldBe("unchanged");
+                implicitArgument.Value.ConstantValue.Value.ShouldBe(7);
+            }
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
+            var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+            await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+            var after = await ConstructorAsync(candidate, "Consumer.Forward.cs",
+                "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)");
+            var mappedCall = after.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.ToString() == "this._reader.ReadAllText(path)");
+            after.Model.GetOperation(mappedCall).ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+            if (hasNameof)
+            {
+                var nameOf = after.Syntax.Body.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                    .Single(call => call.Expression.ToString() == "nameof");
+                after.Model.GetOperation(nameOf).ShouldBeAssignableTo<INameOfOperation>()!
+                    .ConstantValue.Value.ShouldBe("forwarded");
+            }
+            else
+            {
+                var echo = after.Syntax.Body.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                    .Single(call => call.Expression.ToString() == "Echo");
+                var implicitArgument = after.Model.GetOperation(echo).ShouldBeAssignableTo<IInvocationOperation>()!
+                    .Arguments.Single(argument => argument.IsImplicit);
+                implicitArgument.Parameter.ShouldNotBeNull().Name.ShouldBe("unchanged");
+                implicitArgument.Value.ConstantValue.Value.ShouldBe(7);
+            }
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
     public async Task prepares_forwarding_body_when_mapped_result_is_passed_by_in()
     {
         var forward = Forward

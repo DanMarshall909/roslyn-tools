@@ -561,15 +561,23 @@ internal sealed class StaticDependencyIntroductionClosure
             .SelectMany(statement => statement.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()).ToArray();
         return before.Length == after.Length && before.Zip(after).All(pair =>
         {
-            var originalCall = originalModel.GetOperation(pair.First, cancellationToken) as IInvocationOperation;
-            var candidateCall = candidateModel.GetOperation(pair.Second, cancellationToken) as IInvocationOperation;
+            var originalOperation = originalModel.GetOperation(pair.First, cancellationToken);
+            var candidateOperation = candidateModel.GetOperation(pair.Second, cancellationToken);
+            if (originalOperation is INameOfOperation originalNameOf
+                && candidateOperation is INameOfOperation candidateNameOf)
+                return originalNameOf.Syntax.ToFullString() == candidateNameOf.Syntax.ToFullString()
+                    && originalNameOf.ConstantValue.HasValue == candidateNameOf.ConstantValue.HasValue
+                    && Equals(originalNameOf.ConstantValue.Value, candidateNameOf.ConstantValue.Value);
+            var originalCall = originalOperation as IInvocationOperation;
+            var candidateCall = candidateOperation as IInvocationOperation;
             if (originalCall is null || candidateCall is null)
                 return false;
             var originalArguments = originalCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
             var candidateArguments = candidateCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
             return originalArguments.Length == candidateArguments.Length
                 && originalArguments.Zip(candidateArguments).All(arguments =>
-                    StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second));
+                    StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second,
+                        compareSyntax: false));
         });
     }
 
