@@ -87,10 +87,16 @@ the introduced field by reference. Assignment targets are checked semantically,
 including deconstruction. A by-reference argument blocks when it exposes the
 reader field itself; passing the result of a call that reads the field is allowed.
 An array index may read through the reader without writing its storage;
-`__makeref` and ref-local exposure of the reader field are refused. Bound argument
-comparison includes compiler-supplied constants such as `CallerLineNumber` in
-initializers, constructor bodies, and matching invocations or object creations
-throughout each changed document. A changed value blocks the entire candidate;
+`__makeref` and ref-local exposure of the reader field are refused. Candidate
+field references are authorized only as the first root assignment target or the
+receiver of the exact mapped target call; other compiled uses, including a
+second root write, increment, or unsafe address escape, block the candidate.
+Bound argument comparison includes compiler-supplied constants such as
+`CallerLineNumber` in initializers, constructor bodies, indexers, collection
+initializers, invocations, and object creations throughout each changed
+document. The comparison walks operation roots and inspects omitted default
+arguments, without treating unrelated implicit operations such as delegate
+creation as changed arguments. A changed value blocks the entire candidate;
 ordinary `nameof` and unchanged implicit defaults remain admissible. Contextual
 keyword reader names are escaped as expressions without changing their bound
 parameter identity.

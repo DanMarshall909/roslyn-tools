@@ -443,6 +443,23 @@ this native checkpoint.
   refactor removed it and post-refactor coverage had none. A discarded two-case
   `[Theory]` RED attempt for `aa9963d` remains archived; the accepted test uses
   one `[Fact]` as Flo requires.
+- Candidate `05cc0ce` passed its exact-head full Release gate (309 MCP and 4,655
+  core/CLI tests, nine existing skips; formatting clean). Independent completion
+  review confirmed the earlier findings but returned `FAIL` on two further
+  criteria: omitted `CallerLineNumber` values on indexers and collection `Add`
+  calls could shift while unrelated delegate creation falsely blocked, and
+  compiled extra reader-field uses could escape the root-only assignment rule.
+- Two serial Flo cycles repaired those criteria: `98b564c`
+  (`20261127055324474-55cb091c`) compares omitted default arguments from all
+  operation roots in changed documents, including indexers and collection
+  initializers, while admitting unrelated delegate creation; `dda7f3b`
+  (`20261127061133421-b44944d4`) authorizes introduced field references only
+  at the first root assignment or as the exact mapped target receiver. Both
+  passed reviewed RED, GREEN, scoped coverage with zero uncovered changed lines,
+  and full Release REFACTOR checks. The first operation-scan GREEN attempt was
+  too broad and falsely blocked an existing eager-query case; it is archived
+  separately, and the accepted cycle uses `IArgumentOperation` with
+  `ArgumentKind.DefaultValue`.
 - Final exact-head full Release verification and renewed independent completion review remain
   required before merging or publishing the constructor-chain slice. Mutation testing remains
   disabled by repository policy.
