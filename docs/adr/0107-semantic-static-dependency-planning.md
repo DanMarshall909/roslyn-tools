@@ -86,10 +86,14 @@ remain ordinary required values, and forwarding bodies cannot write or escape
 the introduced field by reference. Assignment targets are checked semantically,
 including deconstruction. A by-reference argument blocks when it exposes the
 reader field itself; passing the result of a call that reads the field is allowed.
-Bound argument comparison includes compiler-supplied constants such as
-`CallerLineNumber` in initializers and constructor bodies; a changed value blocks
-the entire candidate. Contextual keyword reader names are escaped as expressions
-without changing their bound parameter identity.
+An array index may read through the reader without writing its storage;
+`__makeref` and ref-local exposure of the reader field are refused. Bound argument
+comparison includes compiler-supplied constants such as `CallerLineNumber` in
+initializers, constructor bodies, and matching invocations or object creations
+throughout each changed document. A changed value blocks the entire candidate;
+ordinary `nameof` and unchanged implicit defaults remain admissible. Contextual
+keyword reader names are escaped as expressions without changing their bound
+parameter identity.
 Constructor documentation IDs must be unique within the selected type; aliased
 overloads with colliding IDs receive a typed refusal before chain traversal.
 Candidate verification compares method parameter types and recursively includes

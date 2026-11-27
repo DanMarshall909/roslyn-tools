@@ -424,6 +424,25 @@ this native checkpoint.
   direct-alias tests exercise that path in the full suite. Two discarded safe-`in`
   RED attempts, one interrupted alias RED attempt, and a reviewed correction to
   the alias test fixture are retained with the compact cycle evidence.
+- Candidate `075245b` passed its exact-head full Release gate (309 MCP and 4,652
+  core/CLI tests, nine existing skips; formatting clean). Renewed independent
+  review confirmed all ten earlier reproductions, but returned `FAIL` on three
+  further criteria: compiler-supplied values in object creations and later
+  helpers could shift; `nameof` and unchanged implicit defaults falsely blocked;
+  and assignment-index reads falsely blocked while `__makeref` escaped reader
+  storage without a blocker.
+- Three serial Flo cycles repaired those criteria: `aa9963d`
+  (`20261127043807591-e07976bc`, `nameof` and unchanged defaults), `00c3da0`
+  (`20261127045456480-2941f91f`, actual reader storage versus index reads and
+  typed-reference/ref-local escapes), and `f169466`
+  (`20261127052317336-93975b1e`, implicit argument values across changed
+  documents). Each passed reviewed RED, GREEN and full Release REFACTOR checks.
+  The `00c3da0` cycle needed a reviewed ref-local test strengthening after Flo
+  withheld completion for uncovered changed lines; its final coverage had none.
+  The `f169466` GREEN coverage flagged an unexercised defensive call-kind check;
+  refactor removed it and post-refactor coverage had none. A discarded two-case
+  `[Theory]` RED attempt for `aa9963d` remains archived; the accepted test uses
+  one `[Fact]` as Flo requires.
 - Final exact-head full Release verification and renewed independent completion review remain
   required before merging or publishing the constructor-chain slice. Mutation testing remains
   disabled by repository policy.
