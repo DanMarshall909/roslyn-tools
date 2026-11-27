@@ -102,12 +102,16 @@ ordinary `nameof` and unchanged implicit defaults remain admissible. Contextual
 keyword reader names are escaped as expressions without changing their bound
 parameter identity.
 Control-flow graphs supply the bound compiler-generated invocations and their
-arguments in method, constructor, and accessor bodies. Candidate verification
-compares those bindings across changed documents, so shifted values from
-`using` declarations, asynchronous disposal, or enumeration block atomically.
+arguments from method, constructor, accessor, and initializer operation roots,
+including nested local and anonymous functions. Candidate verification compares
+the generated target and compiler-supplied defaults across changed documents,
+so shifted values from `using` declarations, asynchronous disposal, or
+enumeration block atomically. Explicit arguments may contain an authorized
+selected call, which is verified at its own mapping site.
 An unused optional disposal overload does not block when the compiler binds a
-parameterless overload. Unchanged function-pointer and dynamic calls in
-constructor bodies remain admissible.
+parameterless overload. Function-pointer and dynamic calls in constructor
+bodies remain admissible when their outer shape is preserved around a selected
+nested call.
 Constructor documentation IDs must be unique within the selected type; aliased
 overloads with colliding IDs receive a typed refusal before chain traversal.
 Candidate verification compares method parameter types and recursively includes

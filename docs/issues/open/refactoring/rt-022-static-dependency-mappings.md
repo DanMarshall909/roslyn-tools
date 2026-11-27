@@ -493,6 +493,23 @@ this native checkpoint.
   before/after test source, reviewed the one-line correction, and reran. Final
   RED, GREEN, 317 scoped tests, coverage with zero uncovered changed lines, and
   full Release REFACTOR verification passed. No failed source was integrated.
+- Candidate `e05a8cd` passed its exact-head full Release gate (309 MCP and 4,660
+  core/CLI tests, nine existing skips; formatting clean). Independent runtime
+  review confirmed the earlier five cases but returned `FAIL`: generated
+  disposal arguments inside local functions, lambdas, expression bodies and
+  initializers changed values, while selected calls nested in collection,
+  function-pointer or dynamic arguments were falsely refused.
+- Flo `20261127081340518-f93bee1e` committed as `d5a0797` repaired the nested
+  selected-call false refusals. It passed reviewed RED, GREEN, 318 scoped tests,
+  zero uncovered changed lines and full Release REFACTOR verification after
+  test-only compile and analyser corrections. The first nested-generated-call
+  attempt (`20261127083709882-07b8e175`) used a malformed witness that was
+  refused before candidate verification; its stopped diff is archived and was
+  not integrated. A fresh Flo cycle `20261127085103654-20b17953` committed as
+  `fbe718f` traverses operation roots and nested control-flow graphs, with seven
+  non-selected witness forms that prove line movement. It passed reviewed RED
+  after a test-only compile correction, GREEN, 319 scoped tests, final coverage
+  with zero uncovered changed lines, and full Release REFACTOR verification.
 - Final exact-head full Release verification and renewed independent completion review remain
   required before merging or publishing the constructor-chain slice. Mutation testing remains
   disabled by repository policy.
