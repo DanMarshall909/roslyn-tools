@@ -674,6 +674,78 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         }
     }
 
+    [Fact]
+    public async Task rejects_nonrequired_or_byref_appended_reader_parameters()
+    {
+        foreach (var (caseName, declaration) in new[]
+        {
+            ("optional", "IReader reader = null!"),
+            ("in", "in IReader reader"),
+            ("ref", "ref IReader reader"),
+            ("out", "out IReader reader")
+        })
+        {
+            using var fixture = await CreateAsync();
+            var original = fixture.Solution;
+            var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+                fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+            acquired.Blockers.ShouldBeEmpty();
+            var receiver = compilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+            var parameters = fixture.Request.Callers.Select(binding =>
+                DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, compilation)
+                    .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+            var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request, receiver);
+            (await closure.AnalyzeAsync(parameters, CancellationToken.None)).ShouldBeEmpty();
+            var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+            await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+            (await closure.VerifyAsync(introduced, CancellationToken.None)).Blockers.ShouldBeEmpty();
+
+            var document = StaticDependencyReuseFixture.Document(introduced, "Consumer.Forward.cs");
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var constructor = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                .Single(node => node.ParameterList.Parameters[0].Type!.ToString() == "bool");
+            var appended = constructor.ParameterList.Parameters.Last();
+            var replacement = SyntaxFactory.ParseParameterList("(" + declaration + ")").Parameters.Single()
+                .WithTriviaFrom(appended);
+            var changedConstructor = constructor.WithParameterList(
+                constructor.ParameterList.WithParameters(constructor.ParameterList.Parameters.Replace(appended, replacement)));
+            if (caseName == "out")
+            {
+                var initializer = changedConstructor.Initializer.ShouldNotBeNull();
+                var forwarded = initializer.ArgumentList.Arguments.Last();
+                changedConstructor = changedConstructor.WithInitializer(initializer.WithArgumentList(
+                    initializer.ArgumentList.WithArguments(initializer.ArgumentList.Arguments.Replace(forwarded,
+                        forwarded.WithExpression(SyntaxFactory.ParseExpression("reader = null!"))))));
+            }
+
+            var corrupted = introduced.WithDocumentSyntaxRoot(document.Id, root.ReplaceNode(constructor, changedConstructor));
+            await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+            var changedDocument = StaticDependencyReuseFixture.Document(corrupted, "Consumer.Forward.cs");
+            var changedRoot = (await changedDocument.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var changedModel = (await changedDocument.GetSemanticModelAsync()).ShouldNotBeNull();
+            var changed = changedRoot.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                .Single(node => node.ParameterList.Parameters[0].Type!.ToString() == "bool");
+            var reader = changedModel.GetDeclaredSymbol(changed).ShouldNotBeNull().Parameters.Last();
+            reader.IsOptional.ShouldBe(caseName == "optional");
+            reader.RefKind.ShouldBe(caseName switch
+            {
+                "in" => RefKind.In,
+                "ref" => RefKind.Ref,
+                "out" => RefKind.Out,
+                _ => RefKind.None
+            });
+
+            var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+            result.Blockers.ShouldNotBeEmpty(caseName);
+            result.Blockers.ShouldContain(blocker => blocker.Code.StartsWith("introduction.wiring:", StringComparison.Ordinal),
+                "the appended reader parameter shape itself must block " + caseName);
+            result.Changes.ShouldBeEmpty("a rejected candidate must not expose partial constructor edits");
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
     private static async Task<StaticDependencyReuseFixture> CreateAsync(
         IReadOnlyDictionary<string, string>? overrides = null, LanguageVersion languageVersion = LanguageVersion.CSharp12,
         bool requireComplete = true, bool requireCompilation = true,

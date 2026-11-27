@@ -430,7 +430,8 @@ internal sealed class StaticDependencyIntroductionClosure
             }
             var parameter = symbol.Parameters[^1];
             if (parameter.Name != _request.PreferredParameterName || parameter.Ordinal != item.Symbol.Parameters.Length
-                || !SameSymbol(parameter.Type, _receiverType)
+                || !SameSymbol(parameter.Type, _receiverType) || parameter.IsOptional || parameter.IsParams
+                || parameter.RefKind != RefKind.None
                 || !item.Symbol.Parameters.Zip(symbol.Parameters).All(pair =>
                     pair.First.Name == pair.Second.Name && pair.First.RefKind == pair.Second.RefKind
                     && SameSymbol(pair.First.Type, pair.Second.Type)))
