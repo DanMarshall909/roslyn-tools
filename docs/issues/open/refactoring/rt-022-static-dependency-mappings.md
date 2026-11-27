@@ -460,6 +460,22 @@ this native checkpoint.
   too broad and falsely blocked an existing eager-query case; it is archived
   separately, and the accepted cycle uses `IArgumentOperation` with
   `ArgumentKind.DefaultValue`.
+- Candidate `6670763` passed its exact-head full Release gate (309 MCP and 4,657
+  core/CLI tests, nine existing skips; formatting clean). Independent completion
+  review replayed prior witnesses successfully but returned `FAIL` on two new
+  criteria: a compiler-generated `Dispose` argument could change after a source
+  line shift while an unchanged function-pointer call was falsely refused, and
+  an extra field initializer or unselected mapped call could pass closure
+  verification.
+- Two serial Flo cycles repaired those criteria: `bc9c5ba`
+  (`20261127063657571-9fb822a8`) forbids an introduced-field initializer and
+  ties mapped receiver uses to selected call annotations; `f5798e3`
+  (`20261127065250797-1d61e5ca`) refuses moved `using` statements for ref-like
+  resources with optional `CallerLineNumber` disposal and admits unchanged
+  function-pointer calls. Both passed reviewed RED, GREEN, scoped suites and full
+  Release REFACTOR checks. The second cycle's initial coverage found one
+  uncovered expression line; its refactor removed the unused check and final
+  coverage had zero uncovered changed lines.
 - Final exact-head full Release verification and renewed independent completion review remain
   required before merging or publishing the constructor-chain slice. Mutation testing remains
   disabled by repository policy.

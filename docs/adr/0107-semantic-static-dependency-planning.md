@@ -89,8 +89,9 @@ reader field itself; passing the result of a call that reads the field is allowe
 An array index may read through the reader without writing its storage;
 `__makeref` and ref-local exposure of the reader field are refused. Candidate
 field references are authorized only as the first root assignment target or the
-receiver of the exact mapped target call; other compiled uses, including a
-second root write, increment, or unsafe address escape, block the candidate.
+receiver of the exact mapped target call at a selected site; other compiled uses,
+including a second root write, increment, or unsafe address escape, block the
+candidate. The introduced field declaration cannot have an initializer.
 Bound argument comparison includes compiler-supplied constants such as
 `CallerLineNumber` in initializers, constructor bodies, indexers, collection
 initializers, invocations, and object creations throughout each changed
@@ -100,6 +101,10 @@ creation as changed arguments. A changed value blocks the entire candidate;
 ordinary `nameof` and unchanged implicit defaults remain admissible. Contextual
 keyword reader names are escaped as expressions without changing their bound
 parameter identity.
+For a ref-like resource whose pattern `Dispose` has an optional
+`CallerLineNumber` parameter, a moved `using` statement is refused because its
+compiler-generated disposal value could change. Unchanged function-pointer
+calls in forwarding bodies remain admissible.
 Constructor documentation IDs must be unique within the selected type; aliased
 overloads with colliding IDs receive a typed refusal before chain traversal.
 Candidate verification compares method parameter types and recursively includes
