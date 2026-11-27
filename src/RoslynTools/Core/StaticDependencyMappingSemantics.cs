@@ -85,14 +85,15 @@ internal static class StaticDependencyMappingSemantics
     }
 
     internal static bool SameArgumentBinding(IArgumentOperation before, IArgumentOperation after,
-        bool compareSyntax = true) =>
+        bool compareSyntax = true, bool compareValueBinding = true) =>
         before.Parameter?.Ordinal == after.Parameter?.Ordinal
         && before.ArgumentKind == after.ArgumentKind
         && TypeIdentity(before.Parameter?.Type) == TypeIdentity(after.Parameter?.Type)
         && (!compareSyntax || before.Syntax.ToFullString() == after.Syntax.ToFullString())
         && ConversionIdentity(before.InConversion) == ConversionIdentity(after.InConversion)
         && ConversionIdentity(before.OutConversion) == ConversionIdentity(after.OutConversion)
-        && SameValueBinding(before.Value, after.Value);
+        && TypeIdentity(before.Value.Type) == TypeIdentity(after.Value.Type)
+        && (!compareValueBinding || SameValueBinding(before.Value, after.Value));
 
     // Contextual typing can change nested calls/operators while compilation succeeds.
     private static bool SameValueBinding(IOperation before, IOperation after) =>

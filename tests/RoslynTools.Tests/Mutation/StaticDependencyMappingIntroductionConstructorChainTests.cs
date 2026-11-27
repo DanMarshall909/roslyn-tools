@@ -657,6 +657,102 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task allows_selected_calls_nested_in_other_invocation_arguments()
+    {
+        const string sourceCall = "FileAlias.ReadAllText(path: path + \"-root\")";
+        const string readerCall = "this._reader.ReadAllText(path: path + \"-root\")";
+        var cases = new[]
+        {
+            (Name: "collection Add", Expression: $"new List<string> {{ {sourceCall} }}[0]",
+                AllowUnsafe: false, DynamicBinder: false),
+            (Name: "function pointer", Expression: $"identity({sourceCall})",
+                AllowUnsafe: true, DynamicBinder: false),
+            (Name: "dynamic Replace", Expression: $"((dynamic)path).Replace(\"x\", {sourceCall})",
+                AllowUnsafe: false, DynamicBinder: true)
+        };
+
+        foreach (var (name, expression, allowUnsafe, dynamicBinder) in cases)
+        {
+            var root = Root.Replace("_initial = " + sourceCall + ";",
+                (allowUnsafe ? "delegate*<string, string> identity = &Identity;\n        " : "")
+                + "_initial = " + expression + ";", StringComparison.Ordinal);
+            if (name == "collection Add")
+                root = "using System.Collections.Generic;\n" + root;
+            if (allowUnsafe)
+                root = root.Replace("internal sealed partial class Consumer", "internal unsafe sealed partial class Consumer",
+                        StringComparison.Ordinal)
+                    .Replace("private readonly string _initial;",
+                        "private readonly string _initial;\n    private static string Identity(string value) => value;",
+                        StringComparison.Ordinal);
+
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Consumer.cs"] = root
+            }, allowUnsafe: allowUnsafe, dynamicBinder: dynamicBinder);
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var before = await ConstructorAsync(original, "Consumer.cs", RootId);
+            var selected = before.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.ToString() == sourceCall);
+            before.Model.GetOperation(selected).ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId, name);
+            AssertOuterBinding(before);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
+            var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+            await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+            var after = await ConstructorAsync(candidate, "Consumer.cs",
+                "M:Fixture.Consumer.#ctor(System.Int32,System.String,Fixture.IReader)");
+            var mapped = after.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.ToString() == readerCall);
+            after.Model.GetOperation(mapped).ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId, name);
+            after.Syntax.Body.ToString().Contains(expression.Replace(sourceCall, readerCall,
+                StringComparison.Ordinal), StringComparison.Ordinal).ShouldBeTrue(name);
+            AssertOuterBinding(after);
+            await fixture.AssertUntouchedAsync();
+
+            void AssertOuterBinding((ConstructorDeclarationSyntax Syntax, SemanticModel Model) constructor)
+            {
+                if (name == "collection Add")
+                {
+                    var creation = constructor.Syntax.Body!.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
+                        .Single(node => node.Type.ToString() == "List<string>");
+                    var add = constructor.Model.GetOperation(creation).ShouldBeAssignableTo<IObjectCreationOperation>()!
+                        .Initializer.ShouldNotBeNull().Initializers.ShouldHaveSingleItem()
+                        .ShouldBeAssignableTo<IInvocationOperation>()!;
+                    add.TargetMethod.Name.ShouldBe("Add");
+                    add.TargetMethod.ContainingType.ToDisplayString().ShouldBe("System.Collections.Generic.List<string>");
+                    add.Arguments.Length.ShouldBe(1);
+                    return;
+                }
+
+                var outer = constructor.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                    .Single(call => call.Expression.ToString() ==
+                        (name == "function pointer" ? "identity" : "((dynamic)path).Replace"));
+                if (name == "function pointer")
+                {
+                    var pointer = constructor.Model.GetOperation(outer)
+                        .ShouldBeAssignableTo<IFunctionPointerInvocationOperation>()!;
+                    pointer.Target.ShouldBeAssignableTo<ILocalReferenceOperation>()!
+                        .Local.Name.ShouldBe("identity");
+                    pointer.Arguments.Length.ShouldBe(1);
+                }
+                else
+                {
+                    var dynamicCall = constructor.Model.GetOperation(outer)
+                        .ShouldBeAssignableTo<IDynamicInvocationOperation>()!;
+                    dynamicCall.Operation.ShouldBeAssignableTo<IDynamicMemberReferenceOperation>()!
+                        .MemberName.ShouldBe("Replace");
+                    dynamicCall.Arguments.Length.ShouldBe(2);
+                }
+            }
+        }
+    }
+
+    [Fact]
     public async Task compares_bound_compiler_generated_arguments_without_false_refusals()
     {
         const string synchronousResource = """
