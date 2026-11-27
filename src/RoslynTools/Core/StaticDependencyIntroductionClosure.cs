@@ -499,9 +499,9 @@ internal sealed class StaticDependencyIntroductionClosure
                     || destination.Ordinal != expected.Parameters.Length - 1
                     || !SymbolEqualityComparer.Default.Equals(forwarded.Parameter, parameter)
                     || constructor.Body!.Statements.Count != item.Syntax.Body!.Statements.Count
-                    || constructor.Body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(assignment =>
-                        constructorModel.GetSymbolInfo(assignment.Left, cancellationToken).Symbol is IFieldSymbol field
-                        && SameSymbol(field, receiver))
+                    || constructorModel.GetOperation(constructor.Body, cancellationToken)?.DescendantsAndSelf()
+                        .OfType<IAssignmentOperation>().Any(assignment => assignment.Target.DescendantsAndSelf()
+                            .OfType<IFieldReferenceOperation>().Any(field => SameSymbol(field.Field, receiver))) == true
                     // A nested call may read the field while its result is passed by in;
                     // only passing the field itself exposes its storage by reference.
                     || constructorModel.GetOperation(constructor.Body, cancellationToken)?.DescendantsAndSelf()

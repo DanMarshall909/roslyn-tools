@@ -851,6 +851,56 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task rejects_forwarding_body_deconstruction_write_to_introduced_reader()
+    {
+        using var fixture = await CreateAsync();
+        var original = fixture.Solution;
+        var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+            fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+        acquired.Blockers.ShouldBeEmpty();
+        var receiver = compilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+        var parameters = fixture.Request.Callers.Select(binding =>
+            DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, compilation)
+                .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+        var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request, receiver);
+        (await closure.AnalyzeAsync(parameters, CancellationToken.None)).ShouldBeEmpty();
+        var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+        (await closure.VerifyAsync(introduced, CancellationToken.None)).Blockers.ShouldBeEmpty();
+
+        var document = StaticDependencyReuseFixture.Document(introduced, "Consumer.Forward.cs");
+        var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+        var constructor = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+            .Single(node => node.ParameterList.Parameters[0].Type!.ToString() == "string");
+        var body = constructor.Body.ShouldNotBeNull();
+        body.Statements.Count.ShouldBe(2);
+        var deconstruction = SyntaxFactory.ParseStatement("(this._reader, _) = ((IReader)null!, 0);");
+        var changedBody = body.WithStatements(body.Statements.Replace(body.Statements[1], deconstruction));
+        changedBody.Statements.Count.ShouldBe(body.Statements.Count);
+        var corrupted = introduced.WithDocumentSyntaxRoot(document.Id,
+            root.ReplaceNode(constructor, constructor.WithBody(changedBody)));
+        var corruptedCompilation = await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+        var corruptedDocument = StaticDependencyReuseFixture.Document(corrupted, "Consumer.Forward.cs");
+        var corruptedRoot = (await corruptedDocument.GetSyntaxRootAsync()).ShouldNotBeNull();
+        var corruptedModel = (await corruptedDocument.GetSemanticModelAsync()).ShouldNotBeNull();
+        var target = corruptedRoot.DescendantNodes().OfType<AssignmentExpressionSyntax>()
+            .Single(node => node.Left is TupleExpressionSyntax).Left.DescendantNodes()
+            .OfType<MemberAccessExpressionSyntax>().ShouldHaveSingleItem();
+        var introducedField = corruptedCompilation.GetTypeByMetadataName("Fixture.Consumer").ShouldNotBeNull()
+            .GetMembers("_reader").OfType<IFieldSymbol>().ShouldHaveSingleItem();
+        SymbolEqualityComparer.Default.Equals(corruptedModel.GetSymbolInfo(target).Symbol, introducedField)
+            .ShouldBeTrue("the deconstruction must write the introduced reader field");
+
+        var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+        result.Blockers.ShouldNotBeEmpty("deconstruction in a forwarding body must block reader field writes");
+        result.Blockers.ShouldAllBe(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked);
+        result.Changes.ShouldBeEmpty("a rejected candidate cannot expose partial edits");
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
     public async Task rejects_nonrequired_or_byref_appended_reader_parameters()
     {
         foreach (var (caseName, declaration) in new[]
