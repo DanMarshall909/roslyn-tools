@@ -128,8 +128,20 @@ internal static class StaticDependencyMappingSemantics
     {
         null => null,
         IArrayTypeSymbol array => $"{array.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{array.Rank}|{TypeIdentity(array.ElementType)}",
-        INamedTypeSymbol named when named.TypeArguments.Length != 0 =>
-            $"{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{named.ContainingAssembly?.Identity}|{string.Join("|", named.TypeArguments.Select(TypeIdentity))}",
+        IPointerTypeSymbol pointer =>
+            $"{pointer.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{TypeIdentity(pointer.PointedAtType)}",
+        IFunctionPointerTypeSymbol pointer => FunctionPointerIdentity(pointer),
+        INamedTypeSymbol named when named.TypeArguments.Length != 0 || named.ContainingType is not null =>
+            $"{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{named.ContainingAssembly?.Identity}|{TypeIdentity(named.ContainingType)}|{string.Join("|", named.TypeArguments.Select(TypeIdentity))}",
         _ => $"{type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{type.ContainingAssembly?.Identity}"
     };
+
+    private static string FunctionPointerIdentity(IFunctionPointerTypeSymbol pointer)
+    {
+        var signature = pointer.Signature;
+        var parameters = string.Join("|", signature.Parameters.Select(parameter =>
+            $"{parameter.RefKind}:{TypeIdentity(parameter.Type)}"));
+        var callingConventions = string.Join("|", signature.UnmanagedCallingConventionTypes.Select(TypeIdentity));
+        return $"{pointer.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{signature.CallingConvention}|{signature.ReturnsByRef}|{signature.ReturnsByRefReadonly}|{TypeIdentity(signature.ReturnType)}|{parameters}|{callingConventions}";
+    }
 }

@@ -565,6 +565,61 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task rejects_nested_and_unsafe_aliased_constructor_parameter_substitutions()
+    {
+        string[] leftTypes =
+        [
+            "System.Collections.Generic.List<Left::Shared.Token>.Enumerator",
+            "Left::Shared.Token*",
+            "delegate*<Left::Shared.Token,int>"
+        ];
+        foreach (var leftType in leftTypes)
+        {
+            var rightType = leftType.Replace("Left::", "Right::", StringComparison.Ordinal);
+            using var fixture = await CreateAsync(sources: AliasedSources(leftType, unsafeDeclarations: true),
+                aliasedReferences: true, allowUnsafe: true);
+            var original = fixture.Solution;
+            var originalCompilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+                fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+            acquired.Blockers.ShouldBeEmpty();
+            var receiver = originalCompilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+            var callerParameters = fixture.Request.Callers.Select(binding =>
+                DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, originalCompilation)
+                    .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+            var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request, receiver);
+            (await closure.AnalyzeAsync(callerParameters, CancellationToken.None)).ShouldBeEmpty();
+            var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+            await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+            (await closure.VerifyAsync(introduced, CancellationToken.None)).Blockers.ShouldBeEmpty();
+
+            var document = StaticDependencyReuseFixture.Document(introduced, "Consumer.Alias.cs");
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var forwarder = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>().ShouldHaveSingleItem();
+            var parameter = forwarder.ParameterList.Parameters[0];
+            var changed = root.ReplaceNode(parameter, parameter.WithType(
+                SyntaxFactory.ParseTypeName(rightType).WithTriviaFrom(parameter.Type.ShouldNotBeNull())));
+            var corrupted = introduced.WithDocumentSyntaxRoot(document.Id, changed);
+            await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+            var corruptedDocument = StaticDependencyReuseFixture.Document(corrupted, "Consumer.Alias.cs");
+            var corruptedRoot = (await corruptedDocument.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var corruptedModel = (await corruptedDocument.GetSemanticModelAsync()).ShouldNotBeNull();
+            var corruptedForwarder = corruptedRoot.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                .ShouldHaveSingleItem();
+            var beforeModel = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
+            var beforeSymbol = beforeModel.GetDeclaredSymbol(forwarder).ShouldNotBeNull();
+            var afterSymbol = corruptedModel.GetDeclaredSymbol(corruptedForwarder).ShouldNotBeNull();
+            SymbolEqualityComparer.Default.Equals(afterSymbol.Parameters[0].Type, beforeSymbol.Parameters[0].Type)
+                .ShouldBeFalse("the aliased parameter types must bind to distinct assemblies");
+
+            var verified = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+            verified.Blockers.ShouldNotBeEmpty($"aliased {leftType} must reject substitution with {rightType}");
+            verified.Changes.ShouldBeEmpty("an aliased constructor parameter substitution cannot expose partial edits");
+        }
+    }
+
+    [Fact]
     public async Task prepares_chained_constructors_across_authored_partial_declarations_and_explicit_callers()
     {
         using var fixture = await CreateAsync();
@@ -1012,7 +1067,8 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         }
     }
 
-    private static Dictionary<string, string> AliasedSources(string leftType, string? rightType = null)
+    private static Dictionary<string, string> AliasedSources(string leftType, string? rightType = null,
+        bool unsafeDeclarations = false)
     {
         var sources = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -1031,8 +1087,10 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             "Right::Shared.Token[]" => "new Right::Shared.Token[0]",
             _ => $"new {rightType}()"
         };
+        var classDeclaration = unsafeDeclarations ? "internal unsafe sealed partial class Consumer" :
+            "internal sealed partial class Consumer";
         sources["Consumer.Alias.cs"] =
-            $"extern alias Left;\nextern alias Right;\nnamespace Fixture;\ninternal sealed partial class Consumer\n{{\n" +
+            $"extern alias Left;\nextern alias Right;\nnamespace Fixture;\n{classDeclaration}\n{{\n" +
             $"    internal Consumer({leftType} token) : this({firstArgument}) {{ }}\n{second}}}\n";
         return sources;
     }
@@ -1040,7 +1098,8 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     private static async Task<StaticDependencyReuseFixture> CreateAsync(
         IReadOnlyDictionary<string, string>? overrides = null, LanguageVersion languageVersion = LanguageVersion.CSharp12,
         bool requireComplete = true, bool requireCompilation = true,
-        IReadOnlyDictionary<string, string>? sources = null, bool aliasedReferences = false)
+        IReadOnlyDictionary<string, string>? sources = null, bool aliasedReferences = false,
+        bool allowUnsafe = false)
     {
         var sourceFiles = sources is null ? new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -1070,7 +1129,9 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                 {
                     var assemblyPath = Path.Combine(root, alias + ".dll");
                     var aliasCompilation = CSharpCompilation.Create("Shared" + alias,
-                        [CSharpSyntaxTree.ParseText("namespace Shared; public sealed class Token { }")],
+                        [CSharpSyntaxTree.ParseText(allowUnsafe
+                            ? "namespace Shared; public struct Token { }"
+                            : "namespace Shared; public sealed class Token { }")],
                         frameworkReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
                     using (var stream = File.Create(assemblyPath))
                     {
@@ -1081,6 +1142,14 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                         new MetadataReferenceProperties(MetadataImageKind.Assembly,
                             aliases: ImmutableArray.Create(alias))));
                 }
+                workspace.TryApplyChanges(solution).ShouldBeTrue();
+                solution = workspace.CurrentSolution;
+            }
+            if (allowUnsafe)
+            {
+                var project = solution.Projects.Single();
+                var options = (CSharpCompilationOptions)project.CompilationOptions.ShouldNotBeNull();
+                solution = solution.WithProjectCompilationOptions(project.Id, options.WithAllowUnsafe(true));
                 workspace.TryApplyChanges(solution).ShouldBeTrue();
                 solution = workspace.CurrentSolution;
             }
