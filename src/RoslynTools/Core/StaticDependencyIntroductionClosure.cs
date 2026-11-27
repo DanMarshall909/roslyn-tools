@@ -14,6 +14,7 @@ internal sealed class StaticDependencyIntroductionClosure
     private readonly INamedTypeSymbol _receiverType;
     private readonly List<Creation> _creations = [];
     private readonly List<Constructor> _constructors = [];
+    private readonly List<SyntaxAnnotation> _selectedCallAnnotations = [];
     private readonly SyntaxAnnotation _typeAnnotation = new();
     private Document _document = null!;
     private ClassDeclarationSyntax _type = null!;
@@ -28,6 +29,9 @@ internal sealed class StaticDependencyIntroductionClosure
     }
 
     internal string FieldName => _request.PreferredFieldName;
+
+    internal void RecordSelectedCalls(IEnumerable<SyntaxAnnotation> annotations) =>
+        _selectedCallAnnotations.AddRange(annotations);
 
     internal static string? SelectedReceiverUnsupportedReason(IInvocationOperation call, SemanticModel model,
         CancellationToken cancellationToken)
@@ -409,8 +413,11 @@ internal sealed class StaticDependencyIntroductionClosure
         var fields = typeSymbol.GetMembers(FieldName).OfType<IFieldSymbol>().ToArray();
         var receiver = fields.Length == 1 ? fields[0] : null;
         if (receiver is not { IsReadOnly: true, IsStatic: false, DeclaredAccessibility: Accessibility.Private }
+            || receiver.DeclaringSyntaxReferences.Length != 1
+            || receiver.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
+                is not VariableDeclaratorSyntax { Initializer: null }
             || !SameSymbol(receiver.Type, _receiverType))
-            blockers.Add(Block("wiring", "Candidate must declare the exact private readonly reader field."));
+            blockers.Add(Block("wiring", "Candidate must declare the exact private readonly reader field without an initializer."));
         if (blockers.Count != 0)
             return ([], blockers);
 
@@ -545,10 +552,11 @@ internal sealed class StaticDependencyIntroductionClosure
                     && rootField.Syntax.SyntaxTree == field.Syntax.SyntaxTree;
                 var isMappedReceiver = field.Parent is IInvocationOperation invocation
                     && ReferenceEquals(invocation.Instance, field)
-                    && StaticDependencyMappingSemantics.Matches(invocation.TargetMethod, _request.Mapping.Target);
+                    && StaticDependencyMappingSemantics.Matches(invocation.TargetMethod, _request.Mapping.Target)
+                    && _selectedCallAnnotations.Any(annotation => invocation.Syntax.HasAnnotation(annotation));
                 if (!isRootAssignment && !isMappedReceiver)
                     blockers.Add(BlockAt("reader-use", declarationDocument, field.Syntax.SpanStart,
-                        "Candidate reader field may only be assigned by the root's first statement or receive the exact mapped target call."));
+                        "Candidate reader field may only be assigned by the root's first statement or receive the exact mapped target call at a selected site."));
             }
         }
         foreach (var id in candidate.GetChanges(_preparation.Original).GetProjectChanges()

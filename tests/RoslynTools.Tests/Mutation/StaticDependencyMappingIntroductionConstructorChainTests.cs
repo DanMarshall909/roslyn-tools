@@ -1468,6 +1468,86 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task rejects_unapproved_reader_field_initializer_and_unselected_mapped_call()
+    {
+        const string contracts = """
+            namespace Fixture;
+            internal class IReader
+            {
+                public string ReadAllText(string path) => System.IO.File.ReadAllText(path);
+            }
+            internal sealed class CountingReader : IReader
+            {
+                internal static int ConstructorCalls;
+                internal CountingReader() { ConstructorCalls++; }
+            }
+            """;
+        var entry = Entry.Replace(
+            "internal string Read(string path) => _initial + _code + path;",
+            "private static string Existing(string path) => path;\n    internal string Read(string path) => _initial + _code + Existing(path);",
+            StringComparison.Ordinal);
+        using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Contracts.cs"] = contracts,
+            ["Consumer.Entry.cs"] = entry
+        });
+        var original = fixture.Solution;
+        var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared);
+        var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+        await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+
+        var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+            fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+        acquired.Blockers.ShouldBeEmpty();
+        var receiver = compilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+        var parameters = fixture.Request.Callers.Select(binding =>
+            DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, compilation)
+                .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+        var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request, receiver);
+        (await closure.AnalyzeAsync(parameters, CancellationToken.None)).ShouldBeEmpty();
+        var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+        (await closure.VerifyAsync(introduced, CancellationToken.None)).Blockers.ShouldBeEmpty();
+
+        var rootDocument = StaticDependencyReuseFixture.Document(introduced, "Consumer.cs");
+        var root = (await rootDocument.GetSyntaxRootAsync()).ShouldNotBeNull();
+        var field = root.DescendantNodes().OfType<VariableDeclaratorSyntax>()
+            .Single(node => node.Identifier.ValueText == "_reader");
+        field.Initializer.ShouldBeNull();
+        var initializedRoot = root.ReplaceNode(field, field.WithInitializer(
+            SyntaxFactory.EqualsValueClause(SyntaxFactory.ParseExpression("new CountingReader()"))));
+        var initialized = introduced.WithDocumentSyntaxRoot(rootDocument.Id, initializedRoot);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(initialized);
+        var initializerResult = await closure.VerifyAsync(initialized, CancellationToken.None);
+        initializerResult.Blockers.ShouldNotBeEmpty("reader field initialization must block even though the constructor overwrites it");
+        initializerResult.Changes.ShouldBeEmpty("reader field initialization cannot expose partial changes");
+
+        var entryDocument = StaticDependencyReuseFixture.Document(introduced, "Consumer.Entry.cs");
+        var entryRoot = (await entryDocument.GetSyntaxRootAsync()).ShouldNotBeNull();
+        var originalCall = entryRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "Existing");
+        var extraCallRoot = entryRoot.ReplaceNode(originalCall,
+            SyntaxFactory.ParseExpression("this._reader.ReadAllText(\"unexpected\")")
+                .WithTriviaFrom(originalCall));
+        var extraCall = introduced.WithDocumentSyntaxRoot(entryDocument.Id, extraCallRoot);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(extraCall);
+        var extraCallDocument = StaticDependencyReuseFixture.Document(extraCall, "Consumer.Entry.cs");
+        var extraCallModel = (await extraCallDocument.GetSemanticModelAsync()).ShouldNotBeNull();
+        var changedRoot = (await extraCallDocument.GetSyntaxRootAsync()).ShouldNotBeNull();
+        var changedCall = changedRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "this._reader.ReadAllText");
+        extraCallModel.GetOperation(changedCall).ShouldBeAssignableTo<IInvocationOperation>()!
+            .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+
+        var extraCallResult = await closure.VerifyAsync(extraCall, CancellationToken.None);
+        extraCallResult.Blockers.ShouldNotBeEmpty("reader calls at unselected sites must block even when the target method matches");
+        extraCallResult.Changes.ShouldBeEmpty("reader calls at unselected sites cannot expose partial changes");
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
     public async Task rejects_nonrequired_or_byref_appended_reader_parameters()
     {
         foreach (var (caseName, declaration) in new[]

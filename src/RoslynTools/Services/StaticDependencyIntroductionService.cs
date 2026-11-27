@@ -165,6 +165,7 @@ internal sealed class StaticDependencyIntroductionService : IRtService
 
             // Preserve original operations, inventory IDs and anchors while syntax offsets move.
             var annotations = selected.ToDictionary(entry => entry.Site.Id, _ => new SyntaxAnnotation());
+            closure.RecordSelectedCalls(annotations.Values);
             var annotated = solution;
             foreach (var group in selected.GroupBy(entry => entry.Document.Id))
             {
