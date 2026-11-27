@@ -577,6 +577,99 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task blocks_changed_document_compiler_supplied_values_outside_forwarding_invocations()
+    {
+        var forward = CallerLineForward
+            .Replace("this(7, AtLine(path))", "this(7, path)", StringComparison.Ordinal);
+        var cases = new[]
+        {
+            (Name: "object creation", Source: Root + "\n" + forward
+                .Replace("_ = forwarded;", "_code = new LineStamp().Line;", StringComparison.Ordinal) + "\n" + """
+                internal sealed class LineStamp
+                {
+                    internal int Line { get; }
+                    internal LineStamp([System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+                    {
+                        Line = line;
+                    }
+                }
+                """, IsCreation: true),
+            (Name: "later helper call", Source: Root + "\n" + forward
+                .Replace("_ = forwarded;", "_code = ReadLine();", StringComparison.Ordinal)
+                .Replace("private static string AtLine(string path,\n        [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => path + line;",
+                    "private static int ReadLine() => AtLine();\n" +
+                    "    private static int AtLine([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => line;",
+                    StringComparison.Ordinal), IsCreation: false)
+        };
+
+        foreach (var (name, source, isCreation) in cases)
+        {
+            var sources = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Contracts.cs"] = StaticDependencyReuseFixture.Contracts,
+                ["Consumer.cs"] = source,
+                ["Consumer.Entry.cs"] = Entry,
+                ["Callers.cs"] = Callers
+            };
+            using var fixture = await CreateAsync(sources: sources);
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            await StaticDependencyReuseFixture.AssertCompleteAsync(original);
+            var constructor = await ConstructorAsync(original, "Consumer.cs", ForwardId);
+            var selectedCall = constructor.Syntax.Body.ShouldNotBeNull().DescendantNodes()
+                .OfType<InvocationExpressionSyntax>()
+                .Single(call => call.ToString() == "System.IO.File.ReadAllText(path)");
+            constructor.Model.GetOperation(selectedCall).ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+
+            IArgumentOperation compilerArgument;
+            SyntaxNode compilerCall;
+            if (isCreation)
+            {
+                var creation = constructor.Syntax.Body.DescendantNodes()
+                    .OfType<ObjectCreationExpressionSyntax>()
+                    .Single(node => node.Type.ToString() == "LineStamp");
+                creation.ArgumentList.ShouldNotBeNull().Arguments.ShouldBeEmpty();
+                compilerCall = creation;
+                compilerArgument = constructor.Model.GetOperation(creation)
+                    .ShouldBeAssignableTo<IObjectCreationOperation>()!.Arguments.ShouldHaveSingleItem();
+            }
+            else
+            {
+                var bodyCall = constructor.Syntax.Body.DescendantNodes()
+                    .OfType<InvocationExpressionSyntax>()
+                    .Single(call => call.Expression.ToString() == "ReadLine");
+                constructor.Model.GetOperation(bodyCall).ShouldBeAssignableTo<IInvocationOperation>()!
+                    .Arguments.ShouldBeEmpty();
+                var document = StaticDependencyReuseFixture.Document(original, "Consumer.cs");
+                var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+                var model = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
+                var helperCall = root.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                    .Single(call => call.Expression.ToString() == "AtLine");
+                helperCall.SpanStart.ShouldBeGreaterThan(constructor.Syntax.Span.End);
+                helperCall.ArgumentList.Arguments.ShouldBeEmpty();
+                compilerCall = helperCall;
+                compilerArgument = model.GetOperation(helperCall)
+                    .ShouldBeAssignableTo<IInvocationOperation>()!.Arguments.ShouldHaveSingleItem();
+            }
+            compilerArgument.IsImplicit.ShouldBeTrue();
+            compilerArgument.Parameter.ShouldNotBeNull().Name.ShouldBe("line");
+            compilerArgument.Value.ConstantValue.Value.ShouldBe(
+                compilerCall.GetLocation().GetLineSpan().StartLinePosition.Line + 1);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
+            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked);
+            plan.Documents.ShouldBeEmpty();
+            plan.Closure.ShouldBeEmpty();
+            plan.Changes.HasChanges.ShouldBeFalse();
+            plan.Changes.ChangedSolution.ShouldBeSameAs(original);
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
     public async Task prepares_forwarding_chains_with_array_and_generic_overloads_declared_after_forwarder_and_named_arguments()
     {
         var sources = new Dictionary<string, string>(StringComparer.Ordinal)

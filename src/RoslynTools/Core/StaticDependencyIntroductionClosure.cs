@@ -521,6 +521,14 @@ internal sealed class StaticDependencyIntroductionClosure
                 blockers.Add(BlockAt("compiler-arguments", item.Document, item.Syntax.SpanStart,
                     "Candidate constructor body must preserve compiler-supplied invocation arguments and their bound values."));
         }
+        foreach (var id in candidate.GetChanges(_preparation.Original).GetProjectChanges()
+                     .SelectMany(change => change.GetChangedDocuments()))
+        {
+            var originalDocument = _preparation.Original.GetDocument(id)!;
+            if (!await SameImplicitDocumentArgumentsAsync(originalDocument, candidate.GetDocument(id)!, cancellationToken))
+                blockers.Add(BlockAt("compiler-arguments", originalDocument, 0,
+                    "Candidate document must preserve compiler-supplied invocation and object-creation argument values."));
+        }
         if (blockers.Count != 0)
             return ([], blockers);
         foreach (var creation in _creations)
@@ -585,6 +593,41 @@ internal sealed class StaticDependencyIntroductionClosure
                     StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second,
                         compareSyntax: false));
         });
+    }
+
+    private static async Task<bool> SameImplicitDocumentArgumentsAsync(Document original, Document candidate,
+        CancellationToken cancellationToken)
+    {
+        var originalRoot = (await original.GetSyntaxRootAsync(cancellationToken))!;
+        var candidateRoot = (await candidate.GetSyntaxRootAsync(cancellationToken))!;
+        var originalModel = (await original.GetSemanticModelAsync(cancellationToken))!;
+        var candidateModel = (await candidate.GetSemanticModelAsync(cancellationToken))!;
+        static SyntaxNode[] Calls(SyntaxNode root) => root.DescendantNodesAndSelf().Where(node =>
+            node is InvocationExpressionSyntax or ObjectCreationExpressionSyntax
+                or ImplicitObjectCreationExpressionSyntax or ConstructorInitializerSyntax).ToArray();
+        var before = Calls(originalRoot);
+        var after = Calls(candidateRoot);
+        if (before.Length != after.Length)
+            return false;
+        for (var index = 0; index < before.Length; index++)
+        {
+            var originalArguments = ImplicitArguments(originalModel.GetOperation(before[index], cancellationToken));
+            var candidateArguments = ImplicitArguments(candidateModel.GetOperation(after[index], cancellationToken));
+            if (originalArguments is null || candidateArguments is null
+                || originalArguments.Length != candidateArguments.Length
+                || !originalArguments.Zip(candidateArguments).All(pair =>
+                    StaticDependencyMappingSemantics.SameArgumentBinding(pair.First, pair.Second, compareSyntax: false)))
+                return false;
+        }
+        return true;
+
+        static IArgumentOperation[]? ImplicitArguments(IOperation? operation) => operation switch
+        {
+            IInvocationOperation invocation => invocation.Arguments.Where(argument => argument.IsImplicit).ToArray(),
+            IObjectCreationOperation creation => creation.Arguments.Where(argument => argument.IsImplicit).ToArray(),
+            INameOfOperation => [],
+            _ => null
+        };
     }
 
     private bool HasUniquePath(Document document) => document.FilePath is { } path && Path.IsPathFullyQualified(path)
