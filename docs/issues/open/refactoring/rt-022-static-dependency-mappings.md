@@ -476,6 +476,23 @@ this native checkpoint.
   Release REFACTOR checks. The second cycle's initial coverage found one
   uncovered expression line; its refactor removed the unused check and final
   coverage had zero uncovered changed lines.
+- Candidate `8873b45` passed its exact-head full Release gate (309 MCP and 4,659
+  core/CLI tests, nine existing skips; formatting clean), but independent review
+  returned `FAIL` again. Runtime witnesses changed compiler-generated
+  `CallerLineNumber` values for `using var`, asynchronous disposal, and
+  asynchronous enumeration. A safe parameterless `Dispose` overload and an
+  unchanged dynamic call were falsely refused. Roslyn control-flow graphs
+  exposed the actual bound calls and arguments for all these cases.
+- The first CFG Flo attempt (`20261127072139319-2e6a63f9`) passed reviewed RED
+  and GREEN but stopped at REFACTOR after simplifying graph creation to a child
+  operation, causing existing tests to throw. Its failed diff and phase records
+  are archived. A fresh Flo cycle `20261127074000669-1377a52f` committed as
+  `19b0e28` compares bound generated invocations, includes an accessor case,
+  and permits the safe overload and dynamic call. A GREEN stop exposed an
+  overstrict new test assertion about unrelated skipped sites. Flo retained
+  before/after test source, reviewed the one-line correction, and reran. Final
+  RED, GREEN, 317 scoped tests, coverage with zero uncovered changed lines, and
+  full Release REFACTOR verification passed. No failed source was integrated.
 - Final exact-head full Release verification and renewed independent completion review remain
   required before merging or publishing the constructor-chain slice. Mutation testing remains
   disabled by repository policy.

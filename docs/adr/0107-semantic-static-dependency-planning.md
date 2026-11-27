@@ -101,10 +101,13 @@ creation as changed arguments. A changed value blocks the entire candidate;
 ordinary `nameof` and unchanged implicit defaults remain admissible. Contextual
 keyword reader names are escaped as expressions without changing their bound
 parameter identity.
-For a ref-like resource whose pattern `Dispose` has an optional
-`CallerLineNumber` parameter, a moved `using` statement is refused because its
-compiler-generated disposal value could change. Unchanged function-pointer
-calls in forwarding bodies remain admissible.
+Control-flow graphs supply the bound compiler-generated invocations and their
+arguments in method, constructor, and accessor bodies. Candidate verification
+compares those bindings across changed documents, so shifted values from
+`using` declarations, asynchronous disposal, or enumeration block atomically.
+An unused optional disposal overload does not block when the compiler binds a
+parameterless overload. Unchanged function-pointer and dynamic calls in
+constructor bodies remain admissible.
 Constructor documentation IDs must be unique within the selected type; aliased
 overloads with colliding IDs receive a typed refusal before chain traversal.
 Candidate verification compares method parameter types and recursively includes
