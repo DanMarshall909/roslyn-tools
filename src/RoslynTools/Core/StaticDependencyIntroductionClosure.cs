@@ -602,32 +602,19 @@ internal sealed class StaticDependencyIntroductionClosure
         var candidateRoot = (await candidate.GetSyntaxRootAsync(cancellationToken))!;
         var originalModel = (await original.GetSemanticModelAsync(cancellationToken))!;
         var candidateModel = (await candidate.GetSemanticModelAsync(cancellationToken))!;
-        static SyntaxNode[] Calls(SyntaxNode root) => root.DescendantNodesAndSelf().Where(node =>
-            node is InvocationExpressionSyntax or ObjectCreationExpressionSyntax
-                or ImplicitObjectCreationExpressionSyntax or ConstructorInitializerSyntax).ToArray();
-        var before = Calls(originalRoot);
-        var after = Calls(candidateRoot);
-        if (before.Length != after.Length)
-            return false;
-        for (var index = 0; index < before.Length; index++)
-        {
-            var originalArguments = ImplicitArguments(originalModel.GetOperation(before[index], cancellationToken));
-            var candidateArguments = ImplicitArguments(candidateModel.GetOperation(after[index], cancellationToken));
-            if (originalArguments is null || candidateArguments is null
-                || originalArguments.Length != candidateArguments.Length
-                || !originalArguments.Zip(candidateArguments).All(pair =>
-                    StaticDependencyMappingSemantics.SameArgumentBinding(pair.First, pair.Second, compareSyntax: false)))
-                return false;
-        }
-        return true;
+        var before = OmittedDefaults(originalRoot, originalModel, cancellationToken);
+        var after = OmittedDefaults(candidateRoot, candidateModel, cancellationToken);
+        return before.Length == after.Length && before.Zip(after).All(pair =>
+            StaticDependencyMappingSemantics.SameArgumentBinding(pair.First, pair.Second, compareSyntax: false));
 
-        static IArgumentOperation[]? ImplicitArguments(IOperation? operation) => operation switch
-        {
-            IInvocationOperation invocation => invocation.Arguments.Where(argument => argument.IsImplicit).ToArray(),
-            IObjectCreationOperation creation => creation.Arguments.Where(argument => argument.IsImplicit).ToArray(),
-            INameOfOperation => [],
-            _ => null
-        };
+        static IArgumentOperation[] OmittedDefaults(SyntaxNode root, SemanticModel model,
+            CancellationToken cancellationToken) => root.DescendantNodesAndSelf()
+            .Select(node => model.GetOperation(node, cancellationToken))
+            .Where(operation => operation is { Parent: null }).Distinct()
+            .SelectMany(operation => operation!.DescendantsAndSelf())
+            .OfType<IArgumentOperation>()
+            .Where(argument => argument.IsImplicit && argument.ArgumentKind == ArgumentKind.DefaultValue)
+            .ToArray();
     }
 
     private bool HasUniquePath(Document document) => document.FilePath is { } path && Path.IsPathFullyQualified(path)

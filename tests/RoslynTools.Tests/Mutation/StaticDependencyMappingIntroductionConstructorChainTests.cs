@@ -670,6 +670,127 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task preserves_compiler_arguments_in_indexers_and_collection_add_without_blocking_delegate_creation()
+    {
+        var cases = new[]
+        {
+            (Name: "indexer", Expression: "new Stamp()[0]", Declaration: """
+                internal sealed class Stamp
+                {
+                    internal int this[int index, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0]
+                        => line;
+                }
+                """),
+            (Name: "collection Add", Expression: "new Stamp { 7 }.Line", Declaration: """
+                internal sealed class Stamp : System.Collections.IEnumerable
+                {
+                    internal int Line { get; private set; }
+                    public void Add(int value, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+                        => Line = line;
+                    public System.Collections.IEnumerator GetEnumerator()
+                        => System.Array.Empty<int>().GetEnumerator();
+                }
+                """)
+        };
+
+        foreach (var (name, expression, declaration) in cases)
+        {
+            var forwardSource = CallerLineForward
+                .Replace("this(7, AtLine(path))", "this(7, path)", StringComparison.Ordinal)
+                .Replace("_ = forwarded;", "_code = " + expression + ";", StringComparison.Ordinal);
+            var sources = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Contracts.cs"] = StaticDependencyReuseFixture.Contracts,
+                ["Consumer.cs"] = Root + "\n" + forwardSource + "\n" + declaration,
+                ["Consumer.Entry.cs"] = Entry,
+                ["Callers.cs"] = Callers
+            };
+            using var fixture = await CreateAsync(sources: sources);
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var forward = await ConstructorAsync(original, "Consumer.cs", ForwardId);
+            var selectedCall = forward.Syntax.Body.ShouldNotBeNull().DescendantNodes()
+                .OfType<InvocationExpressionSyntax>()
+                .Single(call => call.ToString() == "System.IO.File.ReadAllText(path)");
+            forward.Model.GetOperation(selectedCall).ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+
+            IArgumentOperation compilerArgument;
+            SyntaxNode compilerCall;
+            if (name == "indexer")
+            {
+                var access = forward.Syntax.Body.DescendantNodes().OfType<ElementAccessExpressionSyntax>()
+                    .Single(node => node.Expression.ToString() == "new Stamp()");
+                access.ArgumentList.Arguments.Count.ShouldBe(1);
+                compilerCall = access;
+                var property = forward.Model.GetOperation(access).ShouldBeAssignableTo<IPropertyReferenceOperation>()!;
+                compilerArgument = property.Arguments.Single(argument => argument.Parameter?.Name == "line");
+            }
+            else
+            {
+                var creation = forward.Syntax.Body.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
+                    .Single(node => node.Type.ToString() == "Stamp");
+                compilerCall = creation.Initializer.ShouldNotBeNull().Expressions.ShouldHaveSingleItem();
+                var operation = forward.Model.GetOperation(creation).ShouldBeAssignableTo<IObjectCreationOperation>()!;
+                var add = operation.DescendantsAndSelf().OfType<IInvocationOperation>()
+                    .Single(invocation => invocation.TargetMethod.Name == "Add");
+                compilerArgument = add.Arguments.Single(argument => argument.Parameter?.Name == "line");
+            }
+            compilerArgument.IsImplicit.ShouldBeTrue(name);
+            compilerArgument.ArgumentKind.ShouldBe(ArgumentKind.DefaultValue, name);
+            compilerArgument.Value.ConstantValue.Value.ShouldBe(
+                compilerCall.GetLocation().GetLineSpan().StartLinePosition.Line + 1, name);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
+            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked, name);
+            plan.Documents.ShouldBeEmpty();
+            plan.Closure.ShouldBeEmpty();
+            plan.Changes.HasChanges.ShouldBeFalse();
+            plan.Changes.ChangedSolution.ShouldBeSameAs(original);
+            await fixture.AssertUntouchedAsync();
+        }
+
+        var delegateForward = "using System;\n" + Forward + "\n" + """
+            internal static class DelegateHolder
+            {
+                internal static Action Factory() => new Action(NoOp);
+                private static void NoOp() { }
+            }
+            """;
+        using (var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Forward.cs"] = delegateForward
+        }))
+        {
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var document = StaticDependencyReuseFixture.Document(original, "Consumer.Forward.cs");
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var model = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
+            var creation = root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
+                .Single(node => node.Type.ToString() == "Action");
+            var delegateCreation = model.GetOperation(creation).ShouldBeAssignableTo<IDelegateCreationOperation>()!;
+            delegateCreation.DescendantsAndSelf().OfType<IArgumentOperation>()
+                .ShouldNotContain(argument => argument.ArgumentKind == ArgumentKind.DefaultValue);
+            var forward = await ConstructorAsync(original, "Consumer.Forward.cs", ForwardId);
+            var selectedCall = forward.Syntax.Body.ShouldNotBeNull().DescendantNodes()
+                .OfType<InvocationExpressionSyntax>()
+                .Single(call => call.ToString() == "System.IO.File.ReadAllText(path)");
+            forward.Model.GetOperation(selectedCall).ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,
+                "a delegate creation in an unrelated type has no omitted default to preserve");
+            await StaticDependencyReuseFixture.AssertCompilesAsync(plan.Changes.ChangedSolution.ShouldNotBeNull());
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
     public async Task prepares_forwarding_chains_with_array_and_generic_overloads_declared_after_forwarder_and_named_arguments()
     {
         var sources = new Dictionary<string, string>(StringComparer.Ordinal)
