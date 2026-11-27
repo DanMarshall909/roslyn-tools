@@ -390,6 +390,26 @@ this native checkpoint.
   attributed/C# 14 partial constructors, parameter/local collisions, initializer calls, deferred and
   state-machine captures, unbound callers, and `CS0768` cyclic chains), while preserving
   unchained-constructor refusal in existing-field reuse (`StaticDependencyReceiverReuse`).
+- Independent completion review of candidate `52b081d` returned `FAIL` after its exact-head
+  full Release gate passed (309 MCP and 4,643 core/CLI tests; nine existing skips). It reproduced
+  six defects: ambiguous aliased constructor IDs threw, compiler-supplied caller-line values
+  changed, contextual reader names blocked valid chains, aliased array/generic type swaps escaped
+  verification, optional/by-reference reader parameters escaped verification, and forwarding-body
+  `ref` writes to the introduced field escaped verification.
+- Five serial Flo remediation cycles on `work/rt153-constructor-chains` address those findings:
+  `147d83e` (`20261127004118420-41164413`, contextual names), `f5c4e1e`
+  (`20261127005726164-4562cb54`, bound constants), `669b127`
+  (`20261127011433902-0eda06d9`, required value parameters), `c87012d`
+  (`20261127014349070-31d83832`, forwarding-body reference escapes), and `6c19f8d`
+  (`20261127020115198-a96a415a`, exact aliased constructor identity). Each cycle passed
+  reviewed RED, GREEN, `criterionUncoveredLines: 0`, scoped coverage (301 through 305 tests),
+  and repository REFACTOR checks (4,614 through 4,618). The `669b127` cycle preserved two
+  interrupted exit-143 gate attempts before a passing retry; the `6c19f8d` RED fixture needed
+  one build correction before its verified RED. Compact cycle evidence is under
+  `/home/dan/code/tool-run-temp/rt153-constructor-chains-archive-2026-11-26/`.
+- Final exact-head full Release verification and renewed independent completion review remain
+  required before merging or publishing the constructor-chain slice. Mutation testing remains
+  disabled by repository policy.
 - Remaining RT-022 slices keep issue 153 open: constructor chains under existing-field reuse
   (where separately scoped), version 2 explicit parameter bindings, the UTC property preset,
   and public host admission.

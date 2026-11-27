@@ -81,7 +81,17 @@ consumer type hits only at admitted creations and admitted forwarding
 `this` initializers, and `VerifyAsync` emits `ConstructorForwarding` closure
 records anchored at each `ConstructorInitializerSyntax` while rejecting
 corrupted forwarding arguments, reader forwarding, duplicate assignments,
-parameter mismatches, or wrong caller overloads.
+parameter mismatches, or wrong caller overloads. Appended reader parameters
+remain ordinary required values, and forwarding bodies cannot write or escape
+the introduced field by reference. Bound argument comparison includes
+compiler-supplied constants such as `CallerLineNumber`; a changed value blocks
+the entire candidate. Contextual keyword reader names are escaped as expressions
+without changing their bound parameter identity.
+Constructor documentation IDs must be unique within the selected type; aliased
+overloads with colliding IDs receive a typed refusal before chain traversal.
+Candidate verification compares method parameter types and recursively includes
+array element and constructed-generic argument assembly identity, so a compiling
+same-named type substitution from another assembly cannot pass as unchanged.
 The selected class must not declare its own destructor/finalizer: runtime
 finalization cannot be confined to the declared dependency lifetime. Refuse such
 types before constructing a candidate; no general finalizer or runtime lifetime
