@@ -374,6 +374,14 @@ this native checkpoint.
   reaching complete checkpoint `83BA4217DB87E3330EB210009BE7C0887EB20E1DCA5C1BC212CDCDD4E355297D`
   with `criterionUncoveredLines: 0` (`lineRate: 0.0499` across the solution), `299/299` scoped
   suite tests, and `4,612/4,612` solution REFACTOR checks (`scripts/check-local.sh --full`).
+- Post-review remediation Flo run `20261127000601179-7cf377df` (`sourceFingerprint`
+  `B79AC47F7B3AE6D42A717A6CC807329AC9C30133C82E2140CAA0D33B598442DE`,
+  `criterionUncoveredLines: 0`, `lineRate: 0.0501`, `300/300` scoped tests,
+  `4,613/4,613` solution REFACTOR checks) split `VerifyAsync` constructor verification into
+  two passes (removing the `SingleOrDefault` fallback), extended `SameSymbol` with
+  `StaticDependencyMappingSemantics.TypeIdentity` for `ITypeSymbol` array and constructed-generic
+  identity, added named `reader:` arguments to forwarded `: this(...)` calls, and added
+  regression coverage for forwarders preceding array/generic overloads and named arguments.
 - Delivers multi-hop, 0-parameter, named-argument, and uncalled `: this(...)` forwarding
   constructors across authored partial declarations, forwarding-body selected call rewrites,
   root-only field + first-statement assignment, exact caller overload rewiring,
