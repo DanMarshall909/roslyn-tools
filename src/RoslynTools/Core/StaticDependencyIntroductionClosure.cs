@@ -500,17 +500,17 @@ internal sealed class StaticDependencyIntroductionClosure
                     || !SymbolEqualityComparer.Default.Equals(forwarded.Parameter, parameter)
                     || constructor.Body!.Statements.Count != item.Syntax.Body!.Statements.Count
                     || constructorModel.GetOperation(constructor.Body, cancellationToken)?.DescendantsAndSelf()
-                        .OfType<IAssignmentOperation>().Any(assignment => assignment.Target.DescendantsAndSelf()
-                            .OfType<IFieldReferenceOperation>().Any(field => SameSymbol(field.Field, receiver))) == true
-                    // A nested call may read the field while its result is passed by in;
-                    // only passing the field itself exposes its storage by reference.
+                        .OfType<IAssignmentOperation>().Any(assignment =>
+                            TargetsReaderStorage(assignment.Target, receiver)) == true
                     || constructorModel.GetOperation(constructor.Body, cancellationToken)?.DescendantsAndSelf()
                         .OfType<IArgumentOperation>().Any(argument => argument.Parameter is { RefKind: not RefKind.None }
-                            && argument.Value is IFieldReferenceOperation reference
-                            && SameSymbol(reference.Field, receiver)) == true
+                            && TargetsReaderStorage(argument.Value, receiver)) == true
                     || constructor.Body.DescendantNodes().OfType<RefExpressionSyntax>().Any(reference =>
                         constructorModel.GetOperation(reference.Expression, cancellationToken) is IFieldReferenceOperation field
-                        && SameSymbol(field.Field, receiver)))
+                        && SameSymbol(field.Field, receiver))
+                    || constructor.Body.DescendantNodes().OfType<MakeRefExpressionSyntax>().Any(reference =>
+                        constructorModel.GetOperation(reference.Expression, cancellationToken) is { } storage
+                        && TargetsReaderStorage(storage, receiver)))
                     blockers.Add(BlockAt("forwarding", item.Document, item.Syntax.SpanStart,
                         "Candidate forwarding must preserve its target and original arguments, forward the reader, and leave its body without reader writes or reference escapes."));
                 changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorForwarding, item.Document, before,
@@ -551,6 +551,12 @@ internal sealed class StaticDependencyIntroductionClosure
         }
         return blockers.Count == 0 ? (changes, blockers) : ([], blockers);
     }
+
+    private static bool TargetsReaderStorage(IOperation target, IFieldSymbol reader) =>
+        target is IFieldReferenceOperation field
+            ? SameSymbol(field.Field, reader)
+            : target is IParenthesizedOperation or IConversionOperation or ITupleOperation
+                && target.ChildOperations.Any(child => TargetsReaderStorage(child, reader));
 
     private static bool SameImplicitBodyArguments(BlockSyntax original, SemanticModel originalModel,
         BlockSyntax candidate, SemanticModel candidateModel, bool addedFirstStatement,

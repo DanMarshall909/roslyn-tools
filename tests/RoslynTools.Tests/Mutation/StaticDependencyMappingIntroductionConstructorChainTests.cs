@@ -283,6 +283,107 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task distinguishes_reader_storage_from_index_reads_and_typed_reference_escapes()
+    {
+        var indexedForward = Forward
+            .Replace("var forwarded = System.IO.File.ReadAllText(path);",
+                "var forwarded = new int[1];", StringComparison.Ordinal)
+            .Replace("_ = forwarded;",
+                "forwarded[System.IO.File.ReadAllText(path).Length % forwarded.Length] = 1;",
+                StringComparison.Ordinal);
+        using (var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Forward.cs"] = indexedForward
+        }))
+        {
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var before = await ConstructorAsync(original, "Consumer.Forward.cs", ForwardId);
+            var oldAssignment = before.Syntax.Body!.Statements[1].ShouldBeOfType<ExpressionStatementSyntax>()
+                .Expression.ShouldBeOfType<AssignmentExpressionSyntax>();
+            var oldElement = oldAssignment.Left.ShouldBeOfType<ElementAccessExpressionSyntax>();
+            var oldCall = oldElement.ArgumentList.Arguments.ShouldHaveSingleItem().Expression
+                .DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().ShouldHaveSingleItem();
+            oldCall.ToString().ShouldBe("System.IO.File.ReadAllText(path)");
+            before.Model.GetOperation(oldCall).ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,
+                "the reader call computes an array index; only the array element is assigned");
+            var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+            await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+            var after = await ConstructorAsync(candidate, "Consumer.Forward.cs",
+                "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)");
+            var newAssignment = after.Syntax.Body!.Statements[1].ShouldBeOfType<ExpressionStatementSyntax>()
+                .Expression.ShouldBeOfType<AssignmentExpressionSyntax>();
+            var newElement = newAssignment.Left.ShouldBeOfType<ElementAccessExpressionSyntax>();
+            var newCall = newElement.ArgumentList.Arguments.ShouldHaveSingleItem().Expression
+                .DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().ShouldHaveSingleItem();
+            newCall.ToString().ShouldBe("this._reader.ReadAllText(path)");
+            after.Model.GetOperation(newCall).ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+            await fixture.AssertUntouchedAsync();
+        }
+
+        var typedReferenceForward = Forward.Replace("    internal Consumer(bool flag)",
+            "    private static string Clear(System.TypedReference reference)\n" +
+            "    {\n" +
+            "        __refvalue(reference, IReader) = null;\n" +
+            "        return \"\";\n" +
+            "    }\n" +
+            "    internal Consumer(bool flag)", StringComparison.Ordinal);
+        using (var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Forward.cs"] = typedReferenceForward
+        }))
+        {
+            var original = fixture.Solution;
+            var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+                fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+            acquired.Blockers.ShouldBeEmpty();
+            var receiver = compilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+            var parameters = fixture.Request.Callers.Select(binding =>
+                DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, compilation)
+                    .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+            var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request, receiver);
+            (await closure.AnalyzeAsync(parameters, CancellationToken.None)).ShouldBeEmpty();
+            var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+            await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+            (await closure.VerifyAsync(introduced, CancellationToken.None)).Blockers.ShouldBeEmpty();
+
+            var document = StaticDependencyReuseFixture.Document(introduced, "Consumer.Forward.cs");
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var constructor = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
+                .Single(node => node.ParameterList.Parameters[0].Type!.ToString() == "string");
+            var body = constructor.Body.ShouldNotBeNull();
+            var escape = SyntaxFactory.ParseStatement("var forwarded = Clear(__makeref(this._reader));");
+            var corrupted = introduced.WithDocumentSyntaxRoot(document.Id,
+                root.ReplaceNode(constructor, constructor.WithBody(body.WithStatements(
+                    body.Statements.Replace(body.Statements[0], escape)))));
+            await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+
+            var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+            result.Blockers.ShouldNotBeEmpty("__makeref exposes reader storage through Clear without a ref parameter");
+            result.Blockers.ShouldAllBe(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked);
+            result.Changes.ShouldBeEmpty("reader storage escapes must expose zero changes");
+
+            var refLocal = SyntaxFactory.ParseStatement("ref var forwarded = ref this._reader;");
+            var refCorrupted = introduced.WithDocumentSyntaxRoot(document.Id,
+                root.ReplaceNode(constructor, constructor.WithBody(body.WithStatements(
+                    body.Statements.Replace(body.Statements[0], refLocal)))));
+            await StaticDependencyReuseFixture.AssertCompilesAsync(refCorrupted);
+            var refResult = await closure.VerifyAsync(refCorrupted, CancellationToken.None);
+            refResult.Blockers.ShouldNotBeEmpty("a ref local exposes the introduced reader field");
+            refResult.Changes.ShouldBeEmpty("a ref local escape cannot expose partial edits");
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
     public async Task prepares_forwarding_body_when_mapped_result_is_passed_by_in()
     {
         var forward = Forward
