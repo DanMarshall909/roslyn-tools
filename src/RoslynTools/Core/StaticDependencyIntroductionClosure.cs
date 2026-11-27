@@ -103,6 +103,9 @@ internal sealed class StaticDependencyIntroductionClosure
             var path = StringComparer.Ordinal.Compare(first.Document.FilePath, second.Document.FilePath);
             return path != 0 ? path : first.Syntax.SpanStart.CompareTo(second.Syntax.SpanStart);
         });
+        if (_constructors.GroupBy(item => item.Symbol.GetDocumentationCommentId())
+            .Any(group => group.Count() > 1))
+            return [Block("constructors", "Constructor documentation identities must be unique within the selected type.")];
         var roots = _constructors.Where(item => item.Syntax.Initializer is null).ToArray();
         bool ReachesRoot(Constructor start)
         {
@@ -563,6 +566,10 @@ internal sealed class StaticDependencyIntroductionClosure
             ? StaticDependencyMappingSemantics.TypeIdentity(leftType) == StaticDependencyMappingSemantics.TypeIdentity(rightType)
             : before.GetDocumentationCommentId() == after.GetDocumentationCommentId())
         && before.ContainingAssembly?.Identity.ToString() == after.ContainingAssembly?.Identity.ToString()
+        && (before is not IMethodSymbol method || after is IMethodSymbol changedMethod
+            && method.Parameters.Length == changedMethod.Parameters.Length
+            && method.Parameters.Zip(changedMethod.Parameters).All(pair =>
+                pair.First.RefKind == pair.Second.RefKind && SameSymbol(pair.First.Type, pair.Second.Type)))
         && (before is not IParameterSymbol parameter || after is IParameterSymbol changed
             && parameter.Ordinal == changed.Ordinal && SameSymbol(parameter.ContainingSymbol, changed.ContainingSymbol));
 

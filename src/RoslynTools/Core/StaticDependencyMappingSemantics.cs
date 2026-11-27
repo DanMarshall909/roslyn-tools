@@ -124,6 +124,12 @@ internal static class StaticDependencyMappingSemantics
     private static string? SymbolIdentity(ISymbol? symbol) => symbol is null ? null
         : $"{symbol.GetDocumentationCommentId()}|{symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{symbol.ContainingAssembly?.Identity}";
 
-    internal static string? TypeIdentity(ITypeSymbol? type) => type is null ? null
-        : $"{type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{type.ContainingAssembly?.Identity}";
+    internal static string? TypeIdentity(ITypeSymbol? type) => type switch
+    {
+        null => null,
+        IArrayTypeSymbol array => $"{array.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{array.Rank}|{TypeIdentity(array.ElementType)}",
+        INamedTypeSymbol named when named.TypeArguments.Length != 0 =>
+            $"{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{named.ContainingAssembly?.Identity}|{string.Join("|", named.TypeArguments.Select(TypeIdentity))}",
+        _ => $"{type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}|{type.ContainingAssembly?.Identity}"
+    };
 }
