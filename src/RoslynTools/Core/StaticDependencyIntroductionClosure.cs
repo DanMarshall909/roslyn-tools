@@ -633,7 +633,8 @@ internal sealed class StaticDependencyIntroductionClosure
                     && originalPointer.Target.Kind == candidatePointer.Target.Kind
                     && StaticDependencyMappingSemantics.TypeIdentity(originalPointer.Target.Type)
                         == StaticDependencyMappingSemantics.TypeIdentity(candidatePointer.Target.Type)
-                    && SameOuterArgumentShape(pair.First, pair.Second)
+                    && SameOuterArgumentShape(pair.First, pair.Second, originalModel, candidateModel,
+                        cancellationToken)
                     && originalPointer.Arguments.Length == candidatePointer.Arguments.Length
                     && originalPointer.Arguments.Zip(candidatePointer.Arguments).All(arguments =>
                         StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second,
@@ -652,7 +653,8 @@ internal sealed class StaticDependencyIntroductionClosure
                             == StaticDependencyMappingSemantics.TypeIdentity(candidateMember.Instance?.Type)
                         && originalMember.TypeArguments.Select(StaticDependencyMappingSemantics.TypeIdentity)
                             .SequenceEqual(candidateMember.TypeArguments.Select(StaticDependencyMappingSemantics.TypeIdentity)))
-                    && SameOuterArgumentShape(pair.First, pair.Second)
+                    && SameOuterArgumentShape(pair.First, pair.Second, originalModel, candidateModel,
+                        cancellationToken)
                     && originalDynamic.Arguments.Length == candidateDynamic.Arguments.Length
                     && originalDynamic.Arguments.Zip(candidateDynamic.Arguments).All(arguments =>
                         arguments.First.Kind == arguments.Second.Kind
@@ -662,22 +664,51 @@ internal sealed class StaticDependencyIntroductionClosure
                 return false;
             var originalArguments = originalCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
             var candidateArguments = candidateCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
-            return originalArguments.Length == candidateArguments.Length
+            return SameOuterExpression(pair.First, pair.Second, originalModel, candidateModel,
+                    cancellationToken)
+                && originalArguments.Length == candidateArguments.Length
                 && originalArguments.Zip(candidateArguments).All(arguments =>
                     StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second,
                         compareSyntax: false));
         });
     }
 
-    private bool SameOuterArgumentShape(InvocationExpressionSyntax original, InvocationExpressionSyntax candidate) =>
+    private bool SameOuterArgumentShape(InvocationExpressionSyntax original, InvocationExpressionSyntax candidate,
+        SemanticModel originalModel, SemanticModel candidateModel, CancellationToken cancellationToken) =>
         original.ArgumentList.Arguments.Count == candidate.ArgumentList.Arguments.Count
         && original.ArgumentList.Arguments.Zip(candidate.ArgumentList.Arguments).All(pair =>
             pair.First.NameColon?.Name.Identifier.ValueText == pair.Second.NameColon?.Name.Identifier.ValueText
             && pair.First.RefKindKeyword.IsKind(pair.Second.RefKindKeyword.Kind())
-            && pair.First.Expression.IsKind(pair.Second.Expression.Kind())
-            && (_selectedCallAnnotations.Any(annotation =>
-                    pair.Second.Expression.DescendantNodesAndSelf().Any(node => node.HasAnnotation(annotation)))
-                || pair.First.Expression.ToFullString() == pair.Second.Expression.ToFullString()));
+            && SameOuterExpression(pair.First.Expression, pair.Second.Expression, originalModel,
+                candidateModel, cancellationToken));
+
+    private bool SameOuterExpression(SyntaxNode original, SyntaxNode candidate, SemanticModel originalModel,
+        SemanticModel candidateModel, CancellationToken cancellationToken)
+    {
+        if (candidate is InvocationExpressionSyntax selected
+            && _selectedCallAnnotations.Any(annotation => selected.HasAnnotation(annotation)))
+        {
+            return original is InvocationExpressionSyntax source
+                && originalModel.GetOperation(source, cancellationToken) is IInvocationOperation sourceCall
+                && candidateModel.GetOperation(selected, cancellationToken) is IInvocationOperation mappedCall
+                && StaticDependencyMappingSemantics.Matches(sourceCall.TargetMethod, _request.Mapping.Source)
+                && StaticDependencyMappingSemantics.Matches(mappedCall.TargetMethod, _request.Mapping.Target)
+                && sourceCall.Arguments.Length == mappedCall.Arguments.Length
+                && sourceCall.Arguments.Zip(mappedCall.Arguments).All(pair =>
+                    StaticDependencyMappingSemantics.SameArgumentBinding(pair.First, pair.Second));
+        }
+
+        if (original.RawKind != candidate.RawKind)
+            return false;
+        var before = original.ChildNodesAndTokens();
+        var after = candidate.ChildNodesAndTokens();
+        return before.Count == after.Count && before.Zip(after).All(pair =>
+            pair.First.IsNode == pair.Second.IsNode
+            && (pair.First.IsNode
+                ? SameOuterExpression(pair.First.AsNode()!, pair.Second.AsNode()!, originalModel,
+                    candidateModel, cancellationToken)
+                : pair.First.AsToken().ToFullString() == pair.Second.AsToken().ToFullString()));
+    }
 
     private static async Task<bool> SameImplicitDocumentArgumentsAsync(Document original, Document candidate,
         CancellationToken cancellationToken)
