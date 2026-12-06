@@ -668,10 +668,26 @@ internal sealed class StaticDependencyIntroductionClosure
                     cancellationToken)
                 && originalArguments.Length == candidateArguments.Length
                 && originalArguments.Zip(candidateArguments).All(arguments =>
-                    StaticDependencyMappingSemantics.SameArgumentBinding(arguments.First, arguments.Second,
-                        compareSyntax: false));
+                    SameImplicitBodyArgument(arguments.First, arguments.Second));
         });
     }
+
+    private bool SameImplicitBodyArgument(IArgumentOperation original, IArgumentOperation candidate) =>
+        original.ArgumentKind == ArgumentKind.ParamArray
+            ? StaticDependencyMappingSemantics.SameArgumentBinding(original, candidate,
+                compareSyntax: false, compareValueBinding: false)
+                && StaticDependencyMappingSemantics.SameValueBinding(original.Value, candidate.Value,
+                    SameSelectedCall)
+            : StaticDependencyMappingSemantics.SameArgumentBinding(original, candidate, compareSyntax: false);
+
+    private bool SameSelectedCall(IOperation original, IOperation candidate) =>
+        original is IInvocationOperation source && candidate is IInvocationOperation mapped
+        && _selectedCallAnnotations.Any(annotation => mapped.Syntax.HasAnnotation(annotation))
+        && StaticDependencyMappingSemantics.Matches(source.TargetMethod, _request.Mapping.Source)
+        && StaticDependencyMappingSemantics.Matches(mapped.TargetMethod, _request.Mapping.Target)
+        && source.Arguments.Length == mapped.Arguments.Length
+        && source.Arguments.Zip(mapped.Arguments).All(pair =>
+            StaticDependencyMappingSemantics.SameArgumentBinding(pair.First, pair.Second));
 
     private bool SameOuterArgumentShape(InvocationExpressionSyntax original, InvocationExpressionSyntax candidate,
         SemanticModel originalModel, SemanticModel candidateModel, CancellationToken cancellationToken) =>

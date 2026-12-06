@@ -890,6 +890,77 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task allows_selected_call_in_implicit_params_array()
+    {
+        const string sourceCall = "FileAlias.ReadAllText(path: path + \"-root\")";
+        const string readerCall = "this._reader.ReadAllText(path: path + \"-root\")";
+        var root = Root.Replace("_initial = FileAlias.ReadAllText(path: path + \"-root\");",
+            "_initial = Join(FileAlias.ReadAllText(path: path + \"-root\"));\n        static string Join(params string[] values) => string.Join(\",\", values);",
+            StringComparison.Ordinal);
+        root.ShouldNotBe(Root, "the fixture replacement must not silently miss");
+
+        using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.cs"] = root
+        });
+        var original = fixture.Solution;
+        await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        var before = await ConstructorAsync(original, "Consumer.cs", RootId);
+        var sourceSyntax = before.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.ToString() == sourceCall);
+        var source = before.Model.GetOperation(sourceSyntax).ShouldBeAssignableTo<IInvocationOperation>()!;
+        source.TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+        var outerSyntax = before.Syntax.Body.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "Join");
+        var outer = before.Model.GetOperation(outerSyntax).ShouldBeAssignableTo<IInvocationOperation>()!;
+        var paramArray = outer.Arguments.ShouldHaveSingleItem();
+        paramArray.IsImplicit.ShouldBeTrue();
+        paramArray.ArgumentKind.ShouldBe(ArgumentKind.ParamArray);
+        var array = paramArray.Value.ShouldBeAssignableTo<IArrayCreationOperation>()!;
+        var selected = array.Initializer.ShouldNotBeNull().ElementValues.ShouldHaveSingleItem()
+            .ShouldBeAssignableTo<IInvocationOperation>()!;
+        selected.Syntax.Span.ShouldBe(source.Syntax.Span);
+        selected.TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared);
+        var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+        await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+        var after = await ConstructorAsync(candidate, "Consumer.cs",
+            "M:Fixture.Consumer.#ctor(System.Int32,System.String,Fixture.IReader)");
+        var mappedSyntax = after.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.ToString() == readerCall);
+        var mapped = after.Model.GetOperation(mappedSyntax).ShouldBeAssignableTo<IInvocationOperation>()!;
+        mapped.TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+        mapped.Arguments.ShouldHaveSingleItem().Syntax.ToString().ShouldBe("path: path + \"-root\"");
+        var afterOuterSyntax = after.Syntax.Body.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "Join");
+        afterOuterSyntax.ToString().ShouldBe(outerSyntax.ToString().Replace(sourceCall, readerCall,
+            StringComparison.Ordinal));
+        var afterOuter = after.Model.GetOperation(afterOuterSyntax).ShouldBeAssignableTo<IInvocationOperation>()!;
+        afterOuter.TargetMethod.GetDocumentationCommentId().ShouldBe(outer.TargetMethod.GetDocumentationCommentId());
+        afterOuter.TargetMethod.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).ShouldBe(
+            outer.TargetMethod.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+        var afterParamArray = afterOuter.Arguments.ShouldHaveSingleItem();
+        afterParamArray.IsImplicit.ShouldBeTrue();
+        afterParamArray.Parameter!.Ordinal.ShouldBe(paramArray.Parameter!.Ordinal);
+        afterParamArray.ArgumentKind.ShouldBe(paramArray.ArgumentKind);
+        afterParamArray.Parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).ShouldBe(
+            paramArray.Parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+        afterParamArray.InConversion.IsIdentity.ShouldBe(paramArray.InConversion.IsIdentity);
+        afterParamArray.OutConversion.IsIdentity.ShouldBe(paramArray.OutConversion.IsIdentity);
+        afterParamArray.Value.Type!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).ShouldBe(
+            paramArray.Value.Type!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+        var mappedInArray = afterParamArray.Value.ShouldBeAssignableTo<IArrayCreationOperation>()!
+            .Initializer.ShouldNotBeNull().ElementValues.ShouldHaveSingleItem()
+            .ShouldBeAssignableTo<IInvocationOperation>()!;
+        mappedInArray.TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+        mappedInArray.Syntax.ToString().ShouldBe(readerCall);
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
     public async Task rejects_reordered_outer_expression_around_selected_call()
     {
         const string sourceCall = "FileAlias.ReadAllText(path: path + \"-root\")";

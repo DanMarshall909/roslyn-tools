@@ -96,8 +96,9 @@ internal static class StaticDependencyMappingSemantics
         && (!compareValueBinding || SameValueBinding(before.Value, after.Value));
 
     // Contextual typing can change nested calls/operators while compilation succeeds.
-    private static bool SameValueBinding(IOperation before, IOperation after) =>
-        before.Kind == after.Kind
+    internal static bool SameValueBinding(IOperation before, IOperation after,
+        Func<IOperation, IOperation, bool>? allowedReplacement = null) =>
+        allowedReplacement?.Invoke(before, after) == true || before.Kind == after.Kind
         && TypeIdentity(before.Type) == TypeIdentity(after.Type)
         && before.ConstantValue.HasValue == after.ConstantValue.HasValue
         && (!before.ConstantValue.HasValue || Equals(before.ConstantValue.Value, after.ConstantValue.Value))
@@ -107,7 +108,8 @@ internal static class StaticDependencyMappingSemantics
             && ConversionIdentity(conversion.Conversion) == ConversionIdentity(changed.Conversion))
         && BoundSymbol(before) == BoundSymbol(after)
         && before.ChildOperations.Count == after.ChildOperations.Count
-        && before.ChildOperations.Zip(after.ChildOperations).All(pair => SameValueBinding(pair.First, pair.Second));
+        && before.ChildOperations.Zip(after.ChildOperations).All(pair =>
+            SameValueBinding(pair.First, pair.Second, allowedReplacement));
 
     private static string? BoundSymbol(IOperation operation) => operation switch
     {
