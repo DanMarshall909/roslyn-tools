@@ -510,6 +510,39 @@ this native checkpoint.
   non-selected witness forms that prove line movement. It passed reviewed RED
   after a test-only compile correction, GREEN, 319 scoped tests, final coverage
   with zero uncovered changed lines, and full Release REFACTOR verification.
+- Candidate `76955a7` passed its exact-head full Release gate (309 MCP and 4,662
+  core/CLI tests, nine existing skips; formatting clean), but independent
+  completion review returned `FAIL`: an annotated selected call could be
+  reordered with a surrounding string expression while passing `VerifyAsync`,
+  and selected calls inside implicit `params` arrays or `dynamic` receivers
+  were falsely refused.
+- Three serial Flo cycles on `work/rt153-constructor-chains` address those
+  findings:
+  - `aaa1375` (`20261127091614381-8bdc5986`) compares outer invocation syntax
+    recursively around aligned, semantically checked selected replacements and
+    blocks reordered outer expressions across ordinary, function-pointer, and
+    dynamic calls; it passed reviewed RED, GREEN, coverage, and the full
+    Release REFACTOR gate.
+  - `37405ea` (`20261206083426571-68470ddb`, `sourceFingerprint`
+    `FB93B7CFF989F4F83A6D83323F56A2F67314160A3ACE7D8CD375D32853BA1A98`) allows
+    aligned annotated selected invocation replacements inside implicit
+    `ArgumentKind.ParamArray` arguments while preserving parameter ordinal,
+    kind, conversions, array element types, and full value binding for all other
+    implicit arguments; it passed reviewed RED (`E5E7D279`), GREEN, zero
+    uncovered changed lines, 321 scoped coverage tests, and 4,634 Release
+    REFACTOR checks. Earlier stopped/failed Cycle 1 runs
+    (`20261127093446295-2b4c0245` auth/config stop,
+    `20261206082022902-8252e227` GREEN overbroad `SameSymbol` failure, and
+    `20261206082819054-3813d617` RED fixture replacement mismatch) remain
+    archived without integration.
+  - `718267d` (`20261206085346693-109e70e4`, `sourceFingerprint`
+    `A8895CFE566A9994DBD24845E827BCCA2FE2234DC5A0051EF161E3793C857BBE`) checks
+    `IDynamicInvocationOperation` receiver expressions with
+    `SameOuterExpression` while preserving all dynamic member, instance,
+    type-argument, and argument checks, with direct `VerifyAsync` corruption
+    controls; it passed reviewed RED (`72AD53F3`), GREEN, zero uncovered
+    changed lines, 322 scoped coverage tests, and 4,635 Release REFACTOR
+    checks.
 - Final exact-head full Release verification and renewed independent completion review remain
   required before merging or publishing the constructor-chain slice. Mutation testing remains
   disabled by repository policy.

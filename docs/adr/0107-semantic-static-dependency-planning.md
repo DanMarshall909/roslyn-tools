@@ -109,9 +109,16 @@ so shifted values from `using` declarations, asynchronous disposal, or
 enumeration block atomically. Explicit arguments may contain an authorized
 selected call, which is verified at its own mapping site.
 An unused optional disposal overload does not block when the compiler binds a
-parameterless overload. Function-pointer and dynamic calls in constructor
-bodies remain admissible when their outer shape is preserved around a selected
-nested call.
+parameterless overload. Function-pointer, implicit `params` array, and `dynamic` calls in constructor
+bodies remain admissible when their outer syntax and semantic shape are
+preserved recursively around an aligned, annotated selected call replacement.
+For implicit `ArgumentKind.ParamArray` arguments, verification preserves
+parameter ordinal, kind, conversions, and array element types while allowing
+only an aligned annotated selected invocation replacement inside the synthesized
+array; omitted defaults and all other implicit arguments still require full
+value-binding equality. Dynamic invocations also check receiver expressions with
+the same recursive outer-expression and semantic-replacement check alongside
+their dynamic member, instance, type-argument, and argument checks.
 Constructor documentation IDs must be unique within the selected type; aliased
 overloads with colliding IDs receive a typed refusal before chain traversal.
 Candidate verification compares method parameter types and recursively includes
