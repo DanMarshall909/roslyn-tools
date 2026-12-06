@@ -961,6 +961,123 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     }
 
     [Fact]
+    public async Task allows_selected_call_in_dynamic_receiver()
+    {
+        const string sourceCall = "FileAlias.ReadAllText(path: path + \"-root\")";
+        const string readerCall = "this._reader.ReadAllText(path: path + \"-root\")";
+        var root = Root.Replace("_initial = FileAlias.ReadAllText(path: path + \"-root\");",
+            "_initial = ((dynamic)FileAlias.ReadAllText(path: path + \"-root\")).Trim();",
+            StringComparison.Ordinal);
+        root.ShouldNotBe(Root, "the fixture replacement must not silently miss");
+
+        using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.cs"] = root
+        }, dynamicBinder: true);
+        var original = fixture.Solution;
+        var originalCompilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        var before = await ConstructorAsync(original, "Consumer.cs", RootId);
+        var sourceSyntax = before.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.ToString() == sourceCall);
+        var source = before.Model.GetOperation(sourceSyntax).ShouldBeAssignableTo<IInvocationOperation>()!;
+        source.TargetMethod.GetDocumentationCommentId().ShouldBe(SourceId);
+        var outerSyntax = before.Syntax.Body.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "((dynamic)FileAlias.ReadAllText(path: path + \"-root\")).Trim");
+        var outer = before.Model.GetOperation(outerSyntax).ShouldBeAssignableTo<IDynamicInvocationOperation>()!;
+        var outerMember = outer.Operation.ShouldBeAssignableTo<IDynamicMemberReferenceOperation>()!;
+        outerMember.MemberName.ShouldBe("Trim");
+        outer.Arguments.ShouldBeEmpty();
+        outerMember.Instance.ShouldNotBeNull().DescendantsAndSelf().OfType<IInvocationOperation>()
+            .ShouldHaveSingleItem().Syntax.Span.ShouldBe(source.Syntax.Span);
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared);
+        var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+        await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+        var after = await ConstructorAsync(candidate, "Consumer.cs",
+            "M:Fixture.Consumer.#ctor(System.Int32,System.String,Fixture.IReader)");
+        var mappedSyntax = after.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.ToString() == readerCall);
+        var mapped = after.Model.GetOperation(mappedSyntax).ShouldBeAssignableTo<IInvocationOperation>()!;
+        mapped.TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+        var afterOuterSyntax = after.Syntax.Body.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "((dynamic)this._reader.ReadAllText(path: path + \"-root\")).Trim");
+        afterOuterSyntax.ToString().ShouldBe(outerSyntax.ToString().Replace(sourceCall, readerCall,
+            StringComparison.Ordinal));
+        var afterOuter = after.Model.GetOperation(afterOuterSyntax).ShouldBeAssignableTo<IDynamicInvocationOperation>()!;
+        var afterMember = afterOuter.Operation.ShouldBeAssignableTo<IDynamicMemberReferenceOperation>()!;
+        afterMember.MemberName.ShouldBe(outerMember.MemberName);
+        afterOuter.Arguments.ShouldBeEmpty();
+        afterMember.Instance.ShouldNotBeNull().DescendantsAndSelf().OfType<IInvocationOperation>()
+            .ShouldHaveSingleItem().TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+
+        var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+            fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+        acquired.Blockers.ShouldBeEmpty();
+        var receiver = originalCompilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+        var callerParameters = fixture.Request.Callers.Select(binding =>
+            DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, originalCompilation)
+                .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+        var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request,
+            receiver);
+        (await closure.AnalyzeAsync(callerParameters, CancellationToken.None)).ShouldBeEmpty();
+        var introduced = await closure.IntroduceAsync(original, CancellationToken.None);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(introduced);
+
+        var annotations = new List<SyntaxAnnotation>();
+        foreach (var file in new[] { "Consumer.cs", "Consumer.Forward.cs" })
+        {
+            var document = StaticDependencyReuseFixture.Document(introduced, file);
+            var sourceRoot = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var sourceInvocation = sourceRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.Expression.ToString() is "FileAlias.ReadAllText" or "System.IO.File.ReadAllText");
+            var preparedDocument = StaticDependencyReuseFixture.Document(candidate, file);
+            var preparedRoot = (await preparedDocument.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var mappedInvocation = preparedRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.Expression.ToString() == "this._reader.ReadAllText");
+            var annotation = new SyntaxAnnotation();
+            annotations.Add(annotation);
+            introduced = introduced.WithDocumentSyntaxRoot(document.Id, sourceRoot.ReplaceNode(sourceInvocation,
+                mappedInvocation.WithTriviaFrom(sourceInvocation).WithAdditionalAnnotations(annotation)));
+        }
+        closure.RecordSelectedCalls(annotations);
+        (await closure.VerifyAsync(introduced, CancellationToken.None)).Blockers.ShouldBeEmpty();
+
+        foreach (var corruption in new[] { "member", "receiver" })
+        {
+            var document = StaticDependencyReuseFixture.Document(introduced, "Consumer.cs");
+            var documentRoot = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var dynamicOuter = documentRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.Expression.ToString() == "((dynamic)this._reader.ReadAllText(path: path + \"-root\")).Trim");
+            InvocationExpressionSyntax changed;
+            if (corruption == "member")
+            {
+                var member = dynamicOuter.Expression.ShouldBeOfType<MemberAccessExpressionSyntax>();
+                changed = dynamicOuter.WithExpression(member.WithName(SyntaxFactory.IdentifierName("ToUpperInvariant")));
+            }
+            else
+            {
+                var selected = dynamicOuter.GetAnnotatedNodes(annotations[0]).OfType<InvocationExpressionSyntax>()
+                    .ShouldHaveSingleItem();
+                var concatenated = SyntaxFactory.BinaryExpression(SyntaxKind.AddExpression, selected.WithoutTrivia(),
+                    SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
+                        SyntaxFactory.Literal(""))).WithTriviaFrom(selected);
+                changed = dynamicOuter.ReplaceNode(selected, concatenated);
+            }
+
+            var corrupted = introduced.WithDocumentSyntaxRoot(document.Id, documentRoot.ReplaceNode(dynamicOuter, changed));
+            await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+            var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+            result.Blockers.ShouldNotBeEmpty("changing the dynamic outer " + corruption + " must block");
+            result.Changes.ShouldBeEmpty("a changed dynamic outer " + corruption + " cannot expose partial changes");
+        }
+
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
     public async Task rejects_reordered_outer_expression_around_selected_call()
     {
         const string sourceCall = "FileAlias.ReadAllText(path: path + \"-root\")";

@@ -641,7 +641,8 @@ internal sealed class StaticDependencyIntroductionClosure
                             compareSyntax: false, compareValueBinding: false));
             if (originalOperation is IDynamicInvocationOperation originalDynamic
                 && candidateOperation is IDynamicInvocationOperation candidateDynamic)
-                return pair.First.Expression.ToFullString() == pair.Second.Expression.ToFullString()
+                return SameOuterExpression(pair.First.Expression, pair.Second.Expression, originalModel,
+                        candidateModel, cancellationToken)
                     && originalDynamic.Operation.Kind == candidateDynamic.Operation.Kind
                     && StaticDependencyMappingSemantics.TypeIdentity(originalDynamic.Operation.Type)
                         == StaticDependencyMappingSemantics.TypeIdentity(candidateDynamic.Operation.Type)
