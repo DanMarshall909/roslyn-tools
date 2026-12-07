@@ -45,3 +45,14 @@ Closed-world claims require a complete workspace and evidence that relevant cons
 ## Use narrow operations
 
 Prefer the operation that expresses the intended change—`rename`, `move`, `extract-method`, `make-async`, or another focused refactoring—over a broad mechanical rewrite. Narrow commands produce clearer plans, smaller diffs, and more meaningful verification.
+
+## Review what a shared literal means
+
+Two literals with the same text do not always mean the same thing. `replace-with-constant` swaps the literals that repeat an existing `const string` for the constant, across every project that can see it, and its preview lists each site with its file, line, member and source line:
+
+```powershell
+rt refactor replace-with-constant --constant MyApp.WordXml.ParagraphProperties --solution MyApp.slnx
+rt refactor replace-with-constant --constant MyApp.WordXml.ParagraphProperties --exclude src/Legacy/Reader.cs:42 --dry-run false --solution MyApp.slnx
+```
+
+Read the list before applying. Leave out any site whose text only happens to match with `--exclude file:line` (or a whole file or folder), and narrow the run with `--path`. Sites the constant cannot reach, and literals inside other `const` declarations, are reported as skipped with the reason.

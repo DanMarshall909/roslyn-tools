@@ -44,6 +44,7 @@ extract-class	refactor	M4	complete	in-process	review-default
 extract-interface	refactor	M1	complete	in-process	review-default
 extract-method	refactor	M4	complete	in-process	review-default
 extract-string-constant	refactor	M1	complete	in-process	review-default
+replace-with-constant	refactor	M1	complete	in-process	review-default
 fix-namespace	refactor	M1	complete	in-process	review-default
 implement-interface	refactor	M1	complete	in-process	review-default
 inline-method	refactor	M1	complete	in-process	review-default

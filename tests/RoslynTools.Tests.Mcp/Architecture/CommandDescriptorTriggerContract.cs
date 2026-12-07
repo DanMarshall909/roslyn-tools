@@ -78,6 +78,7 @@ public sealed class CommandDescriptorTriggerContract
         ["convert_to_record"] = "Edit",
         ["dependency_graph"] = "Read",
         ["extract_string_constant"] = "Edit",
+        ["replace_with_constant"] = "Edit",
         ["find_duplicates"] = "Grep",
         ["find_undocumented"] = "Grep",
         ["find_unused"] = "Grep",
