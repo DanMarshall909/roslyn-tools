@@ -3170,6 +3170,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 FileName = "git",
                 RedirectStandardError = true,
                 RedirectStandardOutput = true,
+                // Never inherit the host's stdin (the MCP protocol pipe): see RepositoryTrustRegistry.RunGit.
+                RedirectStandardInput = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             }

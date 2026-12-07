@@ -19,8 +19,12 @@ internal sealed class ToolSchemaBuilder(
 
     public IReadOnlyList<ToolDefinition> Build()
     {
+        var canDiscoverTrustedWrites = new Lazy<bool>(() => _hostOptions.CanDiscoverRepositoryWrites);
         return _descriptors.All
-            .Where(descriptor => McpToolAvailability.IsAvailable(descriptor, _hostOptions))
+            .Where(descriptor => McpToolAvailability.IsAvailable(
+                descriptor,
+                _hostOptions,
+                canDiscoverTrustedWrites))
             .Select(Build)
             .ToList();
     }
