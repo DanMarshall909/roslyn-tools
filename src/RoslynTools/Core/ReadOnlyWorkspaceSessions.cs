@@ -3634,6 +3634,7 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
     private readonly IWorkspaceInputFingerprint _fingerprint;
     private readonly IWorkspaceCacheTelemetry _telemetry;
     private readonly ReadOnlyWorkspaceCacheTestHooks? _testHooks;
+    private readonly TimeProvider _timeProvider;
     private readonly int _capacity;
     private readonly SemaphoreSlim _retirementGate = new(1, 1);
     private long _accessSequence;
@@ -3647,7 +3648,8 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
         IWorkspaceInputFingerprint fingerprint,
         IWorkspaceCacheTelemetry telemetry,
         int capacity = DefaultCapacity,
-        ReadOnlyWorkspaceCacheTestHooks? testHooks = null)
+        ReadOnlyWorkspaceCacheTestHooks? testHooks = null,
+        TimeProvider? timeProvider = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         _loader = loader;
@@ -3655,6 +3657,66 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
         _telemetry = telemetry;
         _capacity = capacity;
         _testHooks = testHooks;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    ///     Retires every entry that no acquisition has used for at least <paramref name="idleFor" />,
+    ///     so an idle host stops holding loaded workspaces. An entry that is loading or being
+    ///     refreshed is skipped; a retired entry with an active lease is disposed when that lease
+    ///     ends. The next acquisition of a released entry loads it again.
+    /// </summary>
+    /// <returns>The number of entries retired.</returns>
+    internal int ReleaseIdle(TimeSpan idleFor)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(idleFor, TimeSpan.Zero);
+        if (Volatile.Read(ref _disposed) != 0)
+            return 0;
+
+        if (!_retirementGate.Wait(0))
+            return 0;
+
+        var released = 0;
+        try
+        {
+            foreach (var candidate in _slots.ToArray())
+            {
+                if (_timeProvider.GetElapsedTime(Volatile.Read(ref candidate.Value.LastAccessTimestamp))
+                    < idleFor)
+                    continue;
+
+                if (!candidate.Value.Gate.Wait(0))
+                    continue;
+
+                try
+                {
+                    // A slot with no entry is still being admitted by an acquisition; leave it.
+                    if (candidate.Value.Current is not { } entry
+                        || _timeProvider.GetElapsedTime(Volatile.Read(ref candidate.Value.LastAccessTimestamp))
+                        < idleFor
+                        || !_slots.TryRemove(candidate))
+                        continue;
+
+                    entry.Retire();
+                    _telemetry.Record(new WorkspaceCacheEvent(
+                        WorkspaceCacheEventKind.Evict,
+                        candidate.Key.IdentityHash,
+                        entry.SourceRevision,
+                        Volatile.Read(ref _loadCount)));
+                    released++;
+                }
+                finally
+                {
+                    candidate.Value.Gate.Release();
+                }
+            }
+        }
+        finally
+        {
+            _retirementGate.Release();
+        }
+
+        return released;
     }
 
     Task<ReadOnlyWorkspaceLease> IReadOnlyWorkspaceSessions.AcquireAsync(
@@ -3743,6 +3805,7 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
                     && string.Equals(current.Fingerprint, captured.Value, StringComparison.Ordinal))
                 {
                     slot.LastAccess = Interlocked.Increment(ref _accessSequence);
+                    Volatile.Write(ref slot.LastAccessTimestamp, _timeProvider.GetTimestamp());
                     lease = current.Lease();
                     _telemetry.Record(new WorkspaceCacheEvent(
                         WorkspaceCacheEventKind.Hit,
@@ -3764,6 +3827,7 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
                         cancellationToken);
                     slot.Current = replacement;
                     slot.LastAccess = Interlocked.Increment(ref _accessSequence);
+                    Volatile.Write(ref slot.LastAccessTimestamp, _timeProvider.GetTimestamp());
                     current?.Retire();
                     var loadCount = Interlocked.Increment(ref _loadCount);
                     _telemetry.Record(new WorkspaceCacheEvent(
@@ -4004,6 +4068,7 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
         internal SemaphoreSlim Gate { get; } = new(1, 1);
         internal CacheEntry? Current { get; set; }
         internal long LastAccess;
+        internal long LastAccessTimestamp;
     }
 
     private sealed class CacheEntry(

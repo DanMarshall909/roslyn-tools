@@ -50,5 +50,29 @@ using var daemonConfiguration = DaemonRuntime.UseExperimentOverride(
     configuration.Effective.Daemon.Enabled);
 var server = provider.GetRequiredService<Server>();
 
-await server.RunAsync();
+var lifetimeOptions = McpProcessLifetimeOptions.FromEnvironment(
+    Environment.GetEnvironmentVariable,
+    out var lifetimeWarnings);
+foreach (var warning in lifetimeWarnings)
+    RtLog.Warning("{Warning}", warning);
+
+using var shutdown = new CancellationTokenSource();
+// A pending stdin read may not observe cancellation, so the exit deadline starts at the request.
+using var shutdownDeadline = shutdown.Token.Register(
+    static () => McpProcessLifetime.ExitIfShutdownStalls(TimeSpan.FromSeconds(5)));
+await using (McpProcessLifetime.Start(
+                 lifetimeOptions,
+                 provider.GetRequiredService<IReadOnlyWorkspaceSessions>() as ReadOnlyWorkspaceSessionCache,
+                 shutdown))
+{
+    try
+    {
+        await server.RunAsync(shutdown.Token);
+    }
+    catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+    {
+    }
+}
+
+McpProcessLifetime.ExitIfShutdownStalls(TimeSpan.FromSeconds(5));
 return 0;
