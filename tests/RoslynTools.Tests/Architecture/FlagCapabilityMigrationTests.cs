@@ -148,10 +148,10 @@ public sealed class FlagCapabilityMigrationTests
             foreach (var flag in implementedFlags)
             {
                 var variablePrefix = ToCamelCase(flag.Replace("-", string.Empty));
-                if (Regex.IsMatch(text, @$"GetValueForOption\(\s*{Regex.Escape(variablePrefix)}Opt\s*\)"))
+                if (Regex.IsMatch(text, @$"GetValue\(\s*{Regex.Escape(variablePrefix)}Opt\s*\)"))
                 {
                     offenders.Add(
-                        $"{Path.GetFileName(file)}: --{flag} must be parsed by RtCommandFlagBinder.Bind, not GetValueForOption");
+                        $"{Path.GetFileName(file)}: --{flag} must be parsed by RtCommandFlagBinder.Bind, not GetValue");
                 }
 
                 if (text.Contains("new Option<", StringComparison.Ordinal)
