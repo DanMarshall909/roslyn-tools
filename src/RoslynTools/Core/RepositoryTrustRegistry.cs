@@ -437,6 +437,9 @@ internal sealed class RepositoryTrustRegistry
                     WorkingDirectory = workingDirectory,
                     RedirectStandardError = true,
                     RedirectStandardOutput = true,
+                    // Never inherit the host's stdin: under MCP it is the protocol pipe, and on Windows
+                    // a child that queries an inherited pipe blocks while the host's read is pending.
+                    RedirectStandardInput = true,
                     UseShellExecute = false,
                     // Stryker disable all : Console-window creation is Windows-only process-launch presentation.
                     CreateNoWindow = true
@@ -447,6 +450,7 @@ internal sealed class RepositoryTrustRegistry
                 process.StartInfo.ArgumentList.Add(argument);
 
             process.Start();
+            process.StandardInput.Close();
             var stdoutTask = process.StandardOutput.ReadToEndAsync();
             var stderrTask = process.StandardError.ReadToEndAsync();
             // Stryker disable all : A hung Git child needs an injectable process seam; this block remains typed fail-closed.

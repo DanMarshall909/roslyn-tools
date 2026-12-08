@@ -95,6 +95,21 @@ Run `rt config --json` to inspect the selected files, effective values, and valu
 sources. The command remains available when a file is invalid and does not start
 MSBuild or route through the daemon.
 
+## Server lifetime and memory
+
+Each MCP client session starts its own stdio server, and no workspace loads until the
+first tool call. Each server stays cheap while idle and exits when its client is gone:
+
+- It exits when stdin closes or when the process that launched it exits, even if
+  another process still holds its stdin pipe. Shutdown is bounded to a few seconds.
+- It releases a cached read-only workspace that no tool call has used for 10 minutes,
+  and loads it again on next use.
+
+| Environment variable | Effect |
+| --- | --- |
+| `RT_MCP_IDLE_RELEASE_SECONDS` | Seconds a cached workspace may go unused before release. `0` keeps workspaces until eviction or exit. |
+| `RT_MCP_PARENT_PID` | Process to watch instead of the server's own parent. Set it in a launcher script that sits between the MCP client and the server, so the server exits with the client. |
+
 ## Give agents semantic tools
 
 Once connected, an agent can discover focused operations such as:

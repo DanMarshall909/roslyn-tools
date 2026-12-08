@@ -399,6 +399,8 @@ internal sealed class DoctorEnvironmentProbe(
                 WorkingDirectory = Directory.Exists(directory) ? directory : AppContext.BaseDirectory,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                // Never inherit the host's stdin (the MCP protocol pipe): see RepositoryTrustRegistry.RunGit.
+                RedirectStandardInput = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
