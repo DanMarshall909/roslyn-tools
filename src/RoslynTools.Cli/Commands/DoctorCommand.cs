@@ -19,16 +19,19 @@ internal sealed class DoctorCommand(
 
     public Command Build()
     {
-        var directory = new Option<DirectoryInfo>(
-            "--directory",
-            () => new DirectoryInfo(System.IO.Directory.GetCurrentDirectory()),
-            "Absolute repository or workspace directory");
-        var solution = new Option<string?>(
-            "--solution",
-            "Explicit .sln or .slnx path; relative paths resolve under --directory");
-        var installationOnly = new Option<bool>(
-            "--installation-only",
-            "Validate the installed CLI, MCP host, Roslyn build host, SDK, and MCP protocol without loading a solution");
+        var directory = new Option<DirectoryInfo>("--directory")
+        {
+            Description = "Absolute repository or workspace directory",
+            DefaultValueFactory = _ => new DirectoryInfo(System.IO.Directory.GetCurrentDirectory())
+        };
+        var solution = new Option<string?>("--solution")
+        {
+            Description = "Explicit .sln or .slnx path; relative paths resolve under --directory"
+        };
+        var installationOnly = new Option<bool>("--installation-only")
+        {
+            Description = "Validate the installed CLI, MCP host, Roslyn build host, SDK, and MCP protocol without loading a solution"
+        };
         var command = new Command(
             "doctor",
             "Check installation, solution selection, trust, workspace readiness, and limits")
@@ -41,9 +44,9 @@ internal sealed class DoctorCommand(
         command.SetHandler(async context =>
         {
             var request = new DoctorRequest(
-                context.ParseResult.GetValueForOption(directory)!.FullName,
-                context.ParseResult.GetValueForOption(solution),
-                context.ParseResult.GetValueForOption(installationOnly));
+                context.ParseResult.GetValue(directory)!.FullName,
+                context.ParseResult.GetValue(solution),
+                context.ParseResult.GetValue(installationOnly));
             var result = request.InstallationOnly
                 ? await _operation.ExecuteAsync(request, context.GetCancellationToken())
                 : await DaemonCommandExecutor.ExecuteTypedAsync(

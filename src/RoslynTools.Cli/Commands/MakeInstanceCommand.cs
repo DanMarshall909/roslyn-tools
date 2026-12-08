@@ -31,7 +31,7 @@ internal sealed class MakeInstanceCommand : IRtCommand, IRefactorCommand
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
         var cmd = new Command("make-instance", "Remove static from a method and rewrite call sites to use an instance");
-        cmd.AddAlias("mns");
+        cmd.Aliases.Add("mns");
         cmd.AddAll(methodOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
@@ -40,9 +40,9 @@ internal sealed class MakeInstanceCommand : IRtCommand, IRefactorCommand
                 _daemon,
                 _operation,
                 new MakeInstanceRequest(
-                    context.ParseResult.GetValueForOption(methodOpt)!,
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(methodOpt)!,
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

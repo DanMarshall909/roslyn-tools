@@ -52,7 +52,7 @@ internal static class DaemonCommandExecutor
         DaemonRpcClient daemon,
         string commandName,
         TRequest request,
-        InvocationContext context)
+        RtInvocationContext context)
     {
         var safety = DaemonOwnedCommands.All.FirstOrDefault(command =>
             string.Equals(command.Name, commandName, StringComparison.Ordinal))?.Safety
@@ -76,7 +76,7 @@ internal static class DaemonCommandExecutor
         DaemonRpcRecoveryCoordinator recovery,
         ICommandApplicationPort port,
         TRequest request,
-        InvocationContext context)
+        RtInvocationContext context)
         where TRequest : class
     {
         var cancellationToken = context.GetCancellationToken();
@@ -177,7 +177,7 @@ internal static class DaemonCommandExecutor
     private static async Task ExecuteLocalAsync<TRequest>(
         ICommandApplicationPort port,
         TRequest request,
-        InvocationContext context,
+        RtInvocationContext context,
         CancellationToken cancellationToken)
         where TRequest : class
     {
@@ -194,7 +194,7 @@ internal static class DaemonCommandExecutor
             DaemonRpcJson.SerializeExecution(execution)));
     }
 
-    private static void RenderResponse(DaemonRpcResponse response, InvocationContext context)
+    private static void RenderResponse(DaemonRpcResponse response, RtInvocationContext context)
     {
         if (response.Error is not null)
         {

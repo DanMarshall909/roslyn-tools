@@ -23,24 +23,27 @@ internal sealed class FindUndocumentedCommand(
         var binder = RtCommandFlagBinder.Create()
             .WithSolution()
             .WithScope("Namespace prefix filter (e.g. RoslynTools.Core)");
-        var membersOpt = new Option<bool>("--members", "Also report undocumented public methods and properties");
-        var levelOpt = new Option<string>("--level",
-            "Comma-separated accessibility levels to check: public, internal, protected, private, all (default: public)")
+        var membersOpt = new Option<bool>("--members")
         {
-            ArgumentHelpName = "levels"
+            Description = "Also report undocumented public methods and properties"
         };
-        levelOpt.SetDefaultValue("public");
+        var levelOpt = new Option<string>("--level")
+        {
+            Description = "Comma-separated accessibility levels to check: public, internal, protected, private, all (default: public)",
+            HelpName = "levels",
+            DefaultValueFactory = _ => "public"
+        };
 
         var cmd = new Command("find-undocumented", "Report types and members with no XML doc comment");
-        cmd.AddAlias("undoc");
+        cmd.Aliases.Add("undoc");
         cmd.Add(membersOpt);
         cmd.Add(levelOpt);
         binder.AddTo(cmd);
 
         cmd.SetHandler(async ctx =>
         {
-            var members = ctx.ParseResult.GetValueForOption(membersOpt);
-            var level = ctx.ParseResult.GetValueForOption(levelOpt);
+            var members = ctx.ParseResult.GetValue(membersOpt);
+            var level = ctx.ParseResult.GetValue(levelOpt);
             var req = binder.Bind(ctx.ParseResult, f => new FindUndocumentedCliRequest(f.SolutionPath, f.Scope));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,

@@ -23,116 +23,137 @@ internal static class FeedbackCommand
         FeedbackReportOperation? reportOperation = null)
     {
         var cmd = new Command("feedback", "Log and list feedback items for rt improvement");
-        cmd.AddCommand(BuildAdd(addOperation));
-        cmd.AddCommand(BuildList(listOperation));
-        cmd.AddCommand(BuildProcess(processOperation));
+        cmd.Subcommands.Add(BuildAdd(addOperation));
+        cmd.Subcommands.Add(BuildList(listOperation));
+        cmd.Subcommands.Add(BuildProcess(processOperation));
         if (reportOperation is not null)
-            cmd.AddCommand(BuildReport(reportOperation));
+            cmd.Subcommands.Add(BuildReport(reportOperation));
         return cmd;
     }
 
     internal static Command BuildAdd(FeedbackAddOperation operation)
     {
-        var descriptionOpt = new Option<string>("--description", "Description of the problem or feature request")
+        var descriptionOpt = new Option<string>("--description")
         {
-            IsRequired = true
+            Description = "Description of the problem or feature request",
+            Required = true
         };
-        var sampleCodeOpt = new Option<string?>("--sample-code",
-            "Sample C# code to reproduce the issue or demonstrate the desired feature");
-        var expectedResultOpt = new Option<string?>("--expected-result",
-            "What the command should have returned or done");
-        var commandLineOpt = new Option<string?>("--command-line",
-            "The rt command line that produced the unexpected result");
+        var sampleCodeOpt = new Option<string?>("--sample-code")
+        {
+            Description = "Sample C# code to reproduce the issue or demonstrate the desired feature"
+        };
+        var expectedResultOpt = new Option<string?>("--expected-result")
+        {
+            Description = "What the command should have returned or done"
+        };
+        var commandLineOpt = new Option<string?>("--command-line")
+        {
+            Description = "The rt command line that produced the unexpected result"
+        };
 
         var cmd = new Command("add", "Record a feedback item or feature request");
-        cmd.AddOption(descriptionOpt);
-        cmd.AddOption(sampleCodeOpt);
-        cmd.AddOption(expectedResultOpt);
-        cmd.AddOption(commandLineOpt);
+        cmd.Options.Add(descriptionOpt);
+        cmd.Options.Add(sampleCodeOpt);
+        cmd.Options.Add(expectedResultOpt);
+        cmd.Options.Add(commandLineOpt);
 
-        cmd.SetHandler(async (description, sampleCode, expectedResult, commandLine) =>
+        cmd.SetHandler(async context =>
         {
             var result = await operation.ExecuteAsync(new FeedbackAddRequest(
-                description,
-                sampleCode,
-                expectedResult,
-                commandLine));
+                context.ParseResult.GetRequiredValue(descriptionOpt),
+                context.ParseResult.GetValue(sampleCodeOpt),
+                context.ParseResult.GetValue(expectedResultOpt),
+                context.ParseResult.GetValue(commandLineOpt)));
             RtConsole.WriteLine(RtOutputContext.Result, $"Feedback recorded: {result.Id}");
-        }, descriptionOpt, sampleCodeOpt, expectedResultOpt, commandLineOpt);
+        });
 
         return cmd;
     }
 
     internal static Command BuildList(FeedbackListOperation operation)
     {
-        var statusOpt = new Option<string>("--status", () => "pending",
-            "Filter by status: pending, processed, or all");
+        var statusOpt = new Option<string>("--status")
+        {
+            Description = "Filter by status: pending, processed, or all",
+            DefaultValueFactory = _ => "pending"
+        };
 
         var cmd = new Command("list", "List feedback items");
-        cmd.AddOption(statusOpt);
+        cmd.Options.Add(statusOpt);
 
-        cmd.SetHandler(async status =>
+        cmd.SetHandler(async context =>
         {
-            var filtered = await operation.ExecuteAsync(new FeedbackListRequest(status));
+            var filtered = await operation.ExecuteAsync(
+                new FeedbackListRequest(context.ParseResult.GetRequiredValue(statusOpt)));
             RtConsole.WriteLine(RtOutputContext.Result, JsonSerializer.Serialize(filtered, JsonOpts));
-        }, statusOpt);
+        });
 
         return cmd;
     }
 
     internal static Command BuildProcess(FeedbackProcessOperation operation)
     {
-        var idOpt = new Option<string>("--id", "Feedback ID to mark processed")
+        var idOpt = new Option<string>("--id")
         {
-            IsRequired = true
+            Description = "Feedback ID to mark processed",
+            Required = true
         };
-        var resolutionOpt = new Option<string>("--resolution", "How the feedback item was resolved")
+        var resolutionOpt = new Option<string>("--resolution")
         {
-            IsRequired = true
+            Description = "How the feedback item was resolved",
+            Required = true
         };
 
         var cmd = new Command("process", "Mark a feedback item as processed");
-        cmd.AddOption(idOpt);
-        cmd.AddOption(resolutionOpt);
+        cmd.Options.Add(idOpt);
+        cmd.Options.Add(resolutionOpt);
 
-        cmd.SetHandler(async (id, resolution) =>
+        cmd.SetHandler(async context =>
         {
-            var result = await operation.ExecuteAsync(new FeedbackProcessRequest(id, resolution));
+            var result = await operation.ExecuteAsync(new FeedbackProcessRequest(
+                context.ParseResult.GetRequiredValue(idOpt),
+                context.ParseResult.GetRequiredValue(resolutionOpt)));
             RtConsole.WriteLine(RtOutputContext.Result, $"Feedback processed: {result.Id}");
-        }, idOpt, resolutionOpt);
+        });
 
         return cmd;
     }
 
     internal static Command BuildReport(FeedbackReportOperation operation)
     {
-        var idOpt = new Option<string>("--id", "Feedback ID to report on GitHub")
+        var idOpt = new Option<string>("--id")
         {
-            IsRequired = true
+            Description = "Feedback ID to report on GitHub",
+            Required = true
         };
-        var yesOpt = new Option<bool>("--yes", "Create a new issue after reviewing duplicates");
-        var attachToOpt = new Option<int?>(
-            "--attach-to",
-            "Link this feedback to an existing GitHub issue instead of creating one");
-        var dryRunOpt = new Option<bool>(
-            "--dry-run",
-            "Preview duplicate suggestions and the intended action without persisting anything");
+        var yesOpt = new Option<bool>("--yes")
+        {
+            Description = "Create a new issue after reviewing duplicates"
+        };
+        var attachToOpt = new Option<int?>("--attach-to")
+        {
+            Description = "Link this feedback to an existing GitHub issue instead of creating one"
+        };
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview duplicate suggestions and the intended action without persisting anything"
+        };
 
         var cmd = new Command(
             "report",
             "Report local feedback to GitHub through gh. Requires explicit --yes or --attach-to to persist.");
-        cmd.AddOption(idOpt);
-        cmd.AddOption(yesOpt);
-        cmd.AddOption(attachToOpt);
-        cmd.AddOption(dryRunOpt);
+        cmd.Options.Add(idOpt);
+        cmd.Options.Add(yesOpt);
+        cmd.Options.Add(attachToOpt);
+        cmd.Options.Add(dryRunOpt);
         cmd.SetHandler(async context =>
         {
             var parse = context.ParseResult;
             var result = await operation.ExecuteAsync(new FeedbackReportRequest(
-                parse.GetValueForOption(idOpt),
-                parse.GetValueForOption(yesOpt),
-                parse.GetValueForOption(attachToOpt),
-                parse.GetValueForOption(dryRunOpt)));
+                parse.GetValue(idOpt),
+                parse.GetValue(yesOpt),
+                parse.GetValue(attachToOpt),
+                parse.GetValue(dryRunOpt)));
             result.Match(
                 Render,
                 error => RtErrorPresenter.Surface(context, error));

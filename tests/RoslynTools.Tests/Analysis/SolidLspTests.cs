@@ -281,7 +281,7 @@ public class SolidLspTests
     {
         var cmd = App.Commands.Single(entry => entry.Info.Name == "solid").Build();
         var principleOpt = cmd.Options.OfType<Option<string>>()
-            .First(o => o.Name == "principle");
+            .First(o => o.BareName() == "principle");
         Assert.Contains("LSP", principleOpt.Description, StringComparison.Ordinal);
     }
 }

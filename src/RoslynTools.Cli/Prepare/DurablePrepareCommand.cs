@@ -74,19 +74,19 @@ internal static class DurablePrepareCommand
         command.SetHandler(async context =>
         {
             var request = new DurablePrepareRequest(
-                context.ParseResult.GetValueForOption(repositoryIdOpt)!,
-                context.ParseResult.GetValueForOption(planIdOpt),
-                context.ParseResult.GetValueForOption(planHashOpt)!,
-                context.ParseResult.GetValueForOption(expectedRevisionOpt)!,
-                context.ParseResult.GetValueForOption(operationEpochOpt),
-                context.ParseResult.GetValueForOption(operationNonceOpt),
-                context.ParseResult.GetValueForOption(maximumOperationCountOpt),
-                context.ParseResult.GetValueForOption(maximumRequestBytesOpt),
-                context.ParseResult.GetValueForOption(operationEpochNotAfterOpt),
-                context.ParseResult.GetValueForOption(dispatchLeaseIdOpt)!,
-                context.ParseResult.GetValueForOption(dispatchLeaseExpiresAtOpt),
-                context.ParseResult.GetValueForOption(intakeAttemptIdOpt)!,
-                context.ParseResult.GetValueForOption(intakeAttemptExpiresAtOpt));
+                context.ParseResult.GetValue(repositoryIdOpt)!,
+                context.ParseResult.GetValue(planIdOpt),
+                context.ParseResult.GetValue(planHashOpt)!,
+                context.ParseResult.GetValue(expectedRevisionOpt)!,
+                context.ParseResult.GetValue(operationEpochOpt),
+                context.ParseResult.GetValue(operationNonceOpt),
+                context.ParseResult.GetValue(maximumOperationCountOpt),
+                context.ParseResult.GetValue(maximumRequestBytesOpt),
+                context.ParseResult.GetValue(operationEpochNotAfterOpt),
+                context.ParseResult.GetValue(dispatchLeaseIdOpt)!,
+                context.ParseResult.GetValue(dispatchLeaseExpiresAtOpt),
+                context.ParseResult.GetValue(intakeAttemptIdOpt)!,
+                context.ParseResult.GetValue(intakeAttemptExpiresAtOpt));
             var result = await operation.ExecuteAsync(request, context.GetCancellationToken());
             result.Match(
                 value => RtResultRenderer.Write(RtResult<DurablePrepareResult>.Ok(value)),
@@ -95,8 +95,9 @@ internal static class DurablePrepareCommand
         return command;
     }
 
-    private static Option<T> RequiredOption<T>(string name, string description) => new(name, description)
+    private static Option<T> RequiredOption<T>(string name, string description) => new(name)
     {
-        IsRequired = true
+        Description = description,
+        Required = true
     };
 }

@@ -21,7 +21,7 @@ public sealed class ExtractMethodCommandTests
                 new CapturingSolutionChangeWriter()));
         var built = command.Build();
         var root = new RootCommand();
-        root.AddCommand(built);
+        root.Subcommands.Add(built);
 
         var parse = root.Parse(
             [
@@ -38,8 +38,8 @@ public sealed class ExtractMethodCommandTests
 
         parse.Errors.ShouldBeEmpty();
         var dryRun = built.Options.OfType<Option<bool>>()
-            .Single(option => option.Name == "dry-run");
-        parse.GetValueForOption(dryRun).ShouldBeTrue();
+            .Single(option => option.BareName() == "dry-run");
+        parse.GetValue(dryRun).ShouldBeTrue();
 
         var definition = ExtractMethodCommandDefinition.Definition;
         definition.McpVisible.ShouldBeTrue();

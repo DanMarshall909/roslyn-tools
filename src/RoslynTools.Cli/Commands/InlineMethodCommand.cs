@@ -31,7 +31,7 @@ internal sealed class InlineMethodCommand : IRtCommand, IRefactorCommand
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
         var cmd = new Command("inline-method", "Inline a method by replacing all call sites with the method body");
-        cmd.AddAlias("im");
+        cmd.Aliases.Add("im");
         cmd.Add(typeOpt);
         cmd.Add(methodOpt);
         cmd.Add(solutionOpt);
@@ -43,10 +43,10 @@ internal sealed class InlineMethodCommand : IRtCommand, IRefactorCommand
                 _daemon,
                 _operation,
                 new InlineMethodRequest(
-                    context.ParseResult.GetValueForOption(typeOpt)!,
-                    context.ParseResult.GetValueForOption(methodOpt)!,
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(typeOpt)!,
+                    context.ParseResult.GetValue(methodOpt)!,
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

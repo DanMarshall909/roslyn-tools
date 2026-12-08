@@ -26,20 +26,20 @@ internal sealed class TrustCommand(
         var command = new Command(
             "trust",
             "Manage preview user-scoped trust for reviewed Git repositories");
-        command.AddCommand(BuildRepositoryCommand(
+        command.Subcommands.Add(BuildRepositoryCommand(
             "add",
             "Persist trust for this Git common-directory identity",
             async (repository, context) => await RenderAsync(
                 _add.ExecuteAsync(new TrustAddRequest(repository, Apply: true), context.GetCancellationToken()),
                 context)));
-        command.AddCommand(BuildList(_list));
-        command.AddCommand(BuildRepositoryCommand(
+        command.Subcommands.Add(BuildList(_list));
+        command.Subcommands.Add(BuildRepositoryCommand(
             "status",
             "Show trust and registered-worktree Git-object continuity status",
             async (repository, context) => await RenderAsync(
                 _status.ExecuteAsync(new TrustStatusRequest(repository), context.GetCancellationToken()),
                 context)));
-        command.AddCommand(BuildRepositoryCommand(
+        command.Subcommands.Add(BuildRepositoryCommand(
             "remove",
             "Remove persistent trust for this Git common-directory identity",
             async (repository, context) => await RenderAsync(
@@ -51,15 +51,16 @@ internal sealed class TrustCommand(
     private static Command BuildRepositoryCommand(
         string name,
         string description,
-        Func<string, InvocationContext, Task> handler)
+        Func<string, RtInvocationContext, Task> handler)
     {
-        var repositoryArg = new Argument<string>(
-            "repository",
-            "Path to a registered Git worktree, or a repository id for removal");
+        var repositoryArg = new Argument<string>("repository")
+        {
+            Description = "Path to a registered Git worktree, or a repository id for removal"
+        };
         var command = new Command(name, description);
-        command.AddArgument(repositoryArg);
+        command.Arguments.Add(repositoryArg);
         command.SetHandler(async context => await handler(
-            context.ParseResult.GetValueForArgument(repositoryArg),
+            context.ParseResult.GetRequiredValue(repositoryArg),
             context));
         return command;
     }
@@ -81,7 +82,7 @@ internal sealed class TrustCommand(
 
     private static async Task RenderAsync(
         Task<Result<RepositoryTrustStatus, RtError>> resultTask,
-        InvocationContext context)
+        RtInvocationContext context)
     {
         var result = await resultTask;
         result.Match(RenderStatus, error => RtErrorPresenter.Surface(context, error));

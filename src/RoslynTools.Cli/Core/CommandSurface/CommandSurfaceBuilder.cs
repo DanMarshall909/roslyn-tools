@@ -80,9 +80,9 @@ internal static class CommandSurfaceBuilder
         product.Modes?.Select(mode => mode.ToDescriptor()).ToArray());
 
     private static OptionDescriptor Describe(Option option) => new(
-        option.Name,
-        option.Aliases.OrderBy(a => a, StringComparer.Ordinal).ToList(),
-        option.IsRequired,
+        option.BareName(),
+        option.AllAliases().OrderBy(a => a, StringComparer.Ordinal).ToList(),
+        option.Required,
         FriendlyTypeName(option.ValueType),
         string.IsNullOrEmpty(option.Description) ? null : option.Description);
 

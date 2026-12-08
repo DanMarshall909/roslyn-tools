@@ -429,7 +429,7 @@ public sealed class DaemonCommandExecutorRecoveryTests : IDisposable
         rpc.CallCount.ShouldBe(0);
     }
 
-    private static InvocationContext CreateInvocationContext() =>
+    private static RtInvocationContext CreateInvocationContext() =>
         new(new RootCommand().Parse([]));
 
     private static ApplicationCommandDefinition ReadOnlyDefinition() => new(

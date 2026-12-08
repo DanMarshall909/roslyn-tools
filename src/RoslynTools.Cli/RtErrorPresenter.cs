@@ -12,7 +12,7 @@ namespace RoslynTools.Cli;
 /// </summary>
 internal static class RtErrorPresenter
 {
-    internal static void Surface(InvocationContext context, RtError error)
+    internal static void Surface(RtInvocationContext context, RtError error)
     {
         if (RtContext.Format == OutputFormat.Json)
         {

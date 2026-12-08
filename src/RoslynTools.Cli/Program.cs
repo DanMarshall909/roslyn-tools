@@ -79,17 +79,17 @@ internal static class Program
         var trusted = new Command(
             "trusted",
             "Explicit trusted-local experimental commands that may execute repository code");
-        trusted.AddCommand(App.AllCommands
+        trusted.Subcommands.Add(App.AllCommands
             .Single(command => command.Info.Name == "probe-di")
             .Build());
 
         var maintainer = new Command(
             "maintainer",
             "Dogfood, feedback, and release-maintenance commands");
-        maintainer.AddCommand(DaemonCommand.Build());
-        maintainer.AddCommand(DurablePrepareCommand.Build(
+        maintainer.Subcommands.Add(DaemonCommand.Build());
+        maintainer.Subcommands.Add(DurablePrepareCommand.Build(
             host.Services.GetRequiredService<DurablePrepareOperation>()));
-        maintainer.AddCommand(FeedbackCommand.Build(
+        maintainer.Subcommands.Add(FeedbackCommand.Build(
             host.Services.GetRequiredService<FeedbackAddOperation>(),
             host.Services.GetRequiredService<FeedbackListOperation>(),
             host.Services.GetRequiredService<FeedbackProcessOperation>(),

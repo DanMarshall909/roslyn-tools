@@ -19,28 +19,44 @@ internal sealed class DestaticClassCommand(
 
     public Command Build()
     {
-        var typeArg = new Argument<string>("type", "Fully-qualified name of the static class to migrate");
+        var typeArg = new Argument<string>("type")
+        {
+            Description = "Fully-qualified name of the static class to migrate"
+        };
         var interfaceNameOpt =
-            new Option<string?>("--interface-name", "Name for the generated interface (default: I<TypeName>)");
-        var noInterfaceOpt = new Option<bool>("--no-interface", "Skip interface generation");
-        var noDiOpt = new Option<bool>("--no-di-registration", "Skip Bootstrap.RegisterServices update");
+            new Option<string?>("--interface-name")
+            {
+                Description = "Name for the generated interface (default: I<TypeName>)"
+            };
+        var noInterfaceOpt = new Option<bool>("--no-interface")
+        {
+            Description = "Skip interface generation"
+        };
+        var noDiOpt = new Option<bool>("--no-di-registration")
+        {
+            Description = "Skip Bootstrap.RegisterServices update"
+        };
         var lifetimeOpt =
-            new Option<string>("--lifetime", () => "singleton", "DI lifetime: singleton | scoped | transient");
+            new Option<string>("--lifetime")
+            {
+                Description = "DI lifetime: singleton | scoped | transient",
+                DefaultValueFactory = _ => "singleton"
+            };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption();
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
         var cmd = new Command("convert-static-class",
             "Migrate a static class to instance with DI registration and call-site rewrites");
-        cmd.AddAlias("destatic-class");
-        cmd.AddArgument(typeArg);
+        cmd.Aliases.Add("destatic-class");
+        cmd.Arguments.Add(typeArg);
         cmd.AddAll(interfaceNameOpt, noInterfaceOpt, noDiOpt, lifetimeOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
         {
-            var type = context.ParseResult.GetValueForArgument(typeArg);
-            var noInterface = context.ParseResult.GetValueForOption(noInterfaceOpt);
-            var noDiRegistration = context.ParseResult.GetValueForOption(noDiOpt);
-            var lifetime = context.ParseResult.GetValueForOption(lifetimeOpt)!;
+            var type = context.ParseResult.GetValue(typeArg)!;
+            var noInterface = context.ParseResult.GetValue(noInterfaceOpt);
+            var noDiRegistration = context.ParseResult.GetValue(noDiOpt);
+            var lifetime = context.ParseResult.GetValue(lifetimeOpt)!;
             if (!noInterface)
                 RtConsole.Log(RtLogLevel.Warning,
                     "interface generation is not yet implemented — skipping (track: US-037).");
@@ -59,8 +75,8 @@ internal sealed class DestaticClassCommand(
                 _operation,
                 new DestaticClassRequest(
                     type,
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

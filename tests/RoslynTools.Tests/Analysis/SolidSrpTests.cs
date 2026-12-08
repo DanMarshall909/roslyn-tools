@@ -464,8 +464,8 @@ public class SolidSrpTests
     {
         var cmd = App.Commands.Single(entry => entry.Info.Name == "solid").Build();
         var minMethodsOpt = cmd.Options.OfType<Option<int>>()
-            .First(o => o.Name == "min-methods");
-        minMethodsOpt.Parse("").GetValueForOption(minMethodsOpt).ShouldBe(10);
+            .First(o => o.BareName() == "min-methods");
+        cmd.Parse("").GetValue(minMethodsOpt).ShouldBe(10);
     }
 
     [Fact]
@@ -473,7 +473,7 @@ public class SolidSrpTests
     {
         var cmd = App.Commands.Single(entry => entry.Info.Name == "solid").Build();
         var minDepsOpt = cmd.Options.OfType<Option<int>>()
-            .First(o => o.Name == "min-deps");
-        minDepsOpt.Parse("").GetValueForOption(minDepsOpt).ShouldBe(5);
+            .First(o => o.BareName() == "min-deps");
+        cmd.Parse("").GetValue(minDepsOpt).ShouldBe(5);
     }
 }

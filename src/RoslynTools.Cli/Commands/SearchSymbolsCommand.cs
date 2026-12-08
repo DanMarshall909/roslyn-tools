@@ -19,16 +19,47 @@ internal sealed class SearchSymbolsCommand(
 
     public Command Build()
     {
-        var query = new Argument<string>("query", "Exact or partial symbol name, FQN, or signature text");
-        var solution = new Option<string?>("--solution", "Path to .sln or .slnx");
-        var kind = new Option<string?>("--kind", "Symbol kind, for example NamedType, Method, Property, Field, or Event");
-        var project = new Option<string?>("--project", "Exact project name");
-        var @namespace = new Option<string?>("--namespace", "Exact namespace");
-        var accessibility = new Option<string?>("--accessibility", "Declared accessibility");
-        var genericArity = new Option<int?>("--generic-arity", "Exact generic arity");
-        var signature = new Option<string?>("--signature", "Required signature substring");
-        var limit = new Option<int>("--limit", () => 50, "Maximum candidates (1-100)");
-        var fuzzy = new Option<bool>("--fuzzy", "Enable explicit subsequence matching after exact and partial matches");
+        var query = new Argument<string>("query")
+        {
+            Description = "Exact or partial symbol name, FQN, or signature text"
+        };
+        var solution = new Option<string?>("--solution")
+        {
+            Description = "Path to .sln or .slnx"
+        };
+        var kind = new Option<string?>("--kind")
+        {
+            Description = "Symbol kind, for example NamedType, Method, Property, Field, or Event"
+        };
+        var project = new Option<string?>("--project")
+        {
+            Description = "Exact project name"
+        };
+        var @namespace = new Option<string?>("--namespace")
+        {
+            Description = "Exact namespace"
+        };
+        var accessibility = new Option<string?>("--accessibility")
+        {
+            Description = "Declared accessibility"
+        };
+        var genericArity = new Option<int?>("--generic-arity")
+        {
+            Description = "Exact generic arity"
+        };
+        var signature = new Option<string?>("--signature")
+        {
+            Description = "Required signature substring"
+        };
+        var limit = new Option<int>("--limit")
+        {
+            Description = "Maximum candidates (1-100)",
+            DefaultValueFactory = _ => 50
+        };
+        var fuzzy = new Option<bool>("--fuzzy")
+        {
+            Description = "Enable explicit subsequence matching after exact and partial matches"
+        };
         var command = new Command("search-symbols", "Find and rank typed symbol candidates")
         {
             query,
@@ -46,16 +77,16 @@ internal sealed class SearchSymbolsCommand(
         command.SetHandler(async context =>
         {
             var request = new SearchSymbolsRequest(
-                context.ParseResult.GetValueForArgument(query),
-                context.ParseResult.GetValueForOption(solution),
-                context.ParseResult.GetValueForOption(kind),
-                context.ParseResult.GetValueForOption(project),
-                context.ParseResult.GetValueForOption(@namespace),
-                context.ParseResult.GetValueForOption(accessibility),
-                context.ParseResult.GetValueForOption(genericArity),
-                context.ParseResult.GetValueForOption(signature),
-                context.ParseResult.GetValueForOption(limit),
-                context.ParseResult.GetValueForOption(fuzzy));
+                context.ParseResult.GetValue(query)!,
+                context.ParseResult.GetValue(solution),
+                context.ParseResult.GetValue(kind),
+                context.ParseResult.GetValue(project),
+                context.ParseResult.GetValue(@namespace),
+                context.ParseResult.GetValue(accessibility),
+                context.ParseResult.GetValue(genericArity),
+                context.ParseResult.GetValue(signature),
+                context.ParseResult.GetValue(limit),
+                context.ParseResult.GetValue(fuzzy));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,
                 _operation,

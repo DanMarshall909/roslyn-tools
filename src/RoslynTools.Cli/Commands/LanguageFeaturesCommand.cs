@@ -21,27 +21,34 @@ internal sealed class LanguageFeaturesCommand(
     public Command Build()
     {
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var featureOpt = new Option<string?>(
-            "--feature",
-            "Stable feature ID to inspect, for example collection_expression");
-        var categoryOpt = new Option<string?>(
-            "--category",
-            "Feature category to inspect, for example declaration, expression, or pattern");
-        var introducedSinceOpt = new Option<string?>(
-            "--introduced-since",
-            "Only features introduced in this C# version or later, for example 12 or 14.0");
-        var topOpt = new Option<int?>(
-            "--top",
-            "Return the N most-used matching features; omit or use 0 for all");
-        var includeLocationsOpt = new Option<bool>(
-            "--include-locations",
-            "Include occurrence and refactoring-candidate source locations");
-        var includeGeneratedOpt = new Option<bool>(
-            "--include-generated",
-            "Include generated, intermediate, and auto-generated source documents");
-        var refactorableOnlyOpt = new Option<bool>(
-            "--refactorable-only",
-            "Only return features with mechanically comparable alternatives to review");
+        var featureOpt = new Option<string?>("--feature")
+        {
+            Description = "Stable feature ID to inspect, for example collection_expression"
+        };
+        var categoryOpt = new Option<string?>("--category")
+        {
+            Description = "Feature category to inspect, for example declaration, expression, or pattern"
+        };
+        var introducedSinceOpt = new Option<string?>("--introduced-since")
+        {
+            Description = "Only features introduced in this C# version or later, for example 12 or 14.0"
+        };
+        var topOpt = new Option<int?>("--top")
+        {
+            Description = "Return the N most-used matching features; omit or use 0 for all"
+        };
+        var includeLocationsOpt = new Option<bool>("--include-locations")
+        {
+            Description = "Include occurrence and refactoring-candidate source locations"
+        };
+        var includeGeneratedOpt = new Option<bool>("--include-generated")
+        {
+            Description = "Include generated, intermediate, and auto-generated source documents"
+        };
+        var refactorableOnlyOpt = new Option<bool>("--refactorable-only")
+        {
+            Description = "Only return features with mechanically comparable alternatives to review"
+        };
 
         var command = new Command(
             "language-features",
@@ -56,19 +63,19 @@ internal sealed class LanguageFeaturesCommand(
             includeGeneratedOpt,
             refactorableOnlyOpt
         };
-        command.AddAlias("lang-features");
+        command.Aliases.Add("lang-features");
 
         command.SetHandler(async context =>
         {
             var request = new LanguageFeaturesRequest(
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(featureOpt),
-                context.ParseResult.GetValueForOption(categoryOpt),
-                context.ParseResult.GetValueForOption(introducedSinceOpt),
-                context.ParseResult.GetValueForOption(topOpt),
-                context.ParseResult.GetValueForOption(includeLocationsOpt),
-                context.ParseResult.GetValueForOption(includeGeneratedOpt),
-                context.ParseResult.GetValueForOption(refactorableOnlyOpt));
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(featureOpt),
+                context.ParseResult.GetValue(categoryOpt),
+                context.ParseResult.GetValue(introducedSinceOpt),
+                context.ParseResult.GetValue(topOpt),
+                context.ParseResult.GetValue(includeLocationsOpt),
+                context.ParseResult.GetValue(includeGeneratedOpt),
+                context.ParseResult.GetValue(refactorableOnlyOpt));
 
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,

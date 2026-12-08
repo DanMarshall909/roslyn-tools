@@ -11,7 +11,7 @@ public class CommandOptionFactory_solution_overload
     {
         var opt = CommandOptionFactory.CreateSolutionOption("My custom help");
 
-        opt.Name.ShouldBe("solution");
+        opt.BareName().ShouldBe("solution");
         opt.Description.ShouldBe("My custom help");
     }
 
@@ -39,7 +39,7 @@ public class CommandOptionFactory_apply_skip
     {
         var opt = CommandOptionFactory.CreateApplyOption();
 
-        opt.Name.ShouldBe("apply");
+        opt.BareName().ShouldBe("apply");
         opt.ShouldBeOfType<Option<string?>>();
     }
 
@@ -56,7 +56,7 @@ public class CommandOptionFactory_apply_skip
     {
         var opt = CommandOptionFactory.CreateSkipOption();
 
-        opt.Name.ShouldBe("skip");
+        opt.BareName().ShouldBe("skip");
         opt.ShouldBeOfType<Option<string?>>();
     }
 

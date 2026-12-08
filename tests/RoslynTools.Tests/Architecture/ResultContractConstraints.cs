@@ -146,7 +146,7 @@ public sealed class ResultContractConstraints
 
     private static bool CommandTreeContainsOption(Command command, string optionName)
     {
-        if (command.Options.Any(option => option.Name == optionName))
+        if (command.Options.Any(option => option.BareName() == optionName))
             return true;
 
         return command.Children

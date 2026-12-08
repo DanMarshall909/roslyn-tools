@@ -25,14 +25,29 @@ internal sealed class MakeAsyncCommand : IRtCommand, IRefactorCommand
 
     public Command Build()
     {
-        var typeOpt = new Option<string>("--type", "Class containing the method") { IsRequired = true };
-        var methodOpt = new Option<string>("--method", "Method name to make async") { IsRequired = true };
-        var noRenameOpt = new Option<bool>("--no-rename", "Skip renaming to Async suffix");
+        var typeOpt = new Option<string>("--type")
+        {
+            Description = "Class containing the method",
+            Required = true
+        };
+        var methodOpt = new Option<string>("--method")
+        {
+            Description = "Method name to make async",
+            Required = true
+        };
+        var noRenameOpt = new Option<bool>("--no-rename")
+        {
+            Description = "Skip renaming to Async suffix"
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview without writing (default)");
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview without writing (default)",
+            DefaultValueFactory = _ => true
+        };
 
         var cmd = new Command("make-async", "Convert a synchronous method to async Task<T> and update direct callers");
-        cmd.AddAlias("ma");
+        cmd.Aliases.Add("ma");
         cmd.AddAll(typeOpt, methodOpt, noRenameOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
@@ -41,11 +56,11 @@ internal sealed class MakeAsyncCommand : IRtCommand, IRefactorCommand
                 _daemon,
                 _operation,
                 new MakeAsyncRequest(
-                    context.ParseResult.GetValueForOption(typeOpt)!,
-                    context.ParseResult.GetValueForOption(methodOpt)!,
-                    context.ParseResult.GetValueForOption(noRenameOpt),
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(typeOpt)!,
+                    context.ParseResult.GetValue(methodOpt)!,
+                    context.ParseResult.GetValue(noRenameOpt),
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

@@ -19,25 +19,27 @@ internal sealed class ArchitectureCheckCommand(
     public Command Build()
     {
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var configOpt = new Option<string>(
-            "--config",
-            () => ".rt/architecture.json",
-            "Checked-in architecture JSON path relative to the solution directory");
-        var baselineOpt = new Option<string?>(
-            "--baseline",
-            "Optional baseline JSON path; violations remain visible and are labelled existing or new");
+        var configOpt = new Option<string>("--config")
+        {
+            Description = "Checked-in architecture JSON path relative to the solution directory",
+            DefaultValueFactory = _ => ".rt/architecture.json"
+        };
+        var baselineOpt = new Option<string?>("--baseline")
+        {
+            Description = "Optional baseline JSON path; violations remain visible and are labelled existing or new"
+        };
         var command = new Command(
             "check-architecture",
             "Validate configured project and source dependency boundaries");
-        command.AddAlias("arch-check");
+        command.Aliases.Add("arch-check");
         command.AddAll(solutionOpt, configOpt, baselineOpt);
 
         command.SetHandler(async context =>
         {
             var request = new ArchitectureCheckRequest(
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(configOpt)!,
-                context.ParseResult.GetValueForOption(baselineOpt));
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(configOpt)!,
+                context.ParseResult.GetValue(baselineOpt));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,
                 _operation,

@@ -20,9 +20,18 @@ internal sealed class ChangeSignatureCommand(
     public Command Build()
     {
         var methodSpecArg =
-            new Argument<string>("methodSpec", "Method spec, e.g. MyApp.Services.OrderService.PlaceOrder");
-        var oldNameArg = new Argument<string>("oldName", "Existing parameter name.");
-        var newNameArg = new Argument<string>("newName", "Replacement parameter name.");
+            new Argument<string>("methodSpec")
+            {
+                Description = "Method spec, e.g. MyApp.Services.OrderService.PlaceOrder"
+            };
+        var oldNameArg = new Argument<string>("oldName")
+        {
+            Description = "Existing parameter name."
+        };
+        var newNameArg = new Argument<string>("newName")
+        {
+            Description = "Replacement parameter name."
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption();
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
@@ -37,11 +46,11 @@ internal sealed class ChangeSignatureCommand(
 
         renameParam.SetHandler(async context =>
         {
-            var methodSpec = context.ParseResult.GetValueForArgument(methodSpecArg);
-            var oldName = context.ParseResult.GetValueForArgument(oldNameArg);
-            var newName = context.ParseResult.GetValueForArgument(newNameArg);
-            var solution = context.ParseResult.GetValueForOption(solutionOpt);
-            var dryRun = context.ParseResult.GetValueForOption(dryRunOpt);
+            var methodSpec = context.ParseResult.GetValue(methodSpecArg)!;
+            var oldName = context.ParseResult.GetValue(oldNameArg);
+            var newName = context.ParseResult.GetValue(newNameArg);
+            var solution = context.ParseResult.GetValue(solutionOpt);
+            var dryRun = context.ParseResult.GetValue(dryRunOpt);
 
             await ExecuteAsync(
                 new ChangeSignatureRequest(
@@ -56,9 +65,14 @@ internal sealed class ChangeSignatureCommand(
 
         // ── reorder ────────────────────────────────────────────────────────────
         var reorderMethodSpecArg =
-            new Argument<string>("methodSpec", "Method spec, e.g. MyApp.Services.OrderService.PlaceOrder");
-        var orderArg = new Argument<string>("order",
-            "Comma-separated new parameter order: indices (\"2,0,1\") or names (\"c,a,b\").");
+            new Argument<string>("methodSpec")
+            {
+                Description = "Method spec, e.g. MyApp.Services.OrderService.PlaceOrder"
+            };
+        var orderArg = new Argument<string>("order")
+        {
+            Description = "Comma-separated new parameter order: indices (\"2,0,1\") or names (\"c,a,b\")."
+        };
         var reorderSolutionOpt = CommandOptionFactory.CreateSolutionOption();
         var reorderDryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
@@ -72,10 +86,10 @@ internal sealed class ChangeSignatureCommand(
 
         reorder.SetHandler(async context =>
         {
-            var methodSpec = context.ParseResult.GetValueForArgument(reorderMethodSpecArg);
-            var orderRaw = context.ParseResult.GetValueForArgument(orderArg);
-            var solution = context.ParseResult.GetValueForOption(reorderSolutionOpt);
-            var dryRun = context.ParseResult.GetValueForOption(reorderDryRunOpt);
+            var methodSpec = context.ParseResult.GetValue(reorderMethodSpecArg)!;
+            var orderRaw = context.ParseResult.GetValue(orderArg)!;
+            var solution = context.ParseResult.GetValue(reorderSolutionOpt);
+            var dryRun = context.ParseResult.GetValue(reorderDryRunOpt);
 
             var newOrder = orderRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             await ExecuteAsync(
@@ -90,10 +104,18 @@ internal sealed class ChangeSignatureCommand(
 
         // ── add-param ──────────────────────────────────────────────────────────
         var addMethodSpecArg =
-            new Argument<string>("methodSpec", "Method spec, e.g. MyApp.Services.OrderService.PlaceOrder");
-        var paramSpecArg = new Argument<string>("paramSpec", "Parameter declaration, e.g. \"int timeout = 30\"");
-        var afterOpt = new Option<string?>("--after",
-            "Insert the new parameter immediately after this existing parameter name.");
+            new Argument<string>("methodSpec")
+            {
+                Description = "Method spec, e.g. MyApp.Services.OrderService.PlaceOrder"
+            };
+        var paramSpecArg = new Argument<string>("paramSpec")
+        {
+            Description = "Parameter declaration, e.g. \"int timeout = 30\""
+        };
+        var afterOpt = new Option<string?>("--after")
+        {
+            Description = "Insert the new parameter immediately after this existing parameter name."
+        };
         var addSolutionOpt = CommandOptionFactory.CreateSolutionOption();
         var addDryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
@@ -108,11 +130,11 @@ internal sealed class ChangeSignatureCommand(
 
         addParam.SetHandler(async context =>
         {
-            var methodSpec = context.ParseResult.GetValueForArgument(addMethodSpecArg);
-            var paramSpec = context.ParseResult.GetValueForArgument(paramSpecArg);
-            var after = context.ParseResult.GetValueForOption(afterOpt);
-            var solution = context.ParseResult.GetValueForOption(addSolutionOpt);
-            var dryRun = context.ParseResult.GetValueForOption(addDryRunOpt);
+            var methodSpec = context.ParseResult.GetValue(addMethodSpecArg)!;
+            var paramSpec = context.ParseResult.GetValue(paramSpecArg);
+            var after = context.ParseResult.GetValue(afterOpt);
+            var solution = context.ParseResult.GetValue(addSolutionOpt);
+            var dryRun = context.ParseResult.GetValue(addDryRunOpt);
 
             await ExecuteAsync(
                 new ChangeSignatureRequest(
@@ -127,9 +149,18 @@ internal sealed class ChangeSignatureCommand(
 
         // ── remove-param ───────────────────────────────────────────────────────
         var removeMethodSpecArg =
-            new Argument<string>("methodSpec", "Method spec, e.g. MyApp.Services.OrderService.PlaceOrder");
-        var paramNameArg = new Argument<string>("paramName", "Name of the parameter to remove.");
-        var forceOpt = new Option<bool>("--force", "Remove even if the parameter has no default value.");
+            new Argument<string>("methodSpec")
+            {
+                Description = "Method spec, e.g. MyApp.Services.OrderService.PlaceOrder"
+            };
+        var paramNameArg = new Argument<string>("paramName")
+        {
+            Description = "Name of the parameter to remove."
+        };
+        var forceOpt = new Option<bool>("--force")
+        {
+            Description = "Remove even if the parameter has no default value."
+        };
         var removeSolutionOpt = CommandOptionFactory.CreateSolutionOption();
         var removeDryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
@@ -145,11 +176,11 @@ internal sealed class ChangeSignatureCommand(
 
         removeParam.SetHandler(async context =>
         {
-            var methodSpec = context.ParseResult.GetValueForArgument(removeMethodSpecArg);
-            var paramName = context.ParseResult.GetValueForArgument(paramNameArg);
-            var force = context.ParseResult.GetValueForOption(forceOpt);
-            var solution = context.ParseResult.GetValueForOption(removeSolutionOpt);
-            var dryRun = context.ParseResult.GetValueForOption(removeDryRunOpt);
+            var methodSpec = context.ParseResult.GetValue(removeMethodSpecArg)!;
+            var paramName = context.ParseResult.GetValue(paramNameArg);
+            var force = context.ParseResult.GetValue(forceOpt);
+            var solution = context.ParseResult.GetValue(removeSolutionOpt);
+            var dryRun = context.ParseResult.GetValue(removeDryRunOpt);
 
             await ExecuteAsync(
                 new ChangeSignatureRequest(
@@ -175,7 +206,7 @@ internal sealed class ChangeSignatureCommand(
 
     private Task ExecuteAsync(
         ChangeSignatureRequest request,
-        System.CommandLine.Invocation.InvocationContext context)
+        RtInvocationContext context)
     {
         return DaemonCommandExecutor.ExecuteAsync(
             _daemon,

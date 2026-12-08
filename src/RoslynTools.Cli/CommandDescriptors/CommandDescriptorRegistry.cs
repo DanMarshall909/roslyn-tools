@@ -232,9 +232,9 @@ internal sealed class CommandDescriptorRegistry
                 argument.Arity.MinimumNumberOfValues > 0,
                 argument.Description)).ToList(),
             command.Options.Select(option => new ApplicationCommandParameter(
-                option.Name,
+                option.BareName(),
                 FriendlyTypeName(option.ValueType),
-                option.IsRequired,
+                option.Required,
                 option.Description)).ToList());
     }
 

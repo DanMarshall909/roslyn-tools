@@ -28,35 +28,37 @@ internal sealed class SemanticDiffCommand(SemanticDiffOperation operation) : IRt
 
     public Command Build()
     {
-        var fromOpt = new Option<string?>(
-            "--from",
-            "Git ref for the 'before' side. Omit to default to HEAD; with no --to, compare that ref with the working tree on Linux x64.");
-        var toOpt = new Option<string?>(
-            "--to",
-            "Git ref for the 'after' side. Omit to compare against the working tree on Linux x64.");
-        var ignoreAccessibilityOpt = new Option<bool>(
-            "--ignore-accessibility",
-            "Treat declarations that differ only in accessibility modifiers as unchanged.");
-        var noDetectRenamesOpt = new Option<bool>(
-            "--no-detect-renames",
-            "Report a pure rename as a separate Added + Removed pair instead of one Renamed entry.");
-        var directoryOpt = new Option<string?>(
-            "--directory",
-            "Path to the git repository to diff. Omit to use the current directory.");
-        var filesArg = new Argument<string[]>(
-            "files",
-            () => [],
-            "CLI: two .cs files to compare directly on disc (works outside git). Omit to diff git versions; "
-            + "supply exactly two. Cannot be combined with --from/--to. "
-            + "MCP file mode is unavailable until contained file reading is implemented.")
+        var fromOpt = new Option<string?>("--from")
         {
-            Arity = ArgumentArity.ZeroOrMore,
+            Description = "Git ref for the 'before' side. Omit to default to HEAD; with no --to, compare that ref with the working tree on Linux x64."
+        };
+        var toOpt = new Option<string?>("--to")
+        {
+            Description = "Git ref for the 'after' side. Omit to compare against the working tree on Linux x64."
+        };
+        var ignoreAccessibilityOpt = new Option<bool>("--ignore-accessibility")
+        {
+            Description = "Treat declarations that differ only in accessibility modifiers as unchanged."
+        };
+        var noDetectRenamesOpt = new Option<bool>("--no-detect-renames")
+        {
+            Description = "Report a pure rename as a separate Added + Removed pair instead of one Renamed entry."
+        };
+        var directoryOpt = new Option<string?>("--directory")
+        {
+            Description = "Path to the git repository to diff. Omit to use the current directory."
+        };
+        var filesArg = new Argument<string[]>("files")
+        {
+            Description = "CLI: two .cs files to compare directly on disc (works outside git). Omit to diff git versions; " + "supply exactly two. Cannot be combined with --from/--to. " + "MCP file mode is unavailable until contained file reading is implemented.",
+            DefaultValueFactory = _ => [],
+            Arity = ArgumentArity.ZeroOrMore
         };
 
         var cmd = new Command(
             "semantic-diff",
             "Semantic C# diff between two git versions or two files on disc; working-tree mode requires Linux x64");
-        cmd.AddAlias("sdiff");
+        cmd.Aliases.Add("sdiff");
         cmd.Add(filesArg);
         cmd.Add(fromOpt);
         cmd.Add(toOpt);
@@ -67,12 +69,12 @@ internal sealed class SemanticDiffCommand(SemanticDiffOperation operation) : IRt
         cmd.SetHandler(async context =>
         {
             var result = await _operation.ExecuteAsync(new SemanticDiffOperationRequest(
-                context.ParseResult.GetValueForArgument(filesArg),
-                context.ParseResult.GetValueForOption(fromOpt),
-                context.ParseResult.GetValueForOption(toOpt),
-                context.ParseResult.GetValueForOption(ignoreAccessibilityOpt),
-                !context.ParseResult.GetValueForOption(noDetectRenamesOpt),
-                context.ParseResult.GetValueForOption(directoryOpt)), context.GetCancellationToken());
+                context.ParseResult.GetValue(filesArg),
+                context.ParseResult.GetValue(fromOpt),
+                context.ParseResult.GetValue(toOpt),
+                context.ParseResult.GetValue(ignoreAccessibilityOpt),
+                !context.ParseResult.GetValue(noDetectRenamesOpt),
+                context.ParseResult.GetValue(directoryOpt)), context.GetCancellationToken());
             result.Match(
                 output => RtResultRenderer.Write(RtResult<SemanticDiffOutput>.Ok(
                     new SemanticDiffOutput(output.Deltas, output.Text))),

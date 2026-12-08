@@ -31,7 +31,7 @@ internal sealed class MakeStaticCommand : IRtCommand, IRefactorCommand
 
         var cmd = new Command("make-static",
             "Convert an instance method to static when it has no instance-state dependencies");
-        cmd.AddAlias("mst");
+        cmd.Aliases.Add("mst");
         cmd.AddAll(methodOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
@@ -40,9 +40,9 @@ internal sealed class MakeStaticCommand : IRtCommand, IRefactorCommand
                 _daemon,
                 _operation,
                 new MakeStaticRequest(
-                    context.ParseResult.GetValueForOption(methodOpt)!,
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(methodOpt)!,
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

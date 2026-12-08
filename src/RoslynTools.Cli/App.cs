@@ -1,5 +1,4 @@
 using System.CommandLine;
-using System.CommandLine.Builder;
 using System.CommandLine.Help;
 using System.CommandLine.Invocation;
 using System.CommandLine.Parsing;
@@ -270,7 +269,7 @@ internal static class App
             if (info.Placement == CommandPlacement.RootOnly)
             {
                 var rootOnlyCommand = build();
-                root.AddCommand(rootOnlyCommand);
+                root.Subcommands.Add(rootOnlyCommand);
                 commandInfoByInstance.Add(rootOnlyCommand, info);
                 continue;
             }
@@ -282,191 +281,184 @@ internal static class App
 
             // Always available under the category group: `rt <group> <name>`.
             var groupedCommand = build();
-            group.AddCommand(groupedCommand);
+            group.Subcommands.Add(groupedCommand);
             commandInfoByInstance.Add(groupedCommand, info);
 
             // Also expose at root as a shortcut when the name doesn't collide with a group name.
             if (!groups.ContainsKey(info.Name))
             {
                 var rootCommand = build();
-                root.AddCommand(rootCommand);
+                root.Subcommands.Add(rootCommand);
                 commandInfoByInstance.Add(rootCommand, info);
             }
         }
 
-        foreach (var group in groups.Values) root.AddCommand(group);
+        foreach (var group in groups.Values) root.Subcommands.Add(group);
 
         // Hidden meta-command, not part of the public registry (does not implement IRtCommand).
-        root.AddCommand(DumpHelpCommand.Build());
+        root.Subcommands.Add(DumpHelpCommand.Build());
 
         // Meta-command for natural-language command discovery. Reaches into the
         // catalog (via ICommandCatalog → AppCommandCatalog) rather than any
         // user solution, so it sits outside the inspect/analyze/refactor groups.
-        root.AddCommand(SuggestCommand.Build(
+        root.Subcommands.Add(SuggestCommand.Build(
             services.GetRequiredService<SuggestOperation>(),
             services.GetService<Services.SemanticDiff.Git.IGitClient>()));
 
         // Compact session-start summary: gate, entry, hot commands. No MSBuild.
-        root.AddCommand(PrimeCommand.Build(
+        root.Subcommands.Add(PrimeCommand.Build(
             services.GetRequiredService<PrimeOperation>()));
 
         if (additionalCommands is not null)
             foreach (var cmd in additionalCommands)
-                root.AddCommand(cmd);
+                root.Subcommands.Add(cmd);
 
         var (jsonOpt, llmOpt, markdownOpt, yamlOpt, decisionsOpt, relaxJsonOpt,
             showWorkspaceWarningsOpt, fullWorkspaceEvidenceOpt, noSuggestOpt, trustRepositoryOpt) = RegisterGlobalOptions(root);
 
-        return await new CommandLineBuilder(root)
-            .UseVersionOption()
-            .UseHelp(ctx => ctx.HelpBuilder.CustomizeLayout(BuildHelpLayout))
-            .UseEnvironmentVariableDirective()
-            .UseParseDirective()
-            .UseSuggestDirective()
-            .RegisterWithDotnetSuggest()
-            .UseTypoCorrections()
-            .UseParseErrorReporting()
-            .UseExceptionHandler()
-            .CancelOnProcessTermination()
-            .AddMiddleware((context, next) =>
-            {
-                context.BindingContext.AddService<IServiceProvider>(_ => services);
-                return next(context);
-            })
-            .AddMiddleware((context, next) =>
-            {
-                // Unknown-command short-circuit. When the user (or an LLM) types a
-                // token at the root that doesn't resolve to a command, run BM25 over
-                // the token via SuggestService and surface ranked candidates on
-                // stderr with exit 1 — far more useful than the default "Required
-                // command was not provided" + full catalog dump. Below a score floor
-                // we suppress suggestions (gibberish in → nothing out) and fall
-                // through to the standard parse-error path.
-                var pr = context.ParseResult;
-                if (pr.CommandResult.Command is RootCommand
-                    && pr.Errors.Count > 0
-                    && pr.UnmatchedTokens.Count > 0
-                    && !pr.Tokens.Any(t => t.Value is "-h" or "--help" or "--version"))
-                {
-                    var typed = pr.UnmatchedTokens[0];
-                    var suggest = services.GetRequiredService<SuggestService>();
-                    var response = suggest.SuggestCommandName(typed, top: 3);
-                    const double minScore = 1.0;
-                    var hits = response.Results.Where(r => r.Score >= minScore).ToList();
-                    if (hits.Count > 0)
-                    {
-                        RtLog.Error("'{Typed}' is not a recognised command.", typed);
-                        RtLog.Info("Did you mean one of these?");
-                        foreach (var hit in hits)
-                        {
-                            var name = Markup.Escape(hit.Name);
-                            var desc = Markup.Escape(TruncateOneLine(hit.WhenToUse, 100));
-                            RtConsole.WriteLine(
-                                RtOutputContext.Diagnostic | RtOutputContext.Ui,
-                                $"  [cyan]{name}[/]  - [grey]{desc}[/]");
-                        }
-                        RtLog.Info("Or run: rt suggest \"<task in plain English>\"");
-                        context.ExitCode = 1;
-                        return Task.CompletedTask;
-                    }
-                }
-                return next(context);
-            }, MiddlewareOrder.Configuration)
-            .AddMiddleware(async (context, next) =>
-            {
-                var md = context.ParseResult.GetValueForOption(markdownOpt);
-                var yaml = context.ParseResult.GetValueForOption(yamlOpt);
-                var json = context.ParseResult.GetValueForOption(jsonOpt);
-                var llm = context.ParseResult.GetValueForOption(llmOpt);
-                RtContext.Format = md ? OutputFormat.Markdown
-                    : yaml ? OutputFormat.Yaml
-                    : json ? OutputFormat.Json
-                    : llm ? OutputFormat.Llm
-                    : OutputFormat.Text;
-                var selectedFlag = md ? "--markdown"
-                    : yaml ? "--yaml"
-                    : json ? "--json"
-                    : llm ? "--llm"
-                    : null;
-                RtCommandInfo? selectedCommandInfo = null;
-                for (CommandResult? commandResult = context.ParseResult.CommandResult;
-                     commandResult is not null;
-                     commandResult = commandResult.Parent as CommandResult)
-                {
-                    if (commandInfoByInstance.TryGetValue(commandResult.Command, out selectedCommandInfo))
-                        break;
-                }
+        // System.CommandLine 3 renamed [parse] to [diagram]; keep the documented [parse] spelling too.
+        var diagramDirective = new DiagramDirective();
+        root.Directives.Add(diagramDirective);
+        root.Directives.Add(new Directive("parse") { Action = diagramDirective.Action });
+        root.Directives.Add(new EnvironmentVariablesDirective());
+        ConfigureHelp(root);
 
-                if (context.ParseResult.Errors.Count == 0
-                    && selectedFlag is not null
-                    && selectedCommandInfo?.SupportedFormats is { Length: > 0 } supportedFormats
-                    && !supportedFormats.Contains(RtContext.Format))
-                {
-                    RtLog.Error(
-                        "Command '{Command}' does not support {Flag}. Supported formats: {Formats}.",
-                        selectedCommandInfo.Name,
-                        selectedFlag,
-                        string.Join(", ", supportedFormats.Select(format => format.ToString().ToLowerInvariant())));
-                    context.ExitCode = 1;
-                    return;
-                }
+        var parseResult = root.Parse(args);
+        if (TrySuggestUnknownCommand(parseResult, services))
+            return 1;
 
-                using var trustScope = context.ParseResult.GetValueForOption(trustRepositoryOpt)
-                    ? RepositoryTrustContext.UseExplicitTrust(ResolveTrustedRepositoryRoot(context))
-                    : RepositoryTrustContext.UsePersistentTrust(
-                        services.GetRequiredService<RepositoryTrustRegistry>());
-                RtContext.RelaxJson = context.ParseResult.GetValueForOption(relaxJsonOpt);
-                RtContext.ShowWorkspaceWarnings = context.ParseResult.GetValueForOption(showWorkspaceWarningsOpt);
-                RtContext.FullWorkspaceEvidence = context.ParseResult.GetValueForOption(fullWorkspaceEvidenceOpt);
-                RtContext.NoSuggest = context.ParseResult.GetValueForOption(noSuggestOpt);
+        using var pipeline = RtInvocationPipeline.Use(services, async (context, next) =>
+        {
+            var md = context.ParseResult.GetValue(markdownOpt);
+            var yaml = context.ParseResult.GetValue(yamlOpt);
+            var json = context.ParseResult.GetValue(jsonOpt);
+            var llm = context.ParseResult.GetValue(llmOpt);
+            RtContext.Format = md ? OutputFormat.Markdown
+                : yaml ? OutputFormat.Yaml
+                : json ? OutputFormat.Json
+                : llm ? OutputFormat.Llm
+                : OutputFormat.Text;
+            var selectedFlag = md ? "--markdown"
+                : yaml ? "--yaml"
+                : json ? "--json"
+                : llm ? "--llm"
+                : null;
+            RtCommandInfo? selectedCommandInfo = null;
+            for (CommandResult? commandResult = context.ParseResult.CommandResult;
+                 commandResult is not null;
+                 commandResult = commandResult.Parent as CommandResult)
+            {
+                if (commandInfoByInstance.TryGetValue(commandResult.Command, out selectedCommandInfo))
+                    break;
+            }
 
-                var decisionsFile = context.ParseResult.GetValueForOption(decisionsOpt);
-                if (decisionsFile is not null)
+            if (context.ParseResult.Errors.Count == 0
+                && selectedFlag is not null
+                && selectedCommandInfo?.SupportedFormats is { Length: > 0 } supportedFormats
+                && !supportedFormats.Contains(RtContext.Format))
+            {
+                RtLog.Error(
+                    "Command '{Command}' does not support {Flag}. Supported formats: {Formats}.",
+                    selectedCommandInfo.Name,
+                    selectedFlag,
+                    string.Join(", ", supportedFormats.Select(format => format.ToString().ToLowerInvariant())));
+                context.ExitCode = 1;
+                return;
+            }
+
+            using var trustScope = context.ParseResult.GetValue(trustRepositoryOpt)
+                ? RepositoryTrustContext.UseExplicitTrust(ResolveTrustedRepositoryRoot(context))
+                : RepositoryTrustContext.UsePersistentTrust(
+                    services.GetRequiredService<RepositoryTrustRegistry>());
+            RtContext.RelaxJson = context.ParseResult.GetValue(relaxJsonOpt);
+            RtContext.ShowWorkspaceWarnings = context.ParseResult.GetValue(showWorkspaceWarningsOpt);
+            RtContext.FullWorkspaceEvidence = context.ParseResult.GetValue(fullWorkspaceEvidenceOpt);
+            RtContext.NoSuggest = context.ParseResult.GetValue(noSuggestOpt);
+
+            var decisionsFile = context.ParseResult.GetValue(decisionsOpt);
+            if (decisionsFile is not null)
+            {
+                try
                 {
-                    try
-                    {
-                        // Load is inside the try so malformed YAML / missing file errors flow
-                        // through TryHandleUserErrorAsync and get the clean exit-1 treatment.
-                        DecisionContext.Store = services.GetRequiredService<IDecisionFileStore>().Load(decisionsFile.FullName);
-                        await next(context);
-                    }
-                    catch (DecisionsRequiredException)
-                    {
-                        var store = DecisionContext.Store!;
-                        services.GetRequiredService<IDecisionFileStore>().Save(decisionsFile.FullName, store);
-                        RtLog.Warning(
-                            "wrote {PendingCount} pending decision(s) to {DecisionsFile}; resolve `choose:` fields and re-run.",
-                            store.PendingCount,
-                            decisionsFile.FullName);
-                        context.ExitCode = 2;
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        if (await TryHandleUserErrorAsync(context, ex))
-                            return;
-                        throw;
-                    }
-                    finally
-                    {
-                        DecisionContext.Store = null;
-                    }
+                    // Load is inside the try so malformed YAML / missing file errors flow
+                    // through TryHandleUserErrorAsync and get the clean exit-1 treatment.
+                    DecisionContext.Store = services.GetRequiredService<IDecisionFileStore>().Load(decisionsFile.FullName);
+                    await next(context);
                 }
-                else
+                catch (DecisionsRequiredException)
                 {
-                    try
-                    {
-                        await next(context);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        if (await TryHandleUserErrorAsync(context, ex))
-                            return;
-                        throw;
-                    }
+                    var store = DecisionContext.Store!;
+                    services.GetRequiredService<IDecisionFileStore>().Save(decisionsFile.FullName, store);
+                    RtLog.Warning(
+                        "wrote {PendingCount} pending decision(s) to {DecisionsFile}; resolve `choose:` fields and re-run.",
+                        store.PendingCount,
+                        decisionsFile.FullName);
+                    context.ExitCode = 2;
                 }
-            }, MiddlewareOrder.Configuration)
-            .Build()
-            .InvokeAsync(args);
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    if (await TryHandleUserErrorAsync(context, ex))
+                        return;
+                    throw;
+                }
+                finally
+                {
+                    DecisionContext.Store = null;
+                }
+            }
+            else
+            {
+                try
+                {
+                    await next(context);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    if (await TryHandleUserErrorAsync(context, ex))
+                        return;
+                    throw;
+                }
+            }
+        });
+
+        return await parseResult.InvokeAsync();
+    }
+
+    /// <summary>
+    ///     Unknown-command short-circuit. When the user (or an LLM) types a token at the root that
+    ///     doesn't resolve to a command, run BM25 over the token via SuggestService and surface
+    ///     ranked candidates on stderr with exit 1 — far more useful than the default "Required
+    ///     command was not provided" + full catalog dump. Below a score floor we suppress
+    ///     suggestions (gibberish in → nothing out) and fall through to the standard parse-error path.
+    /// </summary>
+    private static bool TrySuggestUnknownCommand(ParseResult pr, IServiceProvider services)
+    {
+        if (pr.CommandResult.Command is not RootCommand
+            || pr.Errors.Count == 0
+            || pr.UnmatchedTokens.Count == 0
+            || pr.Tokens.Any(t => t.Value is "-h" or "--help" or "--version"))
+            return false;
+
+        var typed = pr.UnmatchedTokens[0];
+        var suggest = services.GetRequiredService<SuggestService>();
+        var response = suggest.SuggestCommandName(typed, top: 3);
+        const double minScore = 1.0;
+        var hits = response.Results.Where(r => r.Score >= minScore).ToList();
+        if (hits.Count == 0)
+            return false;
+
+        RtLog.Error("'{Typed}' is not a recognised command.", typed);
+        RtLog.Info("Did you mean one of these?");
+        foreach (var hit in hits)
+        {
+            var name = Markup.Escape(hit.Name);
+            var desc = Markup.Escape(TruncateOneLine(hit.WhenToUse, 100));
+            RtConsole.WriteLine(
+                RtOutputContext.Diagnostic | RtOutputContext.Ui,
+                $"  [cyan]{name}[/]  - [grey]{desc}[/]");
+        }
+        RtLog.Info("Or run: rt suggest \"<task in plain English>\"");
+        return true;
     }
 
     /// <summary>
@@ -478,33 +470,53 @@ internal static class App
         Option<bool> trustRepositoryOpt)
         RegisterGlobalOptions(RootCommand root)
     {
-        var jsonOpt = new Option<bool>("--json", "Emit results as JSON");
-        var llmOpt = new Option<bool>("--llm", "Emit compact output when this command supports LLM format");
-        var markdownOpt = new Option<bool>("--markdown", "Emit Markdown when this command supports it");
-        var yamlOpt = new Option<bool>("--yaml", "Emit YAML when this command supports it");
-        var relaxJsonOpt = new Option<bool>("--relax-json",
-            "Emit raw non-ASCII and HTML-sensitive characters in JSON output "
-            + "(JavaScriptEncoder.UnsafeRelaxedJsonEscaping). Default off keeps output strict-deserialiser safe.");
-        var decisionsOpt = new Option<FileInfo?>(
-            "--decisions",
-            "Path to a YAML file recording disambiguation choices. "
-            + "If unanswered entries exist (or new ones surface), rt writes them and exits 2.");
-        var showWorkspaceWarningsOpt = new Option<bool>("--show-workspace-warnings",
-            "Show MSBuild workspace warnings (NuGet audit, unresolved imports, etc.). Off by default.");
-        var fullWorkspaceEvidenceOpt = new Option<bool>("--full-workspace-evidence",
-            "Emit every workspace input and diagnostic in typed inspection results. "
-            + "Default output summarizes this evidence to keep agent responses bounded.");
-        var noSuggestOpt = new Option<bool>("--no-suggest",
-            "Suppress 'Did you mean: ...' suggestion tails on drill-in not-found errors. Off by default; "
-            + "useful for strict-output pipelines that pin error text.");
-        var trustRepositoryOpt = new Option<bool>(
-            "--trust-repository",
-            "Permit this CLI invocation to evaluate the selected repository after review. "
-            + "This authority is invocation-scoped and is not available through MCP tool requests.");
+        var jsonOpt = new Option<bool>("--json")
+        {
+            Description = "Emit results as JSON"
+        };
+        var llmOpt = new Option<bool>("--llm")
+        {
+            Description = "Emit compact output when this command supports LLM format"
+        };
+        var markdownOpt = new Option<bool>("--markdown")
+        {
+            Description = "Emit Markdown when this command supports it"
+        };
+        var yamlOpt = new Option<bool>("--yaml")
+        {
+            Description = "Emit YAML when this command supports it"
+        };
+        var relaxJsonOpt = new Option<bool>("--relax-json")
+        {
+            Description = "Emit raw non-ASCII and HTML-sensitive characters in JSON output " + "(JavaScriptEncoder.UnsafeRelaxedJsonEscaping). Default off keeps output strict-deserialiser safe."
+        };
+        var decisionsOpt = new Option<FileInfo?>("--decisions")
+        {
+            Description = "Path to a YAML file recording disambiguation choices. " + "If unanswered entries exist (or new ones surface), rt writes them and exits 2."
+        };
+        var showWorkspaceWarningsOpt = new Option<bool>("--show-workspace-warnings")
+        {
+            Description = "Show MSBuild workspace warnings (NuGet audit, unresolved imports, etc.). Off by default."
+        };
+        var fullWorkspaceEvidenceOpt = new Option<bool>("--full-workspace-evidence")
+        {
+            Description = "Emit every workspace input and diagnostic in typed inspection results. " + "Default output summarizes this evidence to keep agent responses bounded."
+        };
+        var noSuggestOpt = new Option<bool>("--no-suggest")
+        {
+            Description = "Suppress 'Did you mean: ...' suggestion tails on drill-in not-found errors. Off by default; " + "useful for strict-output pipelines that pin error text."
+        };
+        var trustRepositoryOpt = new Option<bool>("--trust-repository")
+        {
+            Description = "Permit this CLI invocation to evaluate the selected repository after review. " + "This authority is invocation-scoped and is not available through MCP tool requests."
+        };
         foreach (var option in new Option[]
                      { jsonOpt, llmOpt, markdownOpt, yamlOpt, relaxJsonOpt, decisionsOpt,
                          showWorkspaceWarningsOpt, fullWorkspaceEvidenceOpt, noSuggestOpt, trustRepositoryOpt })
-            root.AddGlobalOption(option);
+        {
+            option.Recursive = true;
+            root.Options.Add(option);
+        }
 
         return (jsonOpt, llmOpt, markdownOpt, yamlOpt, decisionsOpt, relaxJsonOpt,
             showWorkspaceWarningsOpt, fullWorkspaceEvidenceOpt, noSuggestOpt, trustRepositoryOpt);
@@ -517,43 +529,52 @@ internal static class App
         return firstLine.Length <= max ? firstLine : firstLine[..(max - 1)] + "…";
     }
 
-    private static IEnumerable<HelpSectionDelegate> BuildHelpLayout(HelpContext ctx)
+    private static void ConfigureHelp(RootCommand root)
     {
-        if (ctx.Command is RootCommand)
+        var helpOption = root.Options.OfType<HelpOption>().Single();
+        helpOption.Action = new RtHelpAction(helpOption.Action as HelpAction ?? new HelpAction());
+    }
+
+    /// <summary>
+    ///     Renders rt's own help for the root, a category group, or a catalogued command.
+    ///     Returns false when System.CommandLine's default help should render instead.
+    /// </summary>
+    internal static bool TryRenderHelp(ParseResult parseResult)
+    {
+        var command = parseResult.CommandResult.Command;
+        if (command is RootCommand)
         {
             var snapshot = CatalogCommands.Select(e => (Cmd: e.Build(), e.Info)).ToList();
-            return
-            [
-                _ => RenderStartHere(),
-                _ => DumpHelpCommand.RenderColoured(snapshot, ResolvePublicProducts())
-            ];
+            RenderStartHere();
+            RtConsole.WriteLine(RtOutputContext.Ui);
+            DumpHelpCommand.RenderColoured(snapshot, ResolvePublicProducts());
+            return true;
         }
 
-        if (GroupDescriptions.ContainsKey(ctx.Command.Name))
+        if (GroupDescriptions.ContainsKey(command.Name))
         {
-            var cat = ctx.Command.Name;
+            var cat = command.Name;
             var snapshot = Commands
                 .Where(e => e.Info.Category == cat)
                 .Select(e => (Cmd: e.Build(), e.Info))
                 .ToList();
-            return [_ => DumpHelpCommand.RenderColouredGroup(cat, snapshot)];
+            DumpHelpCommand.RenderColouredGroup(cat, snapshot);
+            return true;
         }
 
         var entry = CatalogCommands.FirstOrDefault(e =>
-            e.Info.Name == ctx.Command.Name ||
-            e.Info.Aliases?.Contains(ctx.Command.Name) == true);
+            e.Info.Name == command.Name ||
+            e.Info.Aliases?.Contains(command.Name) == true);
 
-        if (entry.Info is not null)
-            return
-            [
-                c => DumpHelpCommand.RenderColouredCommandHeader(
-                    entry.Info,
-                    c.Command.Description ?? string.Empty,
-                    ResolvePublicProducts().GetValueOrDefault(entry.Info.Name)),
-                HelpBuilder.Default.OptionsSection()
-            ];
+        if (entry.Info is null)
+            return false;
 
-        return HelpBuilder.Default.GetLayout();
+        DumpHelpCommand.RenderColouredCommandHeader(
+            entry.Info,
+            command.Description ?? string.Empty,
+            ResolvePublicProducts().GetValueOrDefault(entry.Info.Name));
+        RtHelpAction.RenderOptionsSection(parseResult.CommandResult);
+        return true;
     }
 
     private static void RenderStartHere()
@@ -567,7 +588,7 @@ internal static class App
     private static Dictionary<string, CommandProductMetadata> ResolvePublicProducts() =>
         DumpHelpCommand.ResolveProducts(_currentServices ?? GetOrCreateRegistryServices());
 
-    private static async Task CaptureExceptionAsync(InvocationContext context, Exception ex)
+    private static async Task CaptureExceptionAsync(RtInvocationContext context, Exception ex)
     {
         var cmdLine = string.Join(" ", context.ParseResult.Tokens.Select(t => t.Value));
         var solutionPath = TryExtractSolutionPath(context);
@@ -589,7 +610,7 @@ internal static class App
     /// Unmapped exception types ARE captured, then return false so the caller rethrows and
     /// the developer sees the full stack alongside a triageable feedback entry.
     /// </summary>
-    private static async Task<bool> TryHandleUserErrorAsync(InvocationContext context, Exception ex)
+    private static async Task<bool> TryHandleUserErrorAsync(RtInvocationContext context, Exception ex)
     {
         if (ex is FileNotFoundException fnf)
         {
@@ -609,7 +630,7 @@ internal static class App
         return false;
     }
 
-    private static string? TryExtractSolutionPath(InvocationContext context)
+    private static string? TryExtractSolutionPath(RtInvocationContext context)
     {
         try
         {
@@ -627,7 +648,7 @@ internal static class App
         }
     }
 
-    private static string ResolveTrustedRepositoryRoot(InvocationContext context)
+    private static string ResolveTrustedRepositoryRoot(RtInvocationContext context)
     {
         var currentDirectory = Path.GetFullPath(Directory.GetCurrentDirectory());
         var selectedDirectory = ResolveSelectedDirectory(context, currentDirectory);
@@ -644,10 +665,10 @@ internal static class App
         return Path.TrimEndingDirectorySeparator(selectedDirectory);
     }
 
-    private static string ResolveSelectedDirectory(InvocationContext context, string currentDirectory)
+    private static string ResolveSelectedDirectory(RtInvocationContext context, string currentDirectory)
     {
         var supportsSolutionSelection = context.ParseResult.CommandResult.Command.Options
-            .Any(option => option.Name == "solution");
+            .Any(option => option.BareName() == "solution");
         var solutionPath = TryGetParsedPathOption(context, "solution");
         var requestedDirectory = TryGetParsedPathOption(context, "directory");
 
@@ -681,16 +702,16 @@ internal static class App
         }
     }
 
-    private static string? TryGetParsedPathOption(InvocationContext context, string name)
+    private static string? TryGetParsedPathOption(RtInvocationContext context, string name)
     {
         try
         {
             var option = context.ParseResult.CommandResult.Command.Options
-                .FirstOrDefault(candidate => candidate.Name == name);
+                .FirstOrDefault(candidate => candidate.BareName() == name);
             if (option is null)
                 return null;
 
-            return context.ParseResult.GetValueForOption(option) switch
+            return context.ParseResult.GetResult(option)?.GetValueOrDefault<object?>() switch
             {
                 DirectoryInfo directory => directory.FullName,
                 FileInfo file => file.FullName,
@@ -704,17 +725,17 @@ internal static class App
         }
     }
 
-    private static Dictionary<string, string?>? TryCaptureParsedOptions(InvocationContext context)
+    private static Dictionary<string, string?>? TryCaptureParsedOptions(RtInvocationContext context)
     {
         try
         {
             var dict = new Dictionary<string, string?>(StringComparer.Ordinal);
             foreach (var opt in context.ParseResult.CommandResult.Command.Options)
             {
-                var raw = context.ParseResult.FindResultFor(opt);
+                var raw = context.ParseResult.GetResult(opt);
                 if (raw is null) continue;
-                var value = context.ParseResult.GetValueForOption(opt);
-                dict[opt.Name] = value?.ToString();
+                var value = raw.GetValueOrDefault<object?>();
+                dict[opt.BareName()] = value?.ToString();
             }
             return dict.Count == 0 ? null : dict;
         }

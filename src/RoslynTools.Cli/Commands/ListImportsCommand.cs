@@ -23,16 +23,20 @@ internal sealed class ListImportsCommand(
     {
         var binder = RtCommandFlagBinder.Create()
             .WithSolution("Path to .sln/.slnx");
-        var kindOpt = new Option<string>("--kind", () => "all", "Filter: all, global, static, or alias");
+        var kindOpt = new Option<string>("--kind")
+        {
+            Description = "Filter: all, global, static, or alias",
+            DefaultValueFactory = _ => "all"
+        };
 
         var cmd = new Command("list-imports", "List using directives, including global and static imports");
-        cmd.AddAlias("imports");
+        cmd.Aliases.Add("imports");
         cmd.Add(kindOpt);
         binder.AddTo(cmd);
 
         cmd.SetHandler(async ctx =>
         {
-            var kind = ctx.ParseResult.GetValueForOption(kindOpt);
+            var kind = ctx.ParseResult.GetValue(kindOpt);
             var req = binder.Bind(ctx.ParseResult, f => new ListImportsCliRequest(f.SolutionPath, kind!));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,

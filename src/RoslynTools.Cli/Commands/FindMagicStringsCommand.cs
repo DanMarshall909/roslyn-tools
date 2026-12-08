@@ -20,19 +20,27 @@ internal sealed class FindMagicStringsCommand(DaemonRpcRecoveryCoordinator daemo
     public Command Build()
     {
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var minLengthOpt = new Option<int>("--min-length", () => 3, "Minimum string length to report");
-        var minOccurrencesOpt = new Option<int>("--min-occurrences", () => 2, "Minimum occurrences of the same value");
+        var minLengthOpt = new Option<int>("--min-length")
+        {
+            Description = "Minimum string length to report",
+            DefaultValueFactory = _ => 3
+        };
+        var minOccurrencesOpt = new Option<int>("--min-occurrences")
+        {
+            Description = "Minimum occurrences of the same value",
+            DefaultValueFactory = _ => 2
+        };
 
         var cmd = new Command("find-magic-strings", "Report repeated string literals");
-        cmd.AddAlias("magic-strings");
+        cmd.Aliases.Add("magic-strings");
         cmd.AddAll(solutionOpt, minLengthOpt, minOccurrencesOpt);
 
         cmd.SetHandler(async context =>
         {
             var request = new FindMagicStringsRequest(
-                context.ParseResult.GetValueForOption(minLengthOpt),
-                context.ParseResult.GetValueForOption(minOccurrencesOpt),
-                context.ParseResult.GetValueForOption(solutionOpt));
+                context.ParseResult.GetValue(minLengthOpt),
+                context.ParseResult.GetValue(minOccurrencesOpt),
+                context.ParseResult.GetValue(solutionOpt));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon, _operation, request, context.GetCancellationToken());
             result.Match(

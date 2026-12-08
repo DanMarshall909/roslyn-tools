@@ -16,15 +16,18 @@ internal sealed class CiCheckCommand(CiCheckOperation operation)
     public Command Build()
     {
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var configOpt = new Option<string>("--config", () => ".rt/ci.json",
-            "Checked-in CI policy path relative to the solution directory");
+        var configOpt = new Option<string>("--config")
+        {
+            Description = "Checked-in CI policy path relative to the solution directory",
+            DefaultValueFactory = _ => ".rt/ci.json"
+        };
         var command = new Command(Info.Name, "Enforce configured rules and fail when any check fails");
         command.AddAll(solutionOpt, configOpt);
         command.SetHandler(async context =>
         {
             var result = await _operation.ExecuteAsync(new CiCheckRequest(
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(configOpt)!), context.GetCancellationToken());
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(configOpt)!), context.GetCancellationToken());
             result.Match(
                 value =>
                 {
