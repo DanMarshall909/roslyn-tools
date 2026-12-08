@@ -101,10 +101,9 @@ internal static class RepositoryTrustContext
 
     private static string CanonicalizeForContainment(string path)
     {
+        // Windows canonicalization stays lexical (CanonicalizeExistingPath does not resolve
+        // links there), but the walk still fails closed on a path through an existing file.
         var fullPath = Path.GetFullPath(path);
-        if (OperatingSystem.IsWindows())
-            return Path.TrimEndingDirectorySeparator(fullPath);
-
         var existingAncestor = fullPath;
         var missingSegments = new Stack<string>();
         while (!Path.Exists(existingAncestor))

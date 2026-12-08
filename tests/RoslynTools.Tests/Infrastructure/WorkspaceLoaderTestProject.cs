@@ -17,7 +17,7 @@ internal sealed class WorkspaceLoaderTestProject : IDisposable
         try
         {
             if (Directory.Exists(RootDir))
-                Directory.Delete(RootDir, true);
+                TestDirectories.DeleteRecursive(RootDir);
         }
         catch
         {

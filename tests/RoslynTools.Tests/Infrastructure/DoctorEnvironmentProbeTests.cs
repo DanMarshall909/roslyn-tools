@@ -419,6 +419,6 @@ public sealed class DoctorEnvironmentProbeTests
 
         public string Path { get; }
 
-        public void Dispose() => Directory.Delete(Path, recursive: true);
+        public void Dispose() => TestDirectories.DeleteRecursive(Path);
     }
 }

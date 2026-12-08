@@ -49,7 +49,7 @@ public sealed class RepositoryTrustContextTests
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            TestDirectories.DeleteRecursive(root);
         }
     }
 
@@ -70,7 +70,7 @@ public sealed class RepositoryTrustContextTests
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            TestDirectories.DeleteRecursive(root);
         }
     }
 }

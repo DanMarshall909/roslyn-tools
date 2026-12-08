@@ -10,6 +10,11 @@ namespace RoslynTools.Tests.Infrastructure;
 
 public sealed class ChangePlanCanonicalizationTests
 {
+    // Fixtures are written as POSIX absolute paths. On Windows they need a drive to be fully
+    // qualified; the plan normalizes separators to '/', so "C:" + path is the canonical form.
+    private static string Abs(string posixPath) =>
+        OperatingSystem.IsWindows() ? "C:" + posixPath : posixPath;
+
     [Fact]
     public void canonical_payload_has_a_stable_conformance_hash_and_no_hash_field()
     {
@@ -20,7 +25,10 @@ public sealed class ChangePlanCanonicalizationTests
         var envelope = ChangePlanEnvelope.Create(payload);
 
         canonicalJson.ShouldNotContain("planHash", Case.Insensitive);
-        envelope.PlanHash.ShouldBe("5061e76ee8e4b5e5fc17dbce4815aa22f2b3b7e55485efc3c2ad3a066aff5826");
+        // The fixture's absolute paths gain a drive on Windows (see Abs), so the payload differs.
+        envelope.PlanHash.ShouldBe(OperatingSystem.IsWindows()
+            ? "7128facebb98cdbbac1ddc3fd0dfcedfb56d6fe529538741753d4832c109d9e2"
+            : "5061e76ee8e4b5e5fc17dbce4815aa22f2b3b7e55485efc3c2ad3a066aff5826");
         envelope.CanonicalPayloadBytes.ShouldBe(canonicalBytes);
         Encoding.UTF8.GetString(envelope.SerializeEnvelope()).ShouldStartWith(
             $"{{\"planHash\":\"{envelope.PlanHash}\",\"payload\":{{\"schemaVersion\":\"rt.change-plan.v1\"");
@@ -157,7 +165,7 @@ public sealed class ChangePlanCanonicalizationTests
             ChangePlanEffectKind.Replace,
             ChangePlanArtifactKind.RoslynDocument,
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             destinationPath: null,
             destinationResolvedPath: null,
             sourceBefore: before,
@@ -183,7 +191,7 @@ public sealed class ChangePlanCanonicalizationTests
             ChangePlanEffectKind.Replace,
             ChangePlanArtifactKind.RoslynDocument,
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             destinationPath: null,
             destinationResolvedPath: null,
             sourceBefore: ExistingFile("class Before;\n"),
@@ -253,7 +261,7 @@ public sealed class ChangePlanCanonicalizationTests
             ChangePlanEffectKind.Delete,
             ChangePlanArtifactKind.File,
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             destinationPath: null,
             destinationResolvedPath: null,
             sourceBefore: directory,
@@ -330,7 +338,7 @@ public sealed class ChangePlanCanonicalizationTests
         var effect = CreateReplacementEffect(
             "src/Feature.cs",
             Encoding.UTF8.GetBytes("class After;\n"),
-            sourceResolvedPath: "/workspace/elsewhere/Feature.cs");
+            sourceResolvedPath: Abs("/workspace/elsewhere/Feature.cs"));
 
         Should.Throw<ArgumentException>(() => CreatePayload(effects: [effect]))
             .Message.ShouldContain("unsymlinked repository path");
@@ -345,7 +353,7 @@ public sealed class ChangePlanCanonicalizationTests
             ChangePlanEffectKind.Create,
             ChangePlanArtifactKind.File,
             "src/Created.cs",
-            "/workspace/repository/src/Created.cs",
+            Abs("/workspace/repository/src/Created.cs"),
             destinationPath: null,
             destinationResolvedPath: null,
             sourceBefore: ChangePlanPathState.Missing,
@@ -360,7 +368,7 @@ public sealed class ChangePlanCanonicalizationTests
             ChangePlanEffectKind.Delete,
             ChangePlanArtifactKind.File,
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             destinationPath: null,
             destinationResolvedPath: null,
             sourceBefore: ExistingFile("class Before;\n"),
@@ -375,9 +383,9 @@ public sealed class ChangePlanCanonicalizationTests
             ChangePlanEffectKind.Move,
             ChangePlanArtifactKind.File,
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             destinationPath: "src/Moved.cs",
-            destinationResolvedPath: "/workspace/repository/src/Moved.cs",
+            destinationResolvedPath: Abs("/workspace/repository/src/Moved.cs"),
             sourceBefore: ExistingFile("class Before;\n"),
             sourceAfter: ChangePlanPathState.Missing,
             destinationBefore: ChangePlanPathState.Missing,
@@ -401,15 +409,15 @@ public sealed class ChangePlanCanonicalizationTests
             ChangePlanCoordinationDomain.ExclusivePrincipal,
             ChangePlanCoordinationMode.ExternalWriteGuards,
             "single-principal plus complete affected-path guard set",
-            "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555",
-            "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555",
+            Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555"),
+            Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555"),
             "device:99;inode:1",
             "device:99",
-            "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/Stage",
-            "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/Stage",
+            Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/Stage"),
+            Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/Stage"),
             "device:99;inode:2",
-            "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/stage",
-            "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/stage",
+            Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/stage"),
+            Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/stage"),
             "device:99;inode:3");
 
         Should.Throw<ArgumentException>(() => CreatePayload(
@@ -427,7 +435,7 @@ public sealed class ChangePlanCanonicalizationTests
     public void protected_roots_must_record_their_unsymlinked_physical_locations()
     {
         var coordination = CreateCoordination(
-            controlRootResolvedPath: "/workspace/repository/.rt-control");
+            controlRootResolvedPath: Abs("/workspace/repository/.rt-control"));
 
         Should.Throw<ArgumentException>(() => CreatePayload(coordination: coordination))
             .Message.ShouldContain("resolved path");
@@ -487,8 +495,8 @@ public sealed class ChangePlanCanonicalizationTests
 
         var repository = root.GetProperty("repository");
         repository.GetProperty("id").GetString().ShouldBe("repo-001");
-        repository.GetProperty("root").GetString().ShouldBe("/workspace/repository");
-        repository.GetProperty("resolvedRoot").GetString().ShouldBe("/workspace/repository");
+        repository.GetProperty("root").GetString().ShouldBe(Abs("/workspace/repository"));
+        repository.GetProperty("resolvedRoot").GetString().ShouldBe(Abs("/workspace/repository"));
         repository.GetProperty("rootPlatformIdentity").GetString().ShouldBe("device:42;inode:1");
         repository.GetProperty("baseRevision").GetString().ShouldBe(new string('a', 40));
         repository.GetProperty("sourceFingerprint").GetString().ShouldBe(new string('b', 64));
@@ -502,7 +510,7 @@ public sealed class ChangePlanCanonicalizationTests
 
         var dependency = root.GetProperty("dependencies")[0];
         dependency.GetProperty("path").GetString().ShouldBe("src");
-        dependency.GetProperty("resolvedPath").GetString().ShouldBe("/workspace/repository/src");
+        dependency.GetProperty("resolvedPath").GetString().ShouldBe(Abs("/workspace/repository/src"));
         dependency.GetProperty("kind").GetString().ShouldBe("directoryEntry");
         dependency.GetProperty("expectedState").GetProperty("kind").GetString().ShouldBe("directory");
         dependency.GetProperty("guard").GetProperty("required").GetBoolean().ShouldBeTrue();
@@ -623,25 +631,25 @@ public sealed class ChangePlanCanonicalizationTests
         var file = ExistingFile("input\n", platformFileIdentity: "device:42;inode:90");
 
         Should.Throw<ArgumentNullException>(() => new ChangePlanDependency(
-            "src/input.cs", "/workspace/repository/src/input.cs", ChangePlanDependencyKind.SemanticInput, null!, guard))
+            "src/input.cs", Abs("/workspace/repository/src/input.cs"), ChangePlanDependencyKind.SemanticInput, null!, guard))
             .ParamName.ShouldBe("expectedState");
         Should.Throw<ArgumentNullException>(() => new ChangePlanDependency(
-            "src/input.cs", "/workspace/repository/src/input.cs", ChangePlanDependencyKind.SemanticInput, file, null!))
+            "src/input.cs", Abs("/workspace/repository/src/input.cs"), ChangePlanDependencyKind.SemanticInput, file, null!))
             .ParamName.ShouldBe("guard");
         Should.Throw<ArgumentException>(() => new ChangePlanDependency(
-            "src/input.cs", "/workspace/repository/src/input.cs", ChangePlanDependencyKind.SemanticInput,
+            "src/input.cs", Abs("/workspace/repository/src/input.cs"), ChangePlanDependencyKind.SemanticInput,
             file, ExternalGuard("src/other.cs")))
             .Message.ShouldStartWith("A dependency guard must identify the dependency path.");
         Should.Throw<ArgumentException>(() => new ChangePlanDependency(
-            "src/input.cs", "/workspace/repository/src/input.cs", ChangePlanDependencyKind.SemanticInput,
+            "src/input.cs", Abs("/workspace/repository/src/input.cs"), ChangePlanDependencyKind.SemanticInput,
             ChangePlanPathState.Missing, guard))
             .Message.ShouldStartWith("A reviewed read dependency must exist.");
         Should.Throw<ArgumentException>(() => new ChangePlanDependency(
-            "src/input.cs", "/workspace/repository/src/input.cs", ChangePlanDependencyKind.DirectoryEntry,
+            "src/input.cs", Abs("/workspace/repository/src/input.cs"), ChangePlanDependencyKind.DirectoryEntry,
             file, guard))
             .Message.ShouldStartWith("A directory-entry dependency requires a directory;");
         Should.Throw<ArgumentException>(() => new ChangePlanDependency(
-            "src", "/workspace/repository/src", ChangePlanDependencyKind.ProjectInput,
+            "src", Abs("/workspace/repository/src"), ChangePlanDependencyKind.ProjectInput,
             DirectoryState("device:42;inode:91"), ExternalGuard("src")))
             .Message.ShouldStartWith("A directory-entry dependency requires a directory;");
     }
@@ -655,27 +663,27 @@ public sealed class ChangePlanCanonicalizationTests
         var after = ExistingFile(replacement);
 
         Should.Throw<ArgumentOutOfRangeException>(() => NewEffect(
-            0, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            0, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, after, null, null, original, replacement, [ExternalGuard("src/Feature.cs")]))
             .ParamName.ShouldBe("sequence");
         Should.Throw<ArgumentNullException>(() => NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, null!, after, null, null, original, replacement, [ExternalGuard("src/Feature.cs")]))
             .ParamName.ShouldBe("sourceBefore");
         Should.Throw<ArgumentNullException>(() => NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, null!, null, null, original, replacement, [ExternalGuard("src/Feature.cs")]))
             .ParamName.ShouldBe("sourceAfter");
         Should.Throw<ArgumentNullException>(() => NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, after, null, null, original, replacement, null!))
             .ParamName.ShouldBe("guards");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, after, null, null, original, replacement, [null!]))
             .Message.ShouldStartWith("Guard requirements cannot contain null values.");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, after, null, null, original, replacement,
             [ExternalGuard("src/Feature.cs"), ExternalGuard("src/Feature.cs")]))
             .Message.ShouldStartWith("An effect must declare one unique guard requirement");
@@ -684,9 +692,9 @@ public sealed class ChangePlanCanonicalizationTests
             1,
             ChangePlanEffectKind.Move,
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             "src/Moved.cs",
-            "/workspace/repository/src/Moved.cs",
+            Abs("/workspace/repository/src/Moved.cs"),
             before,
             ChangePlanPathState.Missing,
             ChangePlanPathState.Missing,
@@ -708,71 +716,71 @@ public sealed class ChangePlanCanonicalizationTests
 
         var destinationViolations = new Func<ChangePlanEffect>[]
         {
-            () => NewEffect(1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            () => NewEffect(1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
                 "src/Other.cs", null, before, after, null, null, original, replacement, [guard, ExternalGuard("src/Other.cs")]),
-            () => NewEffect(1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-                null, "/workspace/repository/src/Other.cs", before, after, null, null, original, replacement, [guard]),
-            () => NewEffect(1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            () => NewEffect(1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+                null, Abs("/workspace/repository/src/Other.cs"), before, after, null, null, original, replacement, [guard]),
+            () => NewEffect(1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
                 null, null, before, after, ChangePlanPathState.Missing, null, original, replacement, [guard]),
-            () => NewEffect(1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            () => NewEffect(1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
                 null, null, before, after, null, ChangePlanPathState.Missing, original, replacement, [guard])
         };
         foreach (var create in destinationViolations)
             Should.Throw<ArgumentException>(() => _ = create()).Message.ShouldContain("cannot declare a destination");
 
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Create, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Create, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, ChangePlanPathState.Missing, after, null, null, original, replacement, [guard]))
             .Message.ShouldStartWith("A create effect cannot contain original content.");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Create, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Create, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, ChangePlanPathState.Missing, after, null, null, null, null, [guard]))
             .Message.ShouldStartWith("A create or replace effect requires exact replacement content.");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Create, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Create, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, after, null, null, null, replacement, [guard]))
             .Message.ShouldContain("before/after states");
 
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, ChangePlanPathState.Missing, after, null, null, original, replacement, [guard]))
             .Message.ShouldContain("before/after states");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, ChangePlanPathState.Missing, null, null, original, replacement, [guard]))
             .Message.ShouldContain("before/after states");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, after, null, null, null, replacement, [guard]))
             .Message.ShouldStartWith("An existing source requires exact original content.");
 
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Create, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Other.cs", "/workspace/repository/src/Other.cs",
+            1, ChangePlanEffectKind.Create, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Other.cs", Abs("/workspace/repository/src/Other.cs"),
             ChangePlanPathState.Missing, after, ChangePlanPathState.Missing, after,
             null, replacement, [guard, ExternalGuard("src/Other.cs")]))
             .Message.ShouldContain("cannot declare a destination");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Delete, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Other.cs", "/workspace/repository/src/Other.cs",
+            1, ChangePlanEffectKind.Delete, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Other.cs", Abs("/workspace/repository/src/Other.cs"),
             before, ChangePlanPathState.Missing, ChangePlanPathState.Missing, after,
             original, null, [guard, ExternalGuard("src/Other.cs")]))
             .Message.ShouldContain("cannot declare a destination");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, after, null, null, Encoding.UTF8.GetBytes("wrong\n"), replacement, [guard]))
             .Message.ShouldStartWith("Replacement content does not match the declared postcondition hash.");
 
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Delete, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Delete, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, ChangePlanPathState.Missing, null, null, original, replacement, [guard]))
             .Message.ShouldStartWith("A delete effect cannot contain replacement content.");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Delete, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Delete, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, after, null, null, original, null, [guard]))
             .Message.ShouldContain("before/after states");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Delete, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Delete, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, ChangePlanPathState.Missing, null, null, null, null, [guard]))
             .Message.ShouldStartWith("An existing source requires exact original content.");
     }
@@ -788,59 +796,59 @@ public sealed class ChangePlanCanonicalizationTests
 
         var incompleteMoves = new Func<ChangePlanEffect>[]
         {
-            () => NewEffect(1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-                null, "/workspace/repository/src/Moved.cs", before, ChangePlanPathState.Missing,
+            () => NewEffect(1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+                null, Abs("/workspace/repository/src/Moved.cs"), before, ChangePlanPathState.Missing,
                 ChangePlanPathState.Missing, destination, original, null, [ExternalGuard("src/Feature.cs")]),
-            () => NewEffect(1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            () => NewEffect(1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
                 "src/Moved.cs", null, before, ChangePlanPathState.Missing,
                 ChangePlanPathState.Missing, destination, original, null, guards),
-            () => NewEffect(1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-                "src/Moved.cs", "/workspace/repository/src/Moved.cs", before, ChangePlanPathState.Missing,
+            () => NewEffect(1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+                "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"), before, ChangePlanPathState.Missing,
                 null, destination, original, null, guards),
-            () => NewEffect(1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-                "src/Moved.cs", "/workspace/repository/src/Moved.cs", before, ChangePlanPathState.Missing,
+            () => NewEffect(1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+                "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"), before, ChangePlanPathState.Missing,
                 ChangePlanPathState.Missing, null, original, null, guards)
         };
         foreach (var create in incompleteMoves)
             Should.Throw<ArgumentException>(() => _ = create()).Message.ShouldStartWith("A move effect requires a destination");
 
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Feature.cs", "/workspace/repository/src/Feature.cs", before, ChangePlanPathState.Missing,
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"), before, ChangePlanPathState.Missing,
             ChangePlanPathState.Missing, destination, original, null, [ExternalGuard("src/Feature.cs")]))
             .Message.ShouldStartWith("A move source and destination must be different.");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs", before, before,
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"), before, before,
             ChangePlanPathState.Missing, destination, original, null, guards))
             .Message.ShouldContain("before/after states");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs", before, ChangePlanPathState.Missing,
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"), before, ChangePlanPathState.Missing,
             before, destination, original, null, guards))
             .Message.ShouldStartWith("A move requires an absent destination before");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs", before, ChangePlanPathState.Missing,
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"), before, ChangePlanPathState.Missing,
             ChangePlanPathState.Missing, ChangePlanPathState.Missing, original, null, guards))
             .Message.ShouldStartWith("A move requires an absent destination before");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs", before, ChangePlanPathState.Missing,
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"), before, ChangePlanPathState.Missing,
             ChangePlanPathState.Missing, ExistingFile("different\n", platformFileIdentity: null), original, null, guards))
             .Message.ShouldStartWith("A content-preserving move requires matching source and destination hashes.");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs", before, ChangePlanPathState.Missing,
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"), before, ChangePlanPathState.Missing,
             ChangePlanPathState.Missing, ExistingFile("different\n", platformFileIdentity: null), original, replacement, guards))
             .Message.ShouldStartWith("Replacement content does not match the declared postcondition hash.");
         Should.Throw<ArgumentException>(() => NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs", before, ChangePlanPathState.Missing,
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"), before, ChangePlanPathState.Missing,
             ChangePlanPathState.Missing, destination, null, null, guards))
             .Message.ShouldStartWith("An existing source requires exact original content.");
         Should.Throw<InvalidOperationException>(() => NewEffect(
-            1, (ChangePlanEffectKind)99, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, (ChangePlanEffectKind)99, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, before, before, null, null, original, original, [ExternalGuard("src/Feature.cs")]))
             .Message.ShouldStartWith("Unsupported change-plan effect kind");
     }
@@ -897,7 +905,7 @@ public sealed class ChangePlanCanonicalizationTests
             .Message.ShouldStartWith("Plan confidence requires affirmative evidence.");
         Should.Throw<ArgumentException>(() => new ChangePlanWorkspace(
             WorkspaceCompletenessState.Complete,
-            "/workspace/repository/RoslynTools.slnx",
+            Abs("/workspace/repository/RoslynTools.slnx"),
             "Debug",
             [],
             "sdk",
@@ -923,7 +931,7 @@ public sealed class ChangePlanCanonicalizationTests
             CreateDirectoryDependency("z", linkCount: 2),
             new ChangePlanDependency(
                 "a",
-                "/workspace/repository/a",
+                Abs("/workspace/repository/a"),
                 ChangePlanDependencyKind.DirectoryEntry,
                 DirectoryState("device:42;inode:102", 2),
                 ExternalGuard("a"))
@@ -968,7 +976,7 @@ public sealed class ChangePlanCanonicalizationTests
 
         var affectedDependency = new ChangePlanDependency(
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             ChangePlanDependencyKind.SemanticInput,
             ExistingFile("class Before;\n", "device:42;inode:200"),
             ExternalGuard("src/Feature.cs"));
@@ -1054,23 +1062,23 @@ public sealed class ChangePlanCanonicalizationTests
     public void roots_must_be_unsymlinked_distinct_contained_and_identity_separated()
     {
         Should.Throw<ArgumentException>(() => CreatePayload(
-            repository: CreateRepository(resolvedRoot: "/workspace/repository-alias")))
+            repository: CreateRepository(resolvedRoot: Abs("/workspace/repository-alias"))))
             .Message.ShouldContain("repository root resolved path");
         Should.Throw<ArgumentException>(() => CreatePayload(
-            coordination: CreateCoordination(stagingRootResolvedPath: "/var/lib/roslyn-tools/staging-alias")))
+            coordination: CreateCoordination(stagingRootResolvedPath: Abs("/var/lib/roslyn-tools/staging-alias"))))
             .Message.ShouldContain("staging root resolved path");
         Should.Throw<ArgumentException>(() => CreatePayload(
-            coordination: CreateCoordination(backupRootResolvedPath: "/var/lib/roslyn-tools/backup-alias")))
+            coordination: CreateCoordination(backupRootResolvedPath: Abs("/var/lib/roslyn-tools/backup-alias"))))
             .Message.ShouldContain("backup root resolved path");
 
         Should.Throw<ArgumentException>(() => CreatePayload(
-            coordination: CreateCoordination(stagingRoot: "/var/lib/elsewhere/staging")))
+            coordination: CreateCoordination(stagingRoot: Abs("/var/lib/elsewhere/staging"))))
             .Message.ShouldStartWith("Staging and backup roots must be distinct children");
         Should.Throw<ArgumentException>(() => CreatePayload(
-            coordination: CreateCoordination(backupRoot: "/var/lib/elsewhere/backup")))
+            coordination: CreateCoordination(backupRoot: Abs("/var/lib/elsewhere/backup"))))
             .Message.ShouldStartWith("Staging and backup roots must be distinct children");
 
-        const string control = "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555";
+        var control = Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555");
         Should.Throw<ArgumentException>(() => CreatePayload(
             coordination: CreateCoordination(stagingRoot: control)))
             .Message.ShouldStartWith("Staging and backup roots must be distinct children");
@@ -1079,10 +1087,10 @@ public sealed class ChangePlanCanonicalizationTests
             .Message.ShouldStartWith("Staging and backup roots must be distinct children");
         Should.Throw<ArgumentException>(() => CreatePayload(
             coordination: CreateCoordination(backupRoot:
-                "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/staging")))
+                Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/staging"))))
             .Message.ShouldStartWith("Staging and backup roots must be distinct children");
 
-        const string repositoryControl = "/workspace/repository/.rt-control";
+        var repositoryControl = Abs("/workspace/repository/.rt-control");
         Should.Throw<ArgumentException>(() => CreatePayload(coordination: CreateCoordination(
             controlRoot: repositoryControl,
             stagingRoot: repositoryControl + "/staging",
@@ -1095,8 +1103,8 @@ public sealed class ChangePlanCanonicalizationTests
             stagingRootPlatformIdentity: "device:99;inode:1")))
             .Message.ShouldStartWith("Control, staging, and backup roots require distinct platform identities.");
 
-        const string defaultControl = "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555";
-        const string defaultStaging = defaultControl + "/staging";
+        var defaultControl = Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555");
+        var defaultStaging = defaultControl + "/staging";
         Should.Throw<ArgumentException>(() => CreatePayload(
             repository: CreateRepository(root: defaultStaging + "/repository")))
             .Message.ShouldStartWith("Protected roots and the repository root must not overlap");
@@ -1107,7 +1115,7 @@ public sealed class ChangePlanCanonicalizationTests
     {
         var dependency = new ChangePlanDependency(
             "src",
-            "/workspace/elsewhere/src",
+            Abs("/workspace/elsewhere/src"),
             ChangePlanDependencyKind.DirectoryEntry,
             DirectoryState("device:42;inode:2"),
             ExternalGuard("src"));
@@ -1116,7 +1124,7 @@ public sealed class ChangePlanCanonicalizationTests
 
         var containedAlias = new ChangePlanDependency(
             "src",
-            "/workspace/repository/other-src",
+            Abs("/workspace/repository/other-src"),
             ChangePlanDependencyKind.DirectoryEntry,
             DirectoryState("device:42;inode:2"),
             ExternalGuard("src"));
@@ -1128,9 +1136,9 @@ public sealed class ChangePlanCanonicalizationTests
             1,
             ChangePlanEffectKind.Move,
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             "src/Moved.cs",
-            "/workspace/elsewhere/Moved.cs",
+            Abs("/workspace/elsewhere/Moved.cs"),
             ExistingFile(original),
             ChangePlanPathState.Missing,
             ChangePlanPathState.Missing,
@@ -1150,7 +1158,7 @@ public sealed class ChangePlanCanonicalizationTests
 
         var aliasedDependency = new ChangePlanDependency(
             "inputs/config.json",
-            "/workspace/repository/inputs/config.json",
+            Abs("/workspace/repository/inputs/config.json"),
             ChangePlanDependencyKind.ProjectInput,
             ExistingFile("{}\n", "device:42;inode:84"),
             ExternalGuard("inputs/config.json"));
@@ -1160,7 +1168,7 @@ public sealed class ChangePlanCanonicalizationTests
         var unaffectedDependency = CreateDirectoryDependency("inputs", linkCount: 2);
         Should.Throw<ArgumentException>(() => CreatePayload(dependencies: [unaffectedDependency, new ChangePlanDependency(
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             ChangePlanDependencyKind.SemanticInput,
             ExistingFile("class Before;\n", "device:42;inode:202"),
             ExternalGuard("src/Feature.cs"))]))
@@ -1168,7 +1176,7 @@ public sealed class ChangePlanCanonicalizationTests
 
         var missingIdentityDependency = new ChangePlanDependency(
             "inputs/config.json",
-            "/workspace/repository/inputs/config.json",
+            Abs("/workspace/repository/inputs/config.json"),
             ChangePlanDependencyKind.ProjectInput,
             ExistingFile("{}\n", platformFileIdentity: null),
             ExternalGuard("inputs/config.json"));
@@ -1296,8 +1304,8 @@ public sealed class ChangePlanCanonicalizationTests
             ["src/A.cs", "src/./A.cs"], "paths"))
             .Message.ShouldStartWith("Change-plan paths must be unique.");
         ChangePlanValidation.FreezeKnownPaths(
-            ["src/Z.cs", "/workspace/A.cs", "src/A.cs"], "paths")
-            .ShouldBe(["/workspace/A.cs", "src/A.cs", "src/Z.cs"]);
+            ["src/Z.cs", Abs("/workspace/A.cs"), "src/A.cs"], "paths")
+            .ShouldBe([Abs("/workspace/A.cs"), "src/A.cs", "src/Z.cs"]);
     }
 
     [Fact]
@@ -1360,7 +1368,7 @@ public sealed class ChangePlanCanonicalizationTests
     {
         ChangePlanDependency Dependency(ChangePlanPathState state) => new(
             "src",
-            "/workspace/repository/src",
+            Abs("/workspace/repository/src"),
             ChangePlanDependencyKind.DirectoryEntry,
             state,
             ExternalGuard("src"));
@@ -1437,7 +1445,7 @@ public sealed class ChangePlanCanonicalizationTests
                 1,
                 ChangePlanEffectKind.Replace,
                 "src/Feature.cs",
-                "/workspace/repository/src/Feature.cs",
+                Abs("/workspace/repository/src/Feature.cs"),
                 null,
                 null,
                 ExistingFile(bytes, newline: token),
@@ -1455,7 +1463,7 @@ public sealed class ChangePlanCanonicalizationTests
             1,
             ChangePlanEffectKind.Replace,
             "src/Feature.cs",
-            "/workspace/repository/src/Feature.cs",
+            Abs("/workspace/repository/src/Feature.cs"),
             null,
             null,
             ExistingFile(bomBytes, hasByteOrderMark: true),
@@ -1498,7 +1506,7 @@ public sealed class ChangePlanCanonicalizationTests
         var originalLf = Encoding.UTF8.GetBytes("before\n");
         var replacementCrlf = Encoding.UTF8.GetBytes("after\r\n");
         var newlineChanged = NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null,
             ExistingFile(originalLf, newline: "lf"),
             ExistingFile(replacementCrlf, newline: "crlf"),
@@ -1508,7 +1516,7 @@ public sealed class ChangePlanCanonicalizationTests
 
         var executableBytes = Encoding.UTF8.GetBytes("script\n");
         var modeChanged = NewEffect(
-            1, ChangePlanEffectKind.Replace, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Replace, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null,
             ExistingFile(executableBytes),
             ExistingFile(executableBytes, fileMode: "0755", executable: true),
@@ -1517,8 +1525,8 @@ public sealed class ChangePlanCanonicalizationTests
             .Message.ShouldStartWith("Replace and move effects must preserve exact file metadata");
 
         var move = NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs",
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"),
             ExistingFile(executableBytes), ChangePlanPathState.Missing,
             ChangePlanPathState.Missing,
             ExistingFile(executableBytes, platformFileIdentity: null, fileMode: "0755", executable: true),
@@ -1529,8 +1537,8 @@ public sealed class ChangePlanCanonicalizationTests
 
         var rewrittenBytes = Encoding.UTF8.GetBytes("rewritten\r\n");
         var rewrittenMove = NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs",
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"),
             ExistingFile(originalLf, newline: "lf"), ChangePlanPathState.Missing,
             ChangePlanPathState.Missing,
             ExistingFile(rewrittenBytes, platformFileIdentity: null, newline: "lf"),
@@ -1546,7 +1554,7 @@ public sealed class ChangePlanCanonicalizationTests
 
         var exactLimitPath = "src/" + new string(
             'c',
-            259 - "/workspace/repository/".Length - "src/".Length);
+            259 - Abs("/workspace/repository/").Length - "src/".Length);
         var exactLimitEffect = CreateReplacementEffect(
             exactLimitPath,
             Encoding.UTF8.GetBytes("class ExactLimit;\n"));
@@ -1555,7 +1563,7 @@ public sealed class ChangePlanCanonicalizationTests
         var longDependencyPath = "inputs/" + new string('b', 248);
         var longDependency = new ChangePlanDependency(
             longDependencyPath,
-            "/workspace/repository/" + longDependencyPath,
+            Abs("/workspace/repository/") + longDependencyPath,
             ChangePlanDependencyKind.DirectoryEntry,
             DirectoryState("device:42;inode:300"),
             ExternalGuard(longDependencyPath));
@@ -1579,16 +1587,16 @@ public sealed class ChangePlanCanonicalizationTests
         var original = Encoding.UTF8.GetBytes("class Before;\n");
         var created = Encoding.UTF8.GetBytes("created\n");
         var create = NewEffect(
-            1, ChangePlanEffectKind.Create, "src/New.cs", "/workspace/repository/src/New.cs",
+            1, ChangePlanEffectKind.Create, "src/New.cs", Abs("/workspace/repository/src/New.cs"),
             null, null, ChangePlanPathState.Missing, ExistingFile(created, platformFileIdentity: null),
             null, null, null, created, [ExternalGuard("src/New.cs")]);
         var delete = NewEffect(
-            1, ChangePlanEffectKind.Delete, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
+            1, ChangePlanEffectKind.Delete, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
             null, null, ExistingFile(original), ChangePlanPathState.Missing,
             null, null, original, null, [ExternalGuard("src/Feature.cs")]);
         var move = NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs",
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"),
             ExistingFile(original), ChangePlanPathState.Missing,
             ChangePlanPathState.Missing, ExistingFile(original, platformFileIdentity: null),
             original, null, [ExternalGuard("src/Moved.cs"), ExternalGuard("src/Feature.cs")]);
@@ -1625,7 +1633,7 @@ public sealed class ChangePlanCanonicalizationTests
         {
             var dependency = new ChangePlanDependency(
                 "inputs/input.txt",
-                "/workspace/repository/inputs/input.txt",
+                Abs("/workspace/repository/inputs/input.txt"),
                 kind,
                 ExistingFile("input\n", "device:42;inode:400"),
                 ExternalGuard("inputs/input.txt"));
@@ -1684,7 +1692,7 @@ public sealed class ChangePlanCanonicalizationTests
     {
         var created = Encoding.UTF8.GetBytes("created\n");
         var create = NewEffect(
-            1, ChangePlanEffectKind.Create, "src/New.cs", "/workspace/repository/src/New.cs",
+            1, ChangePlanEffectKind.Create, "src/New.cs", Abs("/workspace/repository/src/New.cs"),
             null, null, ChangePlanPathState.Missing, ExistingFile(created, platformFileIdentity: null),
             null, null, null, created, [ExternalGuard("src/New.cs")]);
         using var createDocument = JsonDocument.Parse(CanonicalChangePlan.Serialize(CreatePayload(effects: [create])));
@@ -1694,8 +1702,8 @@ public sealed class ChangePlanCanonicalizationTests
 
         var original = Encoding.UTF8.GetBytes("before\n");
         var move = NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Feature.cs", "/workspace/repository/src/Feature.cs",
-            "src/Moved.cs", "/workspace/repository/src/Moved.cs",
+            1, ChangePlanEffectKind.Move, "src/Feature.cs", Abs("/workspace/repository/src/Feature.cs"),
+            "src/Moved.cs", Abs("/workspace/repository/src/Moved.cs"),
             ExistingFile(original), ChangePlanPathState.Missing,
             ChangePlanPathState.Missing, ExistingFile(original, platformFileIdentity: null),
             original, null, [ExternalGuard("src/Feature.cs"), ExternalGuard("src/Moved.cs")]);
@@ -1883,18 +1891,18 @@ public sealed class ChangePlanCanonicalizationTests
         var effects = new[]
         {
             NewEffect(
-                1, ChangePlanEffectKind.Create, "src/New.cs", "/workspace/repository/src/New.cs",
+                1, ChangePlanEffectKind.Create, "src/New.cs", Abs("/workspace/repository/src/New.cs"),
                 null, null, ChangePlanPathState.Missing,
                 ExistingFile(after, platformFileIdentity: null), null, null,
                 null, after, [ExternalGuard("src/New.cs")]),
             CreateReplacementEffect("src/Feature.cs", after),
             NewEffect(
-                1, ChangePlanEffectKind.Delete, "src/Old.cs", "/workspace/repository/src/Old.cs",
+                1, ChangePlanEffectKind.Delete, "src/Old.cs", Abs("/workspace/repository/src/Old.cs"),
                 null, null, ExistingFile(before), ChangePlanPathState.Missing, null, null,
                 before, null, [ExternalGuard("src/Old.cs")]),
             NewEffect(
-                1, ChangePlanEffectKind.Move, "src/Old.cs", "/workspace/repository/src/Old.cs",
-                "src/New.cs", "/workspace/repository/src/New.cs",
+                1, ChangePlanEffectKind.Move, "src/Old.cs", Abs("/workspace/repository/src/Old.cs"),
+                "src/New.cs", Abs("/workspace/repository/src/New.cs"),
                 ExistingFile(before), ChangePlanPathState.Missing,
                 ChangePlanPathState.Missing, ExistingFile(before, platformFileIdentity: null),
                 before, null, [ExternalGuard("src/Old.cs"), ExternalGuard("src/New.cs")])
@@ -1917,16 +1925,16 @@ public sealed class ChangePlanCanonicalizationTests
         var beforeBytes = Encoding.UTF8.GetBytes("before\n");
         var afterBytes = Encoding.UTF8.GetBytes("after\n");
         var create = NewEffect(
-            1, ChangePlanEffectKind.Create, "src/New.cs", "/workspace/repository/src/New.cs",
+            1, ChangePlanEffectKind.Create, "src/New.cs", Abs("/workspace/repository/src/New.cs"),
             null, null, ChangePlanPathState.Missing, ExistingFile(afterBytes, platformFileIdentity: null),
             null, null, null, afterBytes, [ExternalGuard("src/New.cs")], ChangePlanArtifactKind.File);
         var delete = NewEffect(
-            1, ChangePlanEffectKind.Delete, "src/Old.cs", "/workspace/repository/src/Old.cs",
+            1, ChangePlanEffectKind.Delete, "src/Old.cs", Abs("/workspace/repository/src/Old.cs"),
             null, null, ExistingFile(beforeBytes), ChangePlanPathState.Missing,
             null, null, beforeBytes, null, [ExternalGuard("src/Old.cs")], ChangePlanArtifactKind.ProjectFile);
         var move = NewEffect(
-            1, ChangePlanEffectKind.Move, "src/Old.cs", "/workspace/repository/src/Old.cs",
-            "src/New.cs", "/workspace/repository/src/New.cs",
+            1, ChangePlanEffectKind.Move, "src/Old.cs", Abs("/workspace/repository/src/Old.cs"),
+            "src/New.cs", Abs("/workspace/repository/src/New.cs"),
             ExistingFile(beforeBytes), ChangePlanPathState.Missing,
             ChangePlanPathState.Missing, ExistingFile(beforeBytes, platformFileIdentity: null),
             beforeBytes, null, [ExternalGuard("src/Old.cs"), ExternalGuard("src/New.cs")],
@@ -2013,8 +2021,8 @@ public sealed class ChangePlanCanonicalizationTests
             ChangePlanHardLinkPolicy.Reject);
         repository ??= new ChangePlanRepository(
             "repo-001",
-            "/workspace/repository",
-            "/workspace/repository",
+            Abs("/workspace/repository"),
+            Abs("/workspace/repository"),
             "device:42;inode:1",
             new string('a', 40),
             new string('b', 64));
@@ -2024,7 +2032,7 @@ public sealed class ChangePlanCanonicalizationTests
             ["All requested projects loaded."]);
         workspace ??= new ChangePlanWorkspace(
             WorkspaceCompletenessState.Complete,
-            "/workspace/repository/RoslynTools.slnx",
+            Abs("/workspace/repository/RoslynTools.slnx"),
             "Debug",
             ["net10.0"],
             ".NET SDK 10.0.100",
@@ -2075,7 +2083,7 @@ public sealed class ChangePlanCanonicalizationTests
         ChangePlanEffectKind.Replace,
         artifactKind,
         path,
-        sourceResolvedPath ?? $"/workspace/repository/{path.Replace('\\', '/').Replace("./", string.Empty, StringComparison.Ordinal)}",
+        sourceResolvedPath ?? Abs($"/workspace/repository/{path.Replace('\\', '/').Replace("./", string.Empty, StringComparison.Ordinal)}"),
         destinationPath: null,
         destinationResolvedPath: null,
         sourceBefore: sourceBefore ?? ExistingFile("class Before;\n"),
@@ -2087,12 +2095,12 @@ public sealed class ChangePlanCanonicalizationTests
         guards: guards ?? [ExternalGuard(path)]);
 
     private static ChangePlanRepository CreateRepository(
-        string root = "/workspace/repository",
+        string? root = null,
         string? resolvedRoot = null,
         string rootPlatformIdentity = "device:42;inode:1") => new(
         "repo-001",
-        root,
-        resolvedRoot ?? root,
+        root ?? Abs("/workspace/repository"),
+        resolvedRoot ?? root ?? Abs("/workspace/repository"),
         rootPlatformIdentity,
         new string('a', 40),
         new string('b', 64));
@@ -2132,7 +2140,7 @@ public sealed class ChangePlanCanonicalizationTests
         ChangePlanGuardKind guardKind = ChangePlanGuardKind.ExternalWriteGuard,
         int linkCount = 5) => new(
         path,
-        $"/workspace/repository/{path}",
+        Abs($"/workspace/repository/{path}"),
         ChangePlanDependencyKind.DirectoryEntry,
         DirectoryState("device:42;inode:2", linkCount),
         new ChangePlanGuardRequirement(
@@ -2154,12 +2162,12 @@ public sealed class ChangePlanCanonicalizationTests
         string? backupRootResolvedPath = null,
         string backupRootPlatformIdentity = "device:99;inode:3")
     {
-        const string defaultControlRoot =
-            "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555";
-        const string defaultStagingRoot =
-            "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/staging";
-        const string defaultBackupRoot =
-            "/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/backup";
+        var defaultControlRoot =
+            Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555");
+        var defaultStagingRoot =
+            Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/staging");
+        var defaultBackupRoot =
+            Abs("/var/lib/roslyn-tools/operations/11111111-2222-3333-4444-555555555555/backup");
         controlRoot ??= defaultControlRoot;
         stagingRoot ??= defaultStagingRoot;
         backupRoot ??= defaultBackupRoot;
@@ -2181,7 +2189,7 @@ public sealed class ChangePlanCanonicalizationTests
 
     private static ChangePlanWorkspace CreateWorkspace(WorkspaceCompletenessState state) => new(
         state,
-        "/workspace/repository/RoslynTools.slnx",
+        Abs("/workspace/repository/RoslynTools.slnx"),
         "Debug",
         ["net10.0"],
         ".NET SDK 10.0.100",

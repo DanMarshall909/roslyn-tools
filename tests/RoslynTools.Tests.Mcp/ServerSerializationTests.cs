@@ -913,7 +913,7 @@ public class ServerSerializationTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectories.DeleteRecursive(directory);
         }
     }
 
@@ -967,7 +967,7 @@ public class ServerSerializationTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectories.DeleteRecursive(directory);
         }
     }
 
@@ -1014,7 +1014,7 @@ public class ServerSerializationTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectories.DeleteRecursive(directory);
         }
     }
 
@@ -1190,7 +1190,7 @@ public class ServerSerializationTests
             {
                 WorkspaceLoader.OpenSolutionOverride.Value = null;
                 if (Directory.Exists(registryDirectory))
-                    Directory.Delete(registryDirectory, recursive: true);
+                    TestDirectories.DeleteRecursive(registryDirectory);
             }
         }
     }
@@ -1228,8 +1228,8 @@ public class ServerSerializationTests
         finally
         {
             if (Directory.Exists(registryDirectory))
-                Directory.Delete(registryDirectory, recursive: true);
-            Directory.Delete(otherDirectory, recursive: true);
+                TestDirectories.DeleteRecursive(registryDirectory);
+            TestDirectories.DeleteRecursive(otherDirectory);
         }
     }
 
@@ -1261,7 +1261,7 @@ public class ServerSerializationTests
         finally
         {
             if (Directory.Exists(registryDirectory))
-                Directory.Delete(registryDirectory, recursive: true);
+                TestDirectories.DeleteRecursive(registryDirectory);
         }
     }
 

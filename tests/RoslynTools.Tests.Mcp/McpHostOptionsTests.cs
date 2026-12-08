@@ -79,7 +79,7 @@ public sealed class McpHostOptionsTests
         {
             var directory = Path.GetDirectoryName(registryPath)!;
             if (Directory.Exists(directory))
-                Directory.Delete(directory, recursive: true);
+                TestDirectories.DeleteRecursive(directory);
         }
     }
 
@@ -105,7 +105,7 @@ public sealed class McpHostOptionsTests
         {
             var directory = Path.GetDirectoryName(registryPath)!;
             if (Directory.Exists(directory))
-                Directory.Delete(directory, recursive: true);
+                TestDirectories.DeleteRecursive(directory);
         }
     }
 
@@ -128,7 +128,7 @@ public sealed class McpHostOptionsTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectories.DeleteRecursive(directory);
         }
     }
 

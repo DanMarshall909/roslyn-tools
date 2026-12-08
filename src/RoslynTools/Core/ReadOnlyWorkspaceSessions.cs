@@ -3172,6 +3172,9 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 RedirectStandardOutput = true,
                 // Never inherit the host's stdin (the MCP protocol pipe): see RepositoryTrustRegistry.RunGit.
                 RedirectStandardInput = true,
+                // Git emits UTF-8 paths; the default is the console code page on Windows.
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
                 UseShellExecute = false,
                 CreateNoWindow = true
             }

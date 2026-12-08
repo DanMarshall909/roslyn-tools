@@ -91,7 +91,7 @@ public sealed class McpDaemonLauncherTests
 
         public void Dispose()
         {
-            Directory.Delete(Path, true);
+            TestDirectories.DeleteRecursive(Path);
         }
     }
 }

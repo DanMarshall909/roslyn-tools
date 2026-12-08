@@ -440,6 +440,9 @@ internal sealed class RepositoryTrustRegistry
                     // Never inherit the host's stdin: under MCP it is the protocol pipe, and on Windows
                     // a child that queries an inherited pipe blocks while the host's read is pending.
                     RedirectStandardInput = true,
+                    // Git emits UTF-8 paths; the default is the console code page on Windows.
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
                     UseShellExecute = false,
                     // Stryker disable all : Console-window creation is Windows-only process-launch presentation.
                     CreateNoWindow = true
@@ -665,9 +668,28 @@ internal sealed class RepositoryTrustRegistry
     {
         // Stryker disable once String : The environment-variable name is platform profile plumbing; pure precedence behavior is tested separately.
         return ResolveLocalApplicationData(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            CurrentLocalApplicationData(),
             Environment.GetEnvironmentVariable("XDG_DATA_HOME"),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+    }
+
+    /// <summary>
+    /// Returns the platform local application-data directory. On Windows the
+    /// LOCALAPPDATA variable wins when it is an absolute path, because the
+    /// known-folder lookup behind <see cref="Environment.GetFolderPath(Environment.SpecialFolder)"/>
+    /// ignores it and would otherwise make the profile impossible to redirect.
+    /// </summary>
+    internal static string CurrentLocalApplicationData()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Stryker disable once String : The environment-variable name is platform profile plumbing.
+            var configured = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (!string.IsNullOrWhiteSpace(configured) && Path.IsPathFullyQualified(configured))
+                return configured;
+        }
+
+        return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     }
 
     internal static string ResolveLocalApplicationData(

@@ -1016,7 +1016,7 @@ public sealed class JournaledApplyAuthorityTests
         var verified = first.Match(value => value, error => throw new IOException(error.Message));
         var journal = fixture.LoadOperation(request).StagingJournal;
         var operationDirectory = Path.GetDirectoryName(verified.ArtifactPath)!;
-        Directory.Delete(operationDirectory, recursive: true);
+        TestDirectories.DeleteRecursive(operationDirectory);
 
         var retried = await new JournaledStagingArtifactWriter(
                 fixture.CreatePlainLedger(), new LinuxStagingArtifactBoundary(stagingRoot))
@@ -2582,9 +2582,9 @@ public sealed class JournaledApplyAuthorityTests
             {
                 var fixtureRoot = File.ReadLines(manifestPath).First();
                 if (Directory.Exists(fixtureRoot))
-                    Directory.Delete(fixtureRoot, recursive: true);
+                    TestDirectories.DeleteRecursive(fixtureRoot);
             }
-            Directory.Delete(probeRoot, recursive: true);
+            TestDirectories.DeleteRecursive(probeRoot);
         }
     }
 
@@ -3477,7 +3477,7 @@ public sealed class JournaledApplyAuthorityTests
         fixture.ReloadPlan().Pins.Any(pin => pin.Kind == ChangePlanPinKind.OperationLedger)
             .ShouldBeTrue();
 
-        Directory.Delete(stagingRoot, recursive: true);
+        TestDirectories.DeleteRecursive(stagingRoot);
         var missingRootDurability = new RecordingStagingDurability(failedFlush: 1);
         new JournaledNoEffectCleanup(
                 fixture.CreatePlainLedger(), fixture.Store,
@@ -7533,9 +7533,9 @@ public sealed class JournaledApplyAuthorityTests
         public void Dispose()
         {
             if (_separateControlRoot is not null && Directory.Exists(_separateControlRoot))
-                Directory.Delete(_separateControlRoot, recursive: true);
+                TestDirectories.DeleteRecursive(_separateControlRoot);
             if (Directory.Exists(_root))
-                Directory.Delete(_root, recursive: true);
+                TestDirectories.DeleteRecursive(_root);
         }
     }
 
