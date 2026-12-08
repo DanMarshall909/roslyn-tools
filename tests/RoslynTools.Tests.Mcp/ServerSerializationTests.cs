@@ -167,7 +167,8 @@ public class ServerSerializationTests
             .Select(tool => tool.name)
             .ToArray();
 
-        names.Length.ShouldBe(59);
+        names.Length.ShouldBe(60);
+        names.ShouldContain("replace_with_constant");
         names.ShouldContain("check");
         names.ShouldContain("prime");
         names.ShouldNotContain("prepare_operation");
