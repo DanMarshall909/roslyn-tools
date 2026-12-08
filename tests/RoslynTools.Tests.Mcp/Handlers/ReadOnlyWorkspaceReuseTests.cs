@@ -159,29 +159,27 @@ public sealed class ReadOnlyWorkspaceReuseTests
     public async Task relative_solution_resolves_under_explicit_trusted_root_not_process_directory()
     {
         using var fixture = SemanticFixture.Create("RelativeApp");
-        using var unrelated = new TemporaryDirectory();
         using var daemon = DaemonRuntime.UseExperimentOverride(false);
         using var open = fixture.OverrideSolutionOpen();
         using var provider = McpTestHost.CreateProvider(new McpHostOptions(fixture.Root));
         var tools = provider.GetRequiredService<ToolRegistry>();
-        var originalDirectory = Directory.GetCurrentDirectory();
+        var relativeSolution = Path.GetRelativePath(fixture.Root, fixture.SolutionPath);
 
-        try
-        {
-            Directory.SetCurrentDirectory(unrelated.Path);
-            var result = await InvokeAsync(tools, "outline", new
-            {
-                target = fixture.SourcePath,
-                solution = Path.GetRelativePath(fixture.Root, fixture.SolutionPath)
-            });
+        // Read the process directory; never change it. Tests in this assembly run in
+        // parallel and share it, and every child process they start meanwhile inherits it.
+        // On Windows a live process's current directory cannot be deleted. The relative
+        // path must name nothing under the process directory, so resolving it there instead
+        // of under the trusted root fails.
+        File.Exists(Path.GetFullPath(relativeSolution)).ShouldBeFalse();
 
-            result.isError.ShouldBeFalse();
-            fixture.OpenCount.ShouldBe(1);
-        }
-        finally
+        var result = await InvokeAsync(tools, "outline", new
         {
-            Directory.SetCurrentDirectory(originalDirectory);
-        }
+            target = fixture.SourcePath,
+            solution = relativeSolution
+        });
+
+        result.isError.ShouldBeFalse();
+        fixture.OpenCount.ShouldBe(1);
     }
 
     [Fact]
