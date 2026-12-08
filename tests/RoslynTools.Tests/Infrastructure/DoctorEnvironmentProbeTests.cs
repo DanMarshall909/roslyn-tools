@@ -113,6 +113,44 @@ public sealed class DoctorEnvironmentProbeTests
     }
 
     [Fact]
+    public void sibling_mcp_resolution_accepts_the_source_build_launcher_name()
+    {
+        using var directory = new TemporaryDirectory();
+        var extension = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        var cli = Path.Combine(directory.Path, "rt" + extension);
+        var sourceBuildMcp = Path.Combine(directory.Path, "RoslynTools.Mcp" + extension);
+        File.WriteAllText(cli, "fixture");
+        File.WriteAllText(sourceBuildMcp, "fixture");
+
+        DoctorEnvironmentProbe.ResolveSiblingMcp(cli).ShouldBe(sourceBuildMcp);
+    }
+
+    [Fact]
+    public void sibling_mcp_resolution_prefers_the_release_launcher_name()
+    {
+        using var directory = new TemporaryDirectory();
+        var extension = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        var cli = Path.Combine(directory.Path, "rt" + extension);
+        var releaseMcp = Path.Combine(directory.Path, "roslyn-tools-mcp" + extension);
+        File.WriteAllText(cli, "fixture");
+        File.WriteAllText(releaseMcp, "fixture");
+        File.WriteAllText(Path.Combine(directory.Path, "RoslynTools.Mcp" + extension), "fixture");
+
+        DoctorEnvironmentProbe.ResolveSiblingMcp(cli).ShouldBe(releaseMcp);
+    }
+
+    [Fact]
+    public void sibling_mcp_resolution_reports_the_release_name_when_no_launcher_exists()
+    {
+        using var directory = new TemporaryDirectory();
+        var extension = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        var cli = Path.Combine(directory.Path, "rt" + extension);
+
+        DoctorEnvironmentProbe.ResolveSiblingMcp(cli)
+            .ShouldBe(Path.Combine(directory.Path, "roslyn-tools-mcp" + extension));
+    }
+
+    [Fact]
     public void invalid_schema_on_a_later_tool_page_fails_installation_validation()
     {
         var stdout = """
