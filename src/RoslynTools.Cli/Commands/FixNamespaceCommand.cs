@@ -30,7 +30,7 @@ internal sealed class FixNamespaceCommand : IRtCommand, IRefactorCommand
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
         var cmd = new Command("fix-namespace", "Align a file's namespace declaration to its folder path");
-        cmd.AddAlias("fns");
+        cmd.Aliases.Add("fns");
         cmd.AddAll(fileOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
@@ -39,9 +39,9 @@ internal sealed class FixNamespaceCommand : IRtCommand, IRefactorCommand
                 _daemon,
                 _operation,
                 new FixNamespaceRequest(
-                    context.ParseResult.GetValueForOption(fileOpt)!,
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(fileOpt)!,
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

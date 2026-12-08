@@ -25,29 +25,45 @@ internal sealed class ReplaceCallCommand : IRtCommand, IRefactorCommand
 
     public Command Build()
     {
-        var fromOpt = new Option<string>("--from", "Full method reference to replace, e.g. Logger.Log")
-        { IsRequired = true };
-        var toOpt = new Option<string>("--to", "New method name, e.g. LogInfo") { IsRequired = true };
+        var fromOpt = new Option<string>("--from")
+        {
+            Description = "Full method reference to replace, e.g. Logger.Log",
+            Required = true
+        };
+        var toOpt = new Option<string>("--to")
+        {
+            Description = "New method name, e.g. LogInfo",
+            Required = true
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to the .sln file");
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview changes without writing to disk (default)");
-        var ifArgIndexOpt = new Option<int?>("--if-arg",
-            "Filter: only replace calls where argument at this index matches --if-arg-literal");
-        var ifArgLiteralOpt = new Option<string?>("--if-arg-literal", "Filter: match this string literal value");
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview changes without writing to disk (default)",
+            DefaultValueFactory = _ => true
+        };
+        var ifArgIndexOpt = new Option<int?>("--if-arg")
+        {
+            Description = "Filter: only replace calls where argument at this index matches --if-arg-literal"
+        };
+        var ifArgLiteralOpt = new Option<string?>("--if-arg-literal")
+        {
+            Description = "Filter: match this string literal value"
+        };
 
         var cmd = new Command("replace-call", "Replace all invocations of one static method with another")
         {
             fromOpt, toOpt, solutionOpt, dryRunOpt, ifArgIndexOpt, ifArgLiteralOpt
         };
-        cmd.AddAlias("rc");
+        cmd.Aliases.Add("rc");
 
         cmd.SetHandler(async context =>
             {
-                var from = context.ParseResult.GetValueForOption(fromOpt)!;
-                var to = context.ParseResult.GetValueForOption(toOpt)!;
-                var solution = context.ParseResult.GetValueForOption(solutionOpt);
-                var dryRun = context.ParseResult.GetValueForOption(dryRunOpt);
-                var ifArgIndex = context.ParseResult.GetValueForOption(ifArgIndexOpt);
-                var ifArgLiteral = context.ParseResult.GetValueForOption(ifArgLiteralOpt);
+                var from = context.ParseResult.GetValue(fromOpt)!;
+                var to = context.ParseResult.GetValue(toOpt)!;
+                var solution = context.ParseResult.GetValue(solutionOpt);
+                var dryRun = context.ParseResult.GetValue(dryRunOpt);
+                var ifArgIndex = context.ParseResult.GetValue(ifArgIndexOpt);
+                var ifArgLiteral = context.ParseResult.GetValue(ifArgLiteralOpt);
                 await DaemonCommandExecutor.ExecuteAsync(
                     _daemon,
                     _operation,

@@ -95,7 +95,7 @@ public sealed class DiscoveryCatalogTests
     {
         foreach (var example in HostCommandMetadata.Feedback.Examples)
         {
-            var arguments = CommandLineStringSplitter.Instance.Split(example).Skip(1).ToArray();
+            var arguments = CommandLineParser.SplitCommandLine(example).Skip(1).ToArray();
             var start = new ProcessStartInfo("dotnet")
             {
                 RedirectStandardOutput = true,

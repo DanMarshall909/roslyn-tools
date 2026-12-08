@@ -324,7 +324,7 @@ public class ChangeSignature : IClassFixture<RtServicesFixture>
 
         command.Name.ShouldBe("change-signature");
         renameParam.Arguments.Select(argument => argument.Name).ShouldBe(["methodSpec", "oldName", "newName"]);
-        renameParam.Options.Select(option => option.Name).OrderBy(name => name, StringComparer.Ordinal).ShouldBe(["dry-run", "solution"]);
+        renameParam.Options.Select(option => option.BareName()).OrderBy(name => name, StringComparer.Ordinal).ShouldBe(["dry-run", "solution"]);
     }
 
     [Fact]
@@ -502,7 +502,7 @@ public class ChangeSignature : IClassFixture<RtServicesFixture>
         var reorder = command.Subcommands.Single(sub => sub.Name == "reorder");
 
         reorder.Arguments.Select(a => a.Name).ShouldBe(["methodSpec", "order"]);
-        reorder.Options.Select(o => o.Name).OrderBy(n => n, StringComparer.Ordinal).ShouldBe(["dry-run", "solution"]);
+        reorder.Options.Select(o => o.BareName()).OrderBy(n => n, StringComparer.Ordinal).ShouldBe(["dry-run", "solution"]);
     }
 
     // ---- ReorderParamsAsync: validation ----
@@ -1750,14 +1750,14 @@ public class ChangeSignature : IClassFixture<RtServicesFixture>
         var removeParam = command.Subcommands.Single(subcommand => subcommand.Name == "remove-param");
 
         addParam.Arguments.Select(a => a.Name).ShouldBe(["methodSpec", "paramSpec"]);
-        addParam.Options.ShouldContain(o => o.Name == "after");
-        addParam.Options.ShouldContain(o => o.Name == "dry-run");
-        addParam.Options.ShouldContain(o => o.Name == "solution");
+        addParam.Options.ShouldContain(o => o.BareName() == "after");
+        addParam.Options.ShouldContain(o => o.BareName() == "dry-run");
+        addParam.Options.ShouldContain(o => o.BareName() == "solution");
 
         removeParam.Arguments.Select(a => a.Name).ShouldBe(["methodSpec", "paramName"]);
-        removeParam.Options.ShouldContain(o => o.Name == "force");
-        removeParam.Options.ShouldContain(o => o.Name == "dry-run");
-        removeParam.Options.ShouldContain(o => o.Name == "solution");
+        removeParam.Options.ShouldContain(o => o.BareName() == "force");
+        removeParam.Options.ShouldContain(o => o.BareName() == "dry-run");
+        removeParam.Options.ShouldContain(o => o.BareName() == "solution");
 
         ChangeSignatureCommand.Info.Examples.ShouldContain(e => e.Contains("add-param", StringComparison.Ordinal));
         ChangeSignatureCommand.Info.Examples.ShouldContain(e => e.Contains("remove-param", StringComparison.Ordinal));

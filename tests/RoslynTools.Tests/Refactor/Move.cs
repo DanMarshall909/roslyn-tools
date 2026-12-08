@@ -20,8 +20,8 @@ public sealed class Move : IClassFixture<RtServicesFixture>
     public void to_project_option_is_registered_with_optional_to_namespace_noted()
     {
         var command = _services.Resolve<MoveCommand>().Build();
-        var toProject = command.Options.FirstOrDefault(option => option.Name == "to-project");
-        var toNamespace = command.Options.FirstOrDefault(option => option.Name == "to-namespace");
+        var toProject = command.Options.FirstOrDefault(option => option.BareName() == "to-project");
+        var toNamespace = command.Options.FirstOrDefault(option => option.BareName() == "to-namespace");
 
         toProject.ShouldNotBeNull();
         toNamespace.ShouldNotBeNull();
@@ -32,7 +32,7 @@ public sealed class Move : IClassFixture<RtServicesFixture>
     public void move_file_option_is_documented_as_incompatible_with_to_project()
     {
         var command = _services.Resolve<MoveCommand>().Build();
-        command.Options.ShouldContain(option => option.Name == "move-file");
+        command.Options.ShouldContain(option => option.BareName() == "move-file");
         MoveCommand.Info.WhenToUse.ShouldContain("forbids --move-file", Case.Insensitive);
     }
 }

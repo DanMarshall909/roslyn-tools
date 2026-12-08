@@ -26,13 +26,13 @@ internal sealed class ConvertToRecordCommand(
             .WithDryRun();
 
         var cmd = new Command("convert-to-record", "Convert a class to a record type with positional parameters");
-        cmd.AddAlias("ctr");
+        cmd.Aliases.Add("ctr");
         cmd.Add(typeOpt);
         flags.AddTo(cmd);
 
         cmd.SetHandler(async ctx =>
         {
-            var type = ctx.ParseResult.GetValueForOption(typeOpt)!;
+            var type = ctx.ParseResult.GetValue(typeOpt)!;
             var request = flags.Bind(ctx.ParseResult, f => ConvertToRecordCliRequest.FromFlags(f, type));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,

@@ -23,13 +23,17 @@ internal sealed class DescribeCommand(
 
     public Command Build()
     {
-        var symbolArg = new Argument<string>("symbol",
-            "Fully-qualified type name, or a member signature ('Type.Method(paramType, ...)') to drill in");
+        var symbolArg = new Argument<string>("symbol")
+        {
+            Description = "Fully-qualified type name, or a member signature ('Type.Method(paramType, ...)') to drill in"
+        };
         var binder = RtCommandFlagBinder.Create()
             .WithSolution("Path to the .sln/.slnx file")
             .WithKind("Symbol kind: type, method, property, field, namespace");
-        var withLocationsOpt = new Option<bool>("--with-locations",
-            "Restore the legacy verbose shape (per-member line numbers + locations) instead of the compact signature array");
+        var withLocationsOpt = new Option<bool>("--with-locations")
+        {
+            Description = "Restore the legacy verbose shape (per-member line numbers + locations) instead of the compact signature array"
+        };
 
         var cmd = new Command("describe",
             "Show a type's compact signature array, or drill into a member by signature (JSON)")
@@ -40,8 +44,8 @@ internal sealed class DescribeCommand(
 
         cmd.SetHandler(async ctx =>
         {
-            var symbol = ctx.ParseResult.GetValueForArgument(symbolArg);
-            var withLocations = ctx.ParseResult.GetValueForOption(withLocationsOpt);
+            var symbol = ctx.ParseResult.GetValue(symbolArg)!;
+            var withLocations = ctx.ParseResult.GetValue(withLocationsOpt);
             var req = binder.Bind(ctx.ParseResult,
                 f => new DescribeCliRequest(symbol, f.SolutionPath, f.Kind, withLocations));
 

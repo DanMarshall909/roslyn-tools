@@ -199,8 +199,14 @@ public sealed class CommandSurfaceBuilderTests
     [Fact]
     public void build_normalises_empty_descriptions_to_null()
     {
-        var command = new Command("x") { new Option<bool>("--flag", "") };
-        command.AddArgument(new Argument<string>("a", string.Empty));
+        var command = new Command("x") { new Option<bool>("--flag")
+{
+    Description = ""
+} };
+        command.Arguments.Add(new Argument<string>("a")
+        {
+            Description = string.Empty
+        });
 
         var cmd = BuildOne(command, Info("x")).Commands.Single();
 
@@ -211,9 +217,16 @@ public sealed class CommandSurfaceBuilderTests
     [Fact]
     public void build_extracts_options_name_aliases_required_and_valuetype()
     {
-        var solutionOpt = new Option<string>("--solution", "Path to the .sln/.slnx") { IsRequired = true };
-        solutionOpt.AddAlias("-s");
-        var dryRunOpt = new Option<bool>("--dry-run", "Preview only");
+        var solutionOpt = new Option<string>("--solution")
+        {
+            Description = "Path to the .sln/.slnx",
+            Required = true
+        };
+        solutionOpt.Aliases.Add("-s");
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview only"
+        };
 
         var command = new Command("rename") { solutionOpt, dryRunOpt };
         var model = BuildOne(command, Info("rename", "refactor"));
@@ -236,8 +249,15 @@ public sealed class CommandSurfaceBuilderTests
     [Fact]
     public void build_extracts_arguments_with_required_derived_from_arity()
     {
-        var requiredArg = new Argument<string>("target", "The thing to act on");
-        var optionalArg = new Argument<string?>("extra", () => null, "Optional extra");
+        var requiredArg = new Argument<string>("target")
+        {
+            Description = "The thing to act on"
+        };
+        var optionalArg = new Argument<string?>("extra")
+        {
+            Description = "Optional extra",
+            DefaultValueFactory = _ => null
+        };
 
         var command = new Command("outline") { requiredArg, optionalArg };
         var args = BuildOne(command, Info("outline")).Commands.Single().Arguments;
@@ -253,8 +273,14 @@ public sealed class CommandSurfaceBuilderTests
     [Fact]
     public void build_maps_global_options()
     {
-        var jsonOpt = new Option<bool>("--json", "Emit results as JSON");
-        var decisionsOpt = new Option<FileInfo?>("--decisions", "Decisions file");
+        var jsonOpt = new Option<bool>("--json")
+        {
+            Description = "Emit results as JSON"
+        };
+        var decisionsOpt = new Option<FileInfo?>("--decisions")
+        {
+            Description = "Decisions file"
+        };
 
         var model = BuildOne(new Command("foo"), Info("foo"), jsonOpt, decisionsOpt);
 

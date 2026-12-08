@@ -62,7 +62,7 @@ public sealed class RepositoryTrustMiddlewareTests
         Directory.CreateDirectory(Path.Combine(nestedDirectory, ".git"));
         var trusted = false;
         var probe = new Command("trust-target-probe");
-        probe.AddOption(new Option<string?>("--solution"));
+        probe.Options.Add(new Option<string?>("--solution"));
         probe.SetHandler(() =>
         {
             trusted = RepositoryTrustContext.IsExplicitlyTrustedFor(solution.SolutionPath);

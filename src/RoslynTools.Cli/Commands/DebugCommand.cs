@@ -15,16 +15,32 @@ internal sealed class DebugCommand(DebugOperation operation) : IRtCommand, IStru
 
     public Command Build()
     {
-        var traceArg = new Argument<string>("trace", "Path to a JSONL trace or JSON array of LLM debugger events");
-        var fromOpt = new Option<int>("--from", () => 1, "First event index to display");
-        var limitOpt = new Option<int>("--limit", () => 100, "Maximum number of events to display; use 0 for all events");
-        var breakOnlyOpt = new Option<bool>("--break-only", "Display only events that match a breakpoint");
-        var breakOpt = new Option<string[]>("--break", "Breakpoint expression: event:<type>, tool:<name>, text:<value>, or file:<value>")
+        var traceArg = new Argument<string>("trace")
         {
+            Description = "Path to a JSONL trace or JSON array of LLM debugger events"
+        };
+        var fromOpt = new Option<int>("--from")
+        {
+            Description = "First event index to display",
+            DefaultValueFactory = _ => 1
+        };
+        var limitOpt = new Option<int>("--limit")
+        {
+            Description = "Maximum number of events to display; use 0 for all events",
+            DefaultValueFactory = _ => 100
+        };
+        var breakOnlyOpt = new Option<bool>("--break-only")
+        {
+            Description = "Display only events that match a breakpoint"
+        };
+        var breakOpt = new Option<string[]>("--break")
+        {
+            Description = "Breakpoint expression: event:<type>, tool:<name>, text:<value>, or file:<value>",
             AllowMultipleArgumentsPerToken = false
         };
-        var assertOpt = new Option<string[]>("--assert", "Assertion expression: no-tool:<name>, requires-event:<type>, max-events:<n>, or no-text:<value>")
+        var assertOpt = new Option<string[]>("--assert")
         {
+            Description = "Assertion expression: no-tool:<name>, requires-event:<type>, max-events:<n>, or no-text:<value>",
             AllowMultipleArgumentsPerToken = false
         };
 
@@ -40,12 +56,12 @@ internal sealed class DebugCommand(DebugOperation operation) : IRtCommand, IStru
 
         cmd.SetHandler(async ctx =>
         {
-            var trace = ctx.ParseResult.GetValueForArgument(traceArg);
-            var from = ctx.ParseResult.GetValueForOption(fromOpt);
-            var limit = ctx.ParseResult.GetValueForOption(limitOpt);
-            var breakOnly = ctx.ParseResult.GetValueForOption(breakOnlyOpt);
-            var breakpoints = ctx.ParseResult.GetValueForOption(breakOpt) ?? [];
-            var assertions = ctx.ParseResult.GetValueForOption(assertOpt) ?? [];
+            var trace = ctx.ParseResult.GetValue(traceArg)!;
+            var from = ctx.ParseResult.GetValue(fromOpt);
+            var limit = ctx.ParseResult.GetValue(limitOpt);
+            var breakOnly = ctx.ParseResult.GetValue(breakOnlyOpt);
+            var breakpoints = ctx.ParseResult.GetValue(breakOpt) ?? [];
+            var assertions = ctx.ParseResult.GetValue(assertOpt) ?? [];
 
             var result = await _operation.ExecuteAsync(new DebugRequest(
                 trace,

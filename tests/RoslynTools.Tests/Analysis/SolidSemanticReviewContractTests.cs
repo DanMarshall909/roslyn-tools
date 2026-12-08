@@ -516,19 +516,19 @@ public sealed class SolidSemanticReviewContractTests
         var entry = App.Commands.Single(candidate => candidate.Info.Name == "solid-review");
         var command = entry.Build();
         var parseResult = command.Parse([]);
-        var principle = (Option<string>)command.Options.Single(option => option.Name == "principle");
-        var provider = (Option<string>)command.Options.Single(option => option.Name == "provider");
-        var model = (Option<string>)command.Options.Single(option => option.Name == "model");
-        var maxCandidates = (Option<int>)command.Options.Single(option => option.Name == "max-candidates");
+        var principle = (Option<string>)command.Options.Single(option => option.BareName() == "principle");
+        var provider = (Option<string>)command.Options.Single(option => option.BareName() == "provider");
+        var model = (Option<string>)command.Options.Single(option => option.BareName() == "model");
+        var maxCandidates = (Option<int>)command.Options.Single(option => option.BareName() == "max-candidates");
 
         typeof(IAnalyzeCommand).IsAssignableFrom(typeof(SolidReviewCommand)).ShouldBeTrue();
         entry.Info.Category.ShouldBe("analyze");
-        parseResult.GetValueForOption(principle).ShouldBe("all");
-        parseResult.GetValueForOption(provider).ShouldBe("typesafe");
-        parseResult.GetValueForOption(model).ShouldBe("jev-latest");
-        parseResult.GetValueForOption(maxCandidates).ShouldBe(20);
-        command.Options.ShouldContain(option => option.Name == "dry-run");
-        command.Options.ShouldContain(option => option.Name == "transmit-source");
+        parseResult.GetValue(principle).ShouldBe("all");
+        parseResult.GetValue(provider).ShouldBe("typesafe");
+        parseResult.GetValue(model).ShouldBe("jev-latest");
+        parseResult.GetValue(maxCandidates).ShouldBe(20);
+        command.Options.ShouldContain(option => option.BareName() == "dry-run");
+        command.Options.ShouldContain(option => option.BareName() == "transmit-source");
     }
 
     [Fact]

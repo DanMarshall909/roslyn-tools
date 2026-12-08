@@ -20,35 +20,49 @@ internal sealed class AddDependencyCommand(
 
     public Command Build()
     {
-        var typeOpt = new Option<string>("--type", "Target class name") { IsRequired = true };
-        var depOpt = new Option<string>("--dependency", "Dependency type to inject (e.g. IEmailService)")
-        { IsRequired = true };
+        var typeOpt = new Option<string>("--type")
+        {
+            Description = "Target class name",
+            Required = true
+        };
+        var depOpt = new Option<string>("--dependency")
+        {
+            Description = "Dependency type to inject (e.g. IEmailService)",
+            Required = true
+        };
         var fieldOpt =
             CommandOptionFactory.CreateFieldOption("--field", "Field name override (default: derived from type)");
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview without writing (default)");
-        var applyOpt = new Option<bool>("--apply", "Apply the constructor change to disk");
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview without writing (default)",
+            DefaultValueFactory = _ => true
+        };
+        var applyOpt = new Option<bool>("--apply")
+        {
+            Description = "Apply the constructor change to disk"
+        };
 
         var cmd = new Command("add-dependency", "Inject a constructor dependency into a class");
-        cmd.AddAlias("ad");
+        cmd.Aliases.Add("ad");
         cmd.AddAll(typeOpt, depOpt, fieldOpt, solutionOpt, dryRunOpt, applyOpt);
         CommandOptionFactory.RejectConflictingApplyAndDryRun(cmd, dryRunOpt, applyOpt);
 
         cmd.SetHandler(async context =>
         {
             var request = new AddDependencyRequest(
-                context.ParseResult.GetValueForOption(typeOpt)!,
-                context.ParseResult.GetValueForOption(depOpt)!,
-                context.ParseResult.GetValueForOption(fieldOpt),
-                context.ParseResult.GetValueForOption(solutionOpt),
-                !context.ParseResult.GetValueForOption(applyOpt));
+                context.ParseResult.GetValue(typeOpt)!,
+                context.ParseResult.GetValue(depOpt)!,
+                context.ParseResult.GetValue(fieldOpt),
+                context.ParseResult.GetValue(solutionOpt),
+                !context.ParseResult.GetValue(applyOpt));
             await ExecuteThroughDaemonAsync(request, context);
         });
 
         return cmd;
     }
 
-    private async Task ExecuteThroughDaemonAsync(AddDependencyRequest request, InvocationContext context)
+    private async Task ExecuteThroughDaemonAsync(AddDependencyRequest request, RtInvocationContext context)
     {
         await DaemonCommandExecutor.ExecuteAsync(
             _daemon,

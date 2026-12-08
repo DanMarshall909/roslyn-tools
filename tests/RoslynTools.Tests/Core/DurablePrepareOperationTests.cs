@@ -793,7 +793,7 @@ public sealed class DurablePrepareOperationTests
     private static Command BuildMaintainerCommand(IServiceProvider provider)
     {
         var maintainer = new Command("maintainer");
-        maintainer.AddCommand(DurablePrepareCommand.Build(
+        maintainer.Subcommands.Add(DurablePrepareCommand.Build(
             provider.GetRequiredService<DurablePrepareOperation>()));
         return maintainer;
     }

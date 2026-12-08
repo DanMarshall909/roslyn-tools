@@ -25,17 +25,19 @@ internal static class DumpHelpCommand
         var cmd = new Command("dump-help",
             "Show the full command reference (coloured in terminal, Markdown when piped)");
 
-        var compactOpt = new Option<bool>("--compact",
-            "One-line-per-command catalog (<name> | <category> | <description>) — ~500 tokens, agent-friendly");
-        cmd.AddOption(compactOpt);
+        var compactOpt = new Option<bool>("--compact")
+        {
+            Description = "One-line-per-command catalog (<name> | <category> | <description>) — ~500 tokens, agent-friendly"
+        };
+        cmd.Options.Add(compactOpt);
 
         cmd.SetHandler(ctx =>
         {
-            var compact = ctx.ParseResult.GetValueForOption(compactOpt);
+            var compact = ctx.ParseResult.GetValue(compactOpt);
             var snapshot = App.CatalogCommands
                 .Select(e => (Cmd: e.Build(), e.Info))
                 .ToList();
-            var products = ResolveProducts(ctx.BindingContext.GetService<IServiceProvider>());
+            var products = ResolveProducts(ctx.Services);
 
             if (compact)
             {
@@ -372,17 +374,6 @@ internal static class DumpHelpCommand
 
         RtConsole.WriteLine(RtOutputContext.Ui);
     }
-
-    /// <summary>
-    /// Renders the command header with colored text. Shim that forwards to the
-    /// <see cref="RenderColouredCommandHeader(RtCommandInfo, string)"/> overload —
-    /// the latter is the unit-testable surface, free of <see cref="HelpContext"/>.
-    /// </summary>
-    internal static void RenderColouredCommandHeader(
-        HelpContext ctx,
-        RtCommandInfo info,
-        CommandProductMetadata? product = null)
-        => RenderColouredCommandHeader(info, ctx.Command.Description ?? string.Empty, product);
 
     /// <summary>
     /// Renders the same rich content that <c>rt dump-help</c> emits for a single

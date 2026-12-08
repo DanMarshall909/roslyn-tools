@@ -278,8 +278,8 @@ public class SolidOcpTests
     {
         var cmd = App.Commands.Single(entry => entry.Info.Name == "solid").Build();
         var minBranchesOpt = cmd.Options.OfType<Option<int>>()
-            .First(o => o.Name == "min-branches");
-        minBranchesOpt.Parse("").GetValueForOption(minBranchesOpt).ShouldBe(2);
+            .First(o => o.BareName() == "min-branches");
+        cmd.Parse("").GetValue(minBranchesOpt).ShouldBe(2);
     }
 
     [Fact]
@@ -287,7 +287,7 @@ public class SolidOcpTests
     {
         var cmd = App.Commands.Single(entry => entry.Info.Name == "solid").Build();
         var principleOpt = cmd.Options.OfType<Option<string>>()
-            .First(o => o.Name == "principle");
+            .First(o => o.BareName() == "principle");
         Assert.Contains("OCP", principleOpt.Description, StringComparison.Ordinal);
     }
 }

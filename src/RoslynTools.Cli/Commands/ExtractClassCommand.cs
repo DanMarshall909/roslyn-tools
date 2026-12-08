@@ -18,17 +18,38 @@ internal sealed class ExtractClassCommand(
 
     public Command Build()
     {
-        var typeOpt = new Option<string>("--type", "Source class name") { IsRequired = true };
-        var membersOpt = new Option<string>("--members", "Comma-separated member names to extract")
-        { IsRequired = true };
-        var newTypeOpt = new Option<string>("--new-type", "Name for the new class") { IsRequired = true };
-        var staticOpt = new Option<bool>("--static", "Make the new class static (no injection)");
+        var typeOpt = new Option<string>("--type")
+        {
+            Description = "Source class name",
+            Required = true
+        };
+        var membersOpt = new Option<string>("--members")
+        {
+            Description = "Comma-separated member names to extract",
+            Required = true
+        };
+        var newTypeOpt = new Option<string>("--new-type")
+        {
+            Description = "Name for the new class",
+            Required = true
+        };
+        var staticOpt = new Option<bool>("--static")
+        {
+            Description = "Make the new class static (no injection)"
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var outputDirOpt = new Option<string?>("--output-dir", "Directory for new file");
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview without writing (default)");
+        var outputDirOpt = new Option<string?>("--output-dir")
+        {
+            Description = "Directory for new file"
+        };
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview without writing (default)",
+            DefaultValueFactory = _ => true
+        };
 
         var cmd = new Command("extract-class", "Move named members from a class into a new class file");
-        cmd.AddAlias("ec");
+        cmd.Aliases.Add("ec");
         cmd.AddAll(typeOpt, membersOpt, newTypeOpt, staticOpt, solutionOpt, outputDirOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
@@ -37,14 +58,14 @@ internal sealed class ExtractClassCommand(
                 _daemon,
                 _operation,
                 new ExtractClassRequest(
-                    context.ParseResult.GetValueForOption(typeOpt)!,
-                    context.ParseResult.GetValueForOption(membersOpt)!
+                    context.ParseResult.GetValue(typeOpt)!,
+                    context.ParseResult.GetValue(membersOpt)!
                         .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                    context.ParseResult.GetValueForOption(newTypeOpt)!,
-                    context.ParseResult.GetValueForOption(staticOpt),
-                    context.ParseResult.GetValueForOption(outputDirOpt),
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(newTypeOpt)!,
+                    context.ParseResult.GetValue(staticOpt),
+                    context.ParseResult.GetValue(outputDirOpt),
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

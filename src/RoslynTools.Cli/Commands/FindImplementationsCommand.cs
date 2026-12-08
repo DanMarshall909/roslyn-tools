@@ -21,19 +21,22 @@ internal sealed class FindImplementationsCommand(
 
     public Command Build()
     {
-        var symbolArg = new Argument<string>("symbol", "Fully-qualified interface or abstract class name");
+        var symbolArg = new Argument<string>("symbol")
+        {
+            Description = "Fully-qualified interface or abstract class name"
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to the .sln/.slnx file");
 
         var cmd = new Command("find-impl", "Find all implementations of an interface or abstract class (JSON)")
         {
             symbolArg, solutionOpt
         };
-        cmd.AddAlias("impls");
+        cmd.Aliases.Add("impls");
 
         cmd.SetHandler(async ctx =>
         {
-            var symbol = ctx.ParseResult.GetValueForArgument(symbolArg);
-            var solution = ctx.ParseResult.GetValueForOption(solutionOpt);
+            var symbol = ctx.ParseResult.GetValue(symbolArg)!;
+            var solution = ctx.ParseResult.GetValue(solutionOpt);
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,
                 _operation,

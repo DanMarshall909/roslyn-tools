@@ -21,15 +21,25 @@ internal sealed class OutlineCommand(
 
     public Command Build()
     {
-        var targetArg = new Argument<string?>("target", () => null,
-            "File path, directory, glob pattern, or namespace to outline");
+        var targetArg = new Argument<string?>("target")
+        {
+            Description = "File path, directory, glob pattern, or namespace to outline",
+            DefaultValueFactory = _ => null
+        };
         var binder = RtCommandFlagBinder.Create()
             .WithSolution("Path to the .sln/.slnx file");
-        var regexOpt = new Option<string?>("--regex", "Regex pattern matched against solution file paths");
-        var summaryOpt = new Option<bool>("--summary",
-            "Compact mode: one entry per top-level type (fqn, kind, lines, description if present); no member detail");
-        var withLocationsOpt = new Option<bool>("--with-locations",
-            "Legacy verbose mode: grouped members with per-member line ranges, instead of the compact signature array");
+        var regexOpt = new Option<string?>("--regex")
+        {
+            Description = "Regex pattern matched against solution file paths"
+        };
+        var summaryOpt = new Option<bool>("--summary")
+        {
+            Description = "Compact mode: one entry per top-level type (fqn, kind, lines, description if present); no member detail"
+        };
+        var withLocationsOpt = new Option<bool>("--with-locations")
+        {
+            Description = "Legacy verbose mode: grouped members with per-member line ranges, instead of the compact signature array"
+        };
 
         var cmd = new Command("outline",
             "List types as a compact signature array (or verbose with --with-locations) in a file, glob, namespace, or regex (JSON)")
@@ -40,10 +50,10 @@ internal sealed class OutlineCommand(
 
         cmd.SetHandler(async context =>
         {
-            var target = context.ParseResult.GetValueForArgument(targetArg);
-            var regex = context.ParseResult.GetValueForOption(regexOpt);
-            var summary = context.ParseResult.GetValueForOption(summaryOpt);
-            var withLocations = context.ParseResult.GetValueForOption(withLocationsOpt);
+            var target = context.ParseResult.GetValue(targetArg);
+            var regex = context.ParseResult.GetValue(regexOpt);
+            var summary = context.ParseResult.GetValue(summaryOpt);
+            var withLocations = context.ParseResult.GetValue(withLocationsOpt);
             var flags = binder.Bind(context.ParseResult, f => new OutlineCliRequest(f.SolutionPath));
             var request = new OutlineRequest(
                 target,

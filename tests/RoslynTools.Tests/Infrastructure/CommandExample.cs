@@ -1,5 +1,4 @@
 using System.CommandLine;
-using System.CommandLine.Builder;
 using System.CommandLine.Parsing;
 using RoslynTools.Core;
 
@@ -30,7 +29,7 @@ public class CommandExample
             "Invalid RtCommandInfo example(s):" + Environment.NewLine + string.Join(Environment.NewLine, failures));
     }
 
-    private static Parser BuildParser()
+    private static RootCommand BuildParser()
     {
         var root = new RootCommand("Roslyn-based C# refactoring tool");
 
@@ -43,23 +42,21 @@ public class CommandExample
         {
             if (info.Placement == CommandPlacement.RootOnly)
             {
-                root.AddCommand(build());
+                root.Subcommands.Add(build());
                 continue;
             }
 
-            groups[info.Category].AddCommand(build());
+            groups[info.Category].Subcommands.Add(build());
             if (!groups.ContainsKey(info.Name))
-                root.AddCommand(build());
+                root.Subcommands.Add(build());
         }
 
         foreach (var group in groups.Values)
-            root.AddCommand(group);
+            root.Subcommands.Add(group);
 
         _ = App.RegisterGlobalOptions(root);
 
-        return new CommandLineBuilder(root)
-            .UseDefaults()
-            .Build();
+        return root;
     }
 
     private static string StripExecutableName(string example)

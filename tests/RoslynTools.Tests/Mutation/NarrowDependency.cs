@@ -173,10 +173,10 @@ public sealed class NarrowDependencyOperationTests
         var command = services.Resolve<NarrowDependencyCommand>().Build();
 
         command.Arguments.ShouldContain(argument => argument.Name == "interface");
-        command.Options.ShouldContain(option => option.Name == "members");
-        command.Options.ShouldContain(option => option.Name == "new-name");
-        command.Options.ShouldContain(option => option.Name == "solution");
-        command.Options.ShouldContain(option => option.Name == "dry-run");
+        command.Options.ShouldContain(option => option.BareName() == "members");
+        command.Options.ShouldContain(option => option.BareName() == "new-name");
+        command.Options.ShouldContain(option => option.BareName() == "solution");
+        command.Options.ShouldContain(option => option.BareName() == "dry-run");
     }
 
     [Fact]

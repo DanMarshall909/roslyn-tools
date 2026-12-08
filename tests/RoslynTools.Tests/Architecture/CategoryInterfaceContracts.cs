@@ -218,12 +218,12 @@ public sealed class CategoryInterfaceContracts
             }
 
             var hasDryRun = cmd.Options.Any(o =>
-                string.Equals(o.Name, "dry-run", StringComparison.Ordinal)
-                || o.HasAlias("--dry-run"));
+                string.Equals(o.BareName(), "dry-run", StringComparison.Ordinal)
+                || o.Aliases.Contains("--dry-run"));
 
             if (!hasDryRun)
             {
-                var optionList = string.Join(", ", cmd.Options.Select(o => o.Name));
+                var optionList = string.Join(", ", cmd.Options.Select(o => o.BareName()));
                 offenders.Add($"{info.Name} (options: [{optionList}])");
             }
         }

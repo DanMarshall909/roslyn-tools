@@ -17,14 +17,16 @@ internal sealed class AddDynamicDependencyCommand(
 
     public Command Build()
     {
-        var typeOption = new Option<string[]>("--type", "Fully-qualified implementation type to annotate")
+        var typeOption = new Option<string[]>("--type")
         {
-            IsRequired = true,
+            Description = "Fully-qualified implementation type to annotate",
+            Required = true,
             AllowMultipleArgumentsPerToken = false
         };
-        var rootOption = new Option<string>("--root", "Composition-root method in Type.Method form")
+        var rootOption = new Option<string>("--root")
         {
-            IsRequired = true
+            Description = "Composition-root method in Type.Method form",
+            Required = true
         };
         var binder = RtCommandFlagBinder.Create()
             .WithSolution()
@@ -40,8 +42,8 @@ internal sealed class AddDynamicDependencyCommand(
         command.SetHandler(async context =>
         {
             var request = binder.Bind(context.ParseResult, flags => new Request(
-                context.ParseResult.GetValueForOption(typeOption) ?? [],
-                context.ParseResult.GetValueForOption(rootOption)!,
+                context.ParseResult.GetValue(typeOption) ?? [],
+                context.ParseResult.GetValue(rootOption)!,
                 flags.SolutionPath,
                 flags.DryRun));
 

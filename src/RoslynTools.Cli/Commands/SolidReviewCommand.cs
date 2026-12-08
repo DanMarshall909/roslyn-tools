@@ -18,44 +18,54 @@ internal sealed class SolidReviewCommand(
     public Command Build()
     {
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var principleOpt = new Option<string>(
-            "--principle",
-            () => "all",
-            "SOLID principle to review: SRP, ISP, DIP, OCP, LSP, or all");
-        var minMethodsOpt = new Option<int>(
-            "--min-methods",
-            () => 10,
-            "Minimum public method count for an SRP candidate");
-        var minDepsOpt = new Option<int>(
-            "--min-deps",
-            () => 5,
-            "Minimum injected dependency count for an SRP candidate");
-        var minMembersOpt = new Option<int>(
-            "--min-members",
-            () => 7,
-            "Minimum declared interface member count for an ISP candidate");
-        var minBranchesOpt = new Option<int>(
-            "--min-branches",
-            () => 2,
-            "Minimum concrete-type branches for an OCP candidate");
-        var providerOpt = new Option<string>(
-            "--provider",
-            () => "typesafe",
-            "Semantic review provider");
-        var modelOpt = new Option<string>(
-            "--model",
-            () => "jev-latest",
-            "Provider model identifier");
-        var maxCandidatesOpt = new Option<int>(
-            "--max-candidates",
-            () => 20,
-            "Maximum candidates to prepare or review (1-100)");
-        var dryRunOpt = new Option<bool>(
-            "--dry-run",
-            "Explicitly preview bounded payload metadata without transmitting source");
-        var transmitSourceOpt = new Option<bool>(
-            "--transmit-source",
-            "Transmit bounded sanitized candidate source to the selected provider");
+        var principleOpt = new Option<string>("--principle")
+        {
+            Description = "SOLID principle to review: SRP, ISP, DIP, OCP, LSP, or all",
+            DefaultValueFactory = _ => "all"
+        };
+        var minMethodsOpt = new Option<int>("--min-methods")
+        {
+            Description = "Minimum public method count for an SRP candidate",
+            DefaultValueFactory = _ => 10
+        };
+        var minDepsOpt = new Option<int>("--min-deps")
+        {
+            Description = "Minimum injected dependency count for an SRP candidate",
+            DefaultValueFactory = _ => 5
+        };
+        var minMembersOpt = new Option<int>("--min-members")
+        {
+            Description = "Minimum declared interface member count for an ISP candidate",
+            DefaultValueFactory = _ => 7
+        };
+        var minBranchesOpt = new Option<int>("--min-branches")
+        {
+            Description = "Minimum concrete-type branches for an OCP candidate",
+            DefaultValueFactory = _ => 2
+        };
+        var providerOpt = new Option<string>("--provider")
+        {
+            Description = "Semantic review provider",
+            DefaultValueFactory = _ => "typesafe"
+        };
+        var modelOpt = new Option<string>("--model")
+        {
+            Description = "Provider model identifier",
+            DefaultValueFactory = _ => "jev-latest"
+        };
+        var maxCandidatesOpt = new Option<int>("--max-candidates")
+        {
+            Description = "Maximum candidates to prepare or review (1-100)",
+            DefaultValueFactory = _ => 20
+        };
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Explicitly preview bounded payload metadata without transmitting source"
+        };
+        var transmitSourceOpt = new Option<bool>("--transmit-source")
+        {
+            Description = "Transmit bounded sanitized candidate source to the selected provider"
+        };
 
         var command = new Command(
             "solid-review",
@@ -76,17 +86,17 @@ internal sealed class SolidReviewCommand(
         command.SetHandler(async context =>
         {
             var request = new SolidReviewRequest(
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(principleOpt)!,
-                context.ParseResult.GetValueForOption(minMethodsOpt),
-                context.ParseResult.GetValueForOption(minDepsOpt),
-                context.ParseResult.GetValueForOption(minMembersOpt),
-                context.ParseResult.GetValueForOption(minBranchesOpt),
-                context.ParseResult.GetValueForOption(providerOpt)!,
-                context.ParseResult.GetValueForOption(modelOpt)!,
-                context.ParseResult.GetValueForOption(maxCandidatesOpt),
-                context.ParseResult.GetValueForOption(dryRunOpt),
-                context.ParseResult.GetValueForOption(transmitSourceOpt));
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(principleOpt)!,
+                context.ParseResult.GetValue(minMethodsOpt),
+                context.ParseResult.GetValue(minDepsOpt),
+                context.ParseResult.GetValue(minMembersOpt),
+                context.ParseResult.GetValue(minBranchesOpt),
+                context.ParseResult.GetValue(providerOpt)!,
+                context.ParseResult.GetValue(modelOpt)!,
+                context.ParseResult.GetValue(maxCandidatesOpt),
+                context.ParseResult.GetValue(dryRunOpt),
+                context.ParseResult.GetValue(transmitSourceOpt));
             var result = await _operation.ExecuteAsync(
                 request,
                 context.GetCancellationToken());
