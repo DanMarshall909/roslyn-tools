@@ -34,6 +34,7 @@ internal static class Synonyms
             ["extract-class"] = ["extract-class", "extract"],
             ["extract-interface"] = ["extract-interface", "interface"],
             ["extract-string-constant"] = ["extract-string-constant", "string-constant", "const-string"],
+            ["replace-with-constant"] = ["replace-with-constant", "use-constant", "replace-literal"],
             ["inline-method"] = ["inline-method", "inline"],
             ["move-method"] = ["move-method", "relocate-method"],
             ["move"] = ["move", "relocate", "namespace"],

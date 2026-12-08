@@ -20,16 +20,31 @@ internal sealed class SolidCommand(
     {
         var flags = RtCommandFlagBinder.Create()
             .WithSolution("Path to .sln/.slnx");
-        var principleOpt = new Option<string>("--principle", () => "SRP",
-            "SOLID principle to check: SRP, ISP, DIP, OCP, LSP, or all");
-        var minMethodsOpt = new Option<int>("--min-methods", () => 10,
-            "Minimum public method count to flag a class for SRP (default 10)");
-        var minDepsOpt = new Option<int>("--min-deps", () => 5,
-            "Minimum injected dependency count to flag a class for SRP (default 5)");
-        var minMembersOpt = new Option<int>("--min-members", () => 7,
-            "Minimum declared interface member count to flag a fat interface for ISP (default 7)");
-        var minBranchesOpt = new Option<int>("--min-branches", () => 2,
-            "Minimum concrete-type branches to flag a switch or if-chain for OCP (default 2)");
+        var principleOpt = new Option<string>("--principle")
+        {
+            Description = "SOLID principle to check: SRP, ISP, DIP, OCP, LSP, or all",
+            DefaultValueFactory = _ => "SRP"
+        };
+        var minMethodsOpt = new Option<int>("--min-methods")
+        {
+            Description = "Minimum public method count to flag a class for SRP (default 10)",
+            DefaultValueFactory = _ => 10
+        };
+        var minDepsOpt = new Option<int>("--min-deps")
+        {
+            Description = "Minimum injected dependency count to flag a class for SRP (default 5)",
+            DefaultValueFactory = _ => 5
+        };
+        var minMembersOpt = new Option<int>("--min-members")
+        {
+            Description = "Minimum declared interface member count to flag a fat interface for ISP (default 7)",
+            DefaultValueFactory = _ => 7
+        };
+        var minBranchesOpt = new Option<int>("--min-branches")
+        {
+            Description = "Minimum concrete-type branches to flag a switch or if-chain for OCP (default 2)",
+            DefaultValueFactory = _ => 2
+        };
 
         var cmd = new Command("solid", "Detect SOLID principle violations using heuristic analysis");
         flags.AddTo(cmd);
@@ -37,11 +52,11 @@ internal sealed class SolidCommand(
 
         cmd.SetHandler(async context =>
         {
-            var principle = context.ParseResult.GetValueForOption(principleOpt)!;
-            var minMethods = context.ParseResult.GetValueForOption(minMethodsOpt);
-            var minDeps = context.ParseResult.GetValueForOption(minDepsOpt);
-            var minMembers = context.ParseResult.GetValueForOption(minMembersOpt);
-            var minBranches = context.ParseResult.GetValueForOption(minBranchesOpt);
+            var principle = context.ParseResult.GetValue(principleOpt)!;
+            var minMethods = context.ParseResult.GetValue(minMethodsOpt);
+            var minDeps = context.ParseResult.GetValue(minDepsOpt);
+            var minMembers = context.ParseResult.GetValue(minMembersOpt);
+            var minBranches = context.ParseResult.GetValue(minBranchesOpt);
             var request = flags.Bind(
                 context.ParseResult,
                 f => SolidCliRequest.FromFlags(f, principle, minMethods, minDeps, minMembers, minBranches));

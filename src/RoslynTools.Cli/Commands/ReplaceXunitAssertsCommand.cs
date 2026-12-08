@@ -20,23 +20,30 @@ internal sealed class ReplaceXunitAssertsCommand(
     public Command Build()
     {
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to the .sln/.slnx file");
-        var dryRunOpt = new Option<bool>("--dry-run", "Preview changes without writing to disk");
-        var applyOpt = new Option<bool>("--apply",
-            "Write changes to disk. Without this, the command prints a review summary.");
-        var reviewOpt = new Option<bool>("--review",
-            "Summarize matching assert call sites without writing files or printing a full diff. This is the default mode.");
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview changes without writing to disk"
+        };
+        var applyOpt = new Option<bool>("--apply")
+        {
+            Description = "Write changes to disk. Without this, the command prints a review summary."
+        };
+        var reviewOpt = new Option<bool>("--review")
+        {
+            Description = "Summarize matching assert call sites without writing files or printing a full diff. This is the default mode."
+        };
 
         var cmd = new Command("replace-xunit-asserts", "Replace common Xunit Assert calls with Shouldly assertions");
-        cmd.AddAlias("rxa");
+        cmd.Aliases.Add("rxa");
         cmd.AddAll(solutionOpt, dryRunOpt, applyOpt, reviewOpt);
 
         cmd.SetHandler(async context =>
         {
             var request = new ReplaceXunitAssertsRequest(
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(dryRunOpt),
-                context.ParseResult.GetValueForOption(applyOpt),
-                context.ParseResult.GetValueForOption(reviewOpt));
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(dryRunOpt),
+                context.ParseResult.GetValue(applyOpt),
+                context.ParseResult.GetValue(reviewOpt));
             await DaemonCommandExecutor.ExecuteAsync(_daemon, _operation, request, context);
         });
 

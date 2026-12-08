@@ -30,7 +30,7 @@ public class MsBuildBootstrap
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectories.DeleteRecursive(directory);
         }
     }
 
@@ -54,7 +54,7 @@ public class MsBuildBootstrap
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectories.DeleteRecursive(directory);
         }
     }
 
@@ -80,7 +80,7 @@ public class MsBuildBootstrap
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectories.DeleteRecursive(directory);
         }
     }
 

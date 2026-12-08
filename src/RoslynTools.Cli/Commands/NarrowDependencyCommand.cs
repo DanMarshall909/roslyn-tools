@@ -17,10 +17,14 @@ internal sealed class NarrowDependencyCommand(
 
     public Command Build()
     {
-        var interfaceArg = new Argument<string>("interface", "Source interface to extract members from");
-        var membersOpt = new Option<string[]>("--members", "Comma-separated or repeated member names to extract")
+        var interfaceArg = new Argument<string>("interface")
         {
-            IsRequired = true,
+            Description = "Source interface to extract members from"
+        };
+        var membersOpt = new Option<string[]>("--members")
+        {
+            Description = "Comma-separated or repeated member names to extract",
+            Required = true,
             AllowMultipleArgumentsPerToken = true
         };
         var newNameOpt = CommandOptionFactory.CreateStringOption("--new-name", "Name for the new narrower interface");
@@ -30,24 +34,24 @@ internal sealed class NarrowDependencyCommand(
         var command = new Command(
             "narrow-dependency",
             "Extract a member subset into a new interface and narrow consumers that only use that subset");
-        command.AddAlias("nd");
+        command.Aliases.Add("nd");
         command.Add(interfaceArg);
         command.AddAll(membersOpt, newNameOpt, solutionOpt, dryRunOpt);
 
         command.SetHandler(async context =>
         {
-            var members = context.ParseResult.GetValueForOption(membersOpt)!
+            var members = context.ParseResult.GetValue(membersOpt)!
                 .SelectMany(member => member.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 .ToArray();
             await DaemonCommandExecutor.ExecuteAsync(
                 _daemon,
                 _operation,
                 new NarrowDependencyRequest(
-                    context.ParseResult.GetValueForArgument(interfaceArg),
+                    context.ParseResult.GetValue(interfaceArg)!,
                     members,
-                    context.ParseResult.GetValueForOption(newNameOpt)!,
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(newNameOpt)!,
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

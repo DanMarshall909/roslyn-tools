@@ -26,7 +26,11 @@ internal sealed class ReplaceTypeCommand : IRtCommand, IRefactorCommand
     public Command Build()
     {
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to the .sln file");
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview changes without writing to disk (default)");
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview changes without writing to disk (default)",
+            DefaultValueFactory = _ => true
+        };
 
         var cmd = new Command("replace-datetime",
             "Replace DateTime.UtcNow / DateTime.Now with injected TimeProvider, adding constructor injection")
@@ -40,8 +44,8 @@ internal sealed class ReplaceTypeCommand : IRtCommand, IRefactorCommand
                 _daemon,
                 _operation,
                 new ReplaceDateTimeRequest(
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

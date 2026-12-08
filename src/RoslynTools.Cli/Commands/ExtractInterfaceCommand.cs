@@ -18,14 +18,28 @@ internal sealed class ExtractInterfaceCommand(
 
     public Command Build()
     {
-        var typeOpt = new Option<string>("--type", "Class to extract interface from") { IsRequired = true };
+        var typeOpt = new Option<string>("--type")
+        {
+            Description = "Class to extract interface from",
+            Required = true
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var outputDirOpt = new Option<string?>("--output-dir", "Directory for the new interface file");
-        var namespaceOpt = new Option<string?>("--namespace", "Namespace override for the interface");
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview without writing (default)");
+        var outputDirOpt = new Option<string?>("--output-dir")
+        {
+            Description = "Directory for the new interface file"
+        };
+        var namespaceOpt = new Option<string?>("--namespace")
+        {
+            Description = "Namespace override for the interface"
+        };
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview without writing (default)",
+            DefaultValueFactory = _ => true
+        };
 
         var cmd = new Command("extract-interface", "Generate IXxx interface from a class's public members");
-        cmd.AddAlias("ei");
+        cmd.Aliases.Add("ei");
         cmd.AddAll(typeOpt, solutionOpt, outputDirOpt, namespaceOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
@@ -34,11 +48,11 @@ internal sealed class ExtractInterfaceCommand(
                 _daemon,
                 _operation,
                 new ExtractInterfaceRequest(
-                    context.ParseResult.GetValueForOption(typeOpt)!,
-                    context.ParseResult.GetValueForOption(outputDirOpt),
-                    context.ParseResult.GetValueForOption(namespaceOpt),
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(typeOpt)!,
+                    context.ParseResult.GetValue(outputDirOpt),
+                    context.ParseResult.GetValue(namespaceOpt),
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

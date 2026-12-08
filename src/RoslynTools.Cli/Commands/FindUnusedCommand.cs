@@ -22,21 +22,25 @@ internal sealed class FindUnusedCommand(
     {
         var binder = RtCommandFlagBinder.Create()
             .WithSolution("Path to .sln/.slnx");
-        var scopeOpt = new Option<string?>("--scope", "Filter: types, methods, or all (default: all)");
-        var profileOpt = new Option<bool>(
-            "--profile",
-            "Report where the run spent its time and how many reference searches it issued");
+        var scopeOpt = new Option<string?>("--scope")
+        {
+            Description = "Filter: types, methods, or all (default: all)"
+        };
+        var profileOpt = new Option<bool>("--profile")
+        {
+            Description = "Report where the run spent its time and how many reference searches it issued"
+        };
 
         var cmd = new Command("find-unused", "Report types and methods with no references (dead code)");
-        cmd.AddAlias("unused");
+        cmd.Aliases.Add("unused");
         cmd.Add(scopeOpt);
         cmd.Add(profileOpt);
         binder.AddTo(cmd);
 
         cmd.SetHandler(async ctx =>
         {
-            var scope = ctx.ParseResult.GetValueForOption(scopeOpt);
-            var profile = ctx.ParseResult.GetValueForOption(profileOpt);
+            var scope = ctx.ParseResult.GetValue(scopeOpt);
+            var profile = ctx.ParseResult.GetValue(profileOpt);
             var req = binder.Bind(
                 ctx.ParseResult, f => new FindUnusedCliRequest(f.SolutionPath, scope, profile));
 

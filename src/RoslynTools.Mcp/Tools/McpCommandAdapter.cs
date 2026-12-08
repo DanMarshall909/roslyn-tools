@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -21,6 +22,10 @@ internal sealed class McpCommandAdapter(
     McpHostOptions? hostOptions = null,
     IMcpMsBuildBinding? msBuildBinding = null)
 {
+    // The output limit a command gets when its product metadata names none; ToolSchemaBuilder
+    // advertises the same value as rt/maximumOutputBytes.
+    private const int DefaultMaximumOutputBytes = 1_048_576;
+
     private static readonly JsonSerializerOptions RequestOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -78,7 +83,10 @@ internal sealed class McpCommandAdapter(
                     ResolveSafety(descriptor),
                     cancellationToken);
             if (recovery.Response is not null)
-                return ToToolResult(recovery.Response, descriptor.Port.ResponseType);
+                return ToToolResult(
+                    recovery.Response,
+                    descriptor.Port.ResponseType,
+                    MaximumOutputBytes(descriptor));
             if (!recovery.ShouldFallback)
                 return new ToolResult(
                     true,
@@ -136,7 +144,7 @@ internal sealed class McpCommandAdapter(
                         ? "Command failed."
                         : SerializeError(result.Error)));
 
-            return ToolResult.Structured(SerializeSuccess(result.Value));
+            return ToolResult.Structured(SerializeSuccess(result.Value, MaximumOutputBytes(descriptor)));
         }
         catch (RepositoryTrustRequiredException ex)
         {
@@ -425,7 +433,8 @@ internal sealed class McpCommandAdapter(
 
     private static ToolResult ToToolResult(
         DaemonRpcResponse response,
-        Type responseType)
+        Type responseType,
+        int maximumOutputBytes)
     {
         if (response.Error is not null)
             return new ToolResult(
@@ -446,7 +455,7 @@ internal sealed class McpCommandAdapter(
         try
         {
             var value = data.Deserialize(responseType, DaemonRpcJson.Options);
-            return ToolResult.Structured(SerializeSuccess(value));
+            return ToolResult.Structured(SerializeSuccess(value, maximumOutputBytes));
         }
         catch (Exception ex) when (ex is JsonException
                                    or InvalidOperationException
@@ -466,7 +475,10 @@ internal sealed class McpCommandAdapter(
         };
     }
 
-    private static string SerializeSuccess(object? value)
+    private static int MaximumOutputBytes(ApplicationCommandDescriptor descriptor) =>
+        descriptor.Definition?.Product.Limits.MaximumOutputBytes ?? DefaultMaximumOutputBytes;
+
+    private static string SerializeSuccess(object? value, int maximumOutputBytes)
     {
         return value switch
         {
@@ -474,12 +486,32 @@ internal sealed class McpCommandAdapter(
                 SemanticDiffJson.Serialize(semanticDiff.Deltas),
             DescribeResult describe => SerializeDescribe(describe),
             MutationExecutionResult<RenameOperationResult> rename => SerializeRename(rename),
-            _ => JsonSerializer.Serialize(
-                value,
-                value?.GetType() ?? typeof(object),
-                CreateResponseOptions())
+            _ => SerializeWithinLimit(value, maximumOutputBytes)
         };
     }
+
+    // An envelope carries every workspace input and diagnostic. On a large solution that is tens of
+    // megabytes, more than an MCP client accepts in one message (Claude Code drops a stdio server
+    // after 16 MB). Full evidence is kept while it fits the command's output limit; past that the
+    // protocol gets the compact summary the CLI prints, unless full evidence was asked for.
+    internal static string SerializeWithinLimit(object? value, int maximumOutputBytes)
+    {
+        var full = SerializeDefault(value);
+        if (value is not ICompactWorkspaceEvidence envelope
+            || RtContext.FullWorkspaceEvidence
+            || Encoding.UTF8.GetByteCount(full) <= maximumOutputBytes)
+        {
+            return full;
+        }
+
+        return SerializeDefault(envelope.CompactWorkspaceEvidence());
+    }
+
+    private static string SerializeDefault(object? value) =>
+        JsonSerializer.Serialize(
+            value,
+            value?.GetType() ?? typeof(object),
+            CreateResponseOptions());
 
     private static string SerializeDescribe(DescribeResult result)
     {

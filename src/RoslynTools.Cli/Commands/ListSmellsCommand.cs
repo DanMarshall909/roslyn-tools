@@ -26,21 +26,33 @@ internal sealed class ListSmellsCommand(
             .WithSolution("Path to .sln/.slnx")
             .WithScope("Namespace/project prefix filter")
             .WithTop("Return only top N smell results (0 = all)");
-        var maxClassOpt = new Option<int>("--max-class-lines", () => 300, "Max lines per class");
-        var maxMethodOpt = new Option<int>("--max-method-lines", () => 40, "Max lines per method");
-        var maxParamsOpt = new Option<int>("--max-params", () => 7, "Max constructor params");
+        var maxClassOpt = new Option<int>("--max-class-lines")
+        {
+            Description = "Max lines per class",
+            DefaultValueFactory = _ => 300
+        };
+        var maxMethodOpt = new Option<int>("--max-method-lines")
+        {
+            Description = "Max lines per method",
+            DefaultValueFactory = _ => 40
+        };
+        var maxParamsOpt = new Option<int>("--max-params")
+        {
+            Description = "Max constructor params",
+            DefaultValueFactory = _ => 7
+        };
 
         var cmd = new Command("list-smells",
             "Report code smells: large classes, long methods, over-injected constructors");
-        cmd.AddAlias("smells");
+        cmd.Aliases.Add("smells");
         flags.AddTo(cmd);
         cmd.AddAll(maxClassOpt, maxMethodOpt, maxParamsOpt);
 
         cmd.SetHandler(async ctx =>
         {
-            var maxClass = ctx.ParseResult.GetValueForOption(maxClassOpt);
-            var maxMethod = ctx.ParseResult.GetValueForOption(maxMethodOpt);
-            var maxParams = ctx.ParseResult.GetValueForOption(maxParamsOpt);
+            var maxClass = ctx.ParseResult.GetValue(maxClassOpt);
+            var maxMethod = ctx.ParseResult.GetValue(maxMethodOpt);
+            var maxParams = ctx.ParseResult.GetValue(maxParamsOpt);
             var request = flags.Bind(
                 ctx.ParseResult,
                 f => ListSmellsCliRequest.FromFlags(f, maxClass, maxMethod, maxParams));

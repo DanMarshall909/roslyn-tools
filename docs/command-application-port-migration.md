@@ -346,7 +346,8 @@ Commands:
 - `add-dynamic-dependency`, `add-global-import`, `add-null-checks`,
   `add-static-import`, `add-xml-doc`
 - `convert-to-record`, `convert-static-class`, `extract-interface`,
-  `extract-string-constant`, `fix-namespace`, `implement-interface`, `inline-method`
+  `extract-string-constant`, `fix-namespace`, `implement-interface`, `inline-method`,
+  `replace-with-constant`
 - `make-async`, `make-instance`, `make-static`
 - `replace-call`, `replace-new`, `replace-datetime`, `safe-delete`
 

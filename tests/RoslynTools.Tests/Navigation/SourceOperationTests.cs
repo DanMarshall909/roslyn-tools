@@ -327,8 +327,8 @@ public sealed class SourceOperationTests
     {
         var command = App.Commands.Single(candidate => candidate.Info.Name == "source").Build();
 
-        command.Options.Select(option => option.Name).ShouldContain("max-source-bytes");
-        command.Options.Select(option => option.Name).ShouldContain("continuation");
+        command.Options.Select(option => option.BareName()).ShouldContain("max-source-bytes");
+        command.Options.Select(option => option.BareName()).ShouldContain("continuation");
     }
 
     [Fact]

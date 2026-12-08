@@ -226,6 +226,8 @@ public sealed class GitClientIntegrationTests
         var blob = repo.Git("rev-parse", $"{reference}:Broken.cs").Trim();
         var objectPath = System.IO.Path.Combine(repo.Path, ".git", "objects", blob[..2], blob[2..]);
         File.Exists(objectPath).ShouldBeTrue();
+        // Git writes loose objects read-only; Windows refuses to delete read-only files.
+        File.SetAttributes(objectPath, FileAttributes.Normal);
         File.Delete(objectPath);
 
         var error = Should.Throw<GitContentReadException>(
@@ -285,6 +287,10 @@ public sealed class GitClientIntegrationTests
     [Fact]
     public void source_provider_reads_nested_working_tree_changes_from_the_repository_root()
     {
+        // Contained working-tree reads are unsupported off Linux x64 by design.
+        if (!WorkingTreeReadCapability.IsAvailable)
+            return;
+
         using var repo = new TempRepo();
         repo.Write("sub/Changed.cs", "class Changed { int Value = 1; }");
         repo.Git("add", "-A");
@@ -396,13 +402,17 @@ public sealed class GitClientIntegrationTests
         }
         finally
         {
-            Directory.Delete(outside, recursive: true);
+            TestDirectories.DeleteRecursive(outside);
         }
     }
 
     [Fact]
     public void a_deleted_tracked_working_tree_file_is_a_proven_absence()
     {
+        // Contained working-tree reads are unsupported off Linux x64 by design.
+        if (!WorkingTreeReadCapability.IsAvailable)
+            return;
+
         using var repo = new TempRepo();
         repo.Write("Deleted.cs", "class Deleted { }");
         repo.Git("add", "-A");
@@ -595,13 +605,17 @@ public sealed class GitClientIntegrationTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectories.DeleteRecursive(directory);
         }
     }
 
     [Fact]
     public void working_tree_file_content_is_read_from_disk_and_null_when_absent()
     {
+        // Contained working-tree reads are unsupported off Linux x64 by design.
+        if (!WorkingTreeReadCapability.IsAvailable)
+            return;
+
         using var repo = new TempRepo();
 
         repo.Write("OnDisk.cs", "class OnDisk { }");
@@ -624,7 +638,7 @@ public sealed class GitClientIntegrationTests
         }
         finally
         {
-            Directory.Delete(dir, recursive: true);
+            TestDirectories.DeleteRecursive(dir);
         }
     }
 
@@ -709,7 +723,7 @@ public sealed class GitClientIntegrationTests
         {
             try
             {
-                Directory.Delete(Path, recursive: true);
+                TestDirectories.DeleteRecursive(Path);
             }
             catch (IOException)
             {

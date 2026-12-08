@@ -20,17 +20,35 @@ internal sealed class FindDuplicatesCommand(DaemonRpcRecoveryCoordinator daemon,
     public Command Build()
     {
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
-        var minStatementsOpt = new Option<int>("--min-statements", () => 3,
-            "Minimum number of statements in a duplicate window");
+        var minStatementsOpt = new Option<int>("--min-statements")
+        {
+            Description = "Minimum number of statements in a duplicate window",
+            DefaultValueFactory = _ => 3
+        };
         var minOccurrencesOpt =
-            new Option<int>("--min-occurrences", () => 2, "Minimum number of occurrences to report a group");
-        var scopeOpt = new Option<string?>("--scope", "Project name or namespace prefix to restrict search to");
+            new Option<int>("--min-occurrences")
+            {
+                Description = "Minimum number of occurrences to report a group",
+                DefaultValueFactory = _ => 2
+            };
+        var scopeOpt = new Option<string?>("--scope")
+        {
+            Description = "Project name or namespace prefix to restrict search to"
+        };
         var includeTestsOpt =
-            new Option<bool>("--include-tests", () => false, "Include test projects (excluded by default)");
-        var maxStatementsOpt = new Option<int>("--max-statements", () => 40, "Hard cap on duplicate window size");
+            new Option<bool>("--include-tests")
+            {
+                Description = "Include test projects (excluded by default)",
+                DefaultValueFactory = _ => false
+            };
+        var maxStatementsOpt = new Option<int>("--max-statements")
+        {
+            Description = "Hard cap on duplicate window size",
+            DefaultValueFactory = _ => 40
+        };
 
         var cmd = new Command("find-duplicates", "Report exact-clone code blocks repeated across the solution");
-        cmd.AddAlias("fd");
+        cmd.Aliases.Add("fd");
         cmd.Add(solutionOpt);
         cmd.Add(minStatementsOpt);
         cmd.Add(minOccurrencesOpt);
@@ -41,12 +59,12 @@ internal sealed class FindDuplicatesCommand(DaemonRpcRecoveryCoordinator daemon,
         cmd.SetHandler(async context =>
         {
             var request = new FindDuplicatesRequest(
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(minStatementsOpt),
-                context.ParseResult.GetValueForOption(minOccurrencesOpt),
-                context.ParseResult.GetValueForOption(scopeOpt),
-                context.ParseResult.GetValueForOption(includeTestsOpt),
-                context.ParseResult.GetValueForOption(maxStatementsOpt));
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(minStatementsOpt),
+                context.ParseResult.GetValue(minOccurrencesOpt),
+                context.ParseResult.GetValue(scopeOpt),
+                context.ParseResult.GetValue(includeTestsOpt),
+                context.ParseResult.GetValue(maxStatementsOpt));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,
                 _operation,

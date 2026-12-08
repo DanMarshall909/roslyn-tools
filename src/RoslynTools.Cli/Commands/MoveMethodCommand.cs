@@ -18,12 +18,25 @@ internal sealed class MoveMethodCommand(
 
     public Command Build()
     {
-        var methodFqnArg = new Argument<string>("method-fqn", "Fully-qualified method name (e.g. App.Source.Add)");
-        var toTypeOpt = new Option<string>("--to-type", "Fully-qualified target class name (e.g. App.Target)")
-        { IsRequired = true };
-        var createFileOpt = new Option<bool>("--create-file", "Create the target class file if it does not exist");
+        var methodFqnArg = new Argument<string>("method-fqn")
+        {
+            Description = "Fully-qualified method name (e.g. App.Source.Add)"
+        };
+        var toTypeOpt = new Option<string>("--to-type")
+        {
+            Description = "Fully-qualified target class name (e.g. App.Target)",
+            Required = true
+        };
+        var createFileOpt = new Option<bool>("--create-file")
+        {
+            Description = "Create the target class file if it does not exist"
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx. Auto-detected if omitted.");
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview changes without writing to disk (default)");
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview changes without writing to disk (default)",
+            DefaultValueFactory = _ => true
+        };
 
         var cmd = new Command("move-method", "Move a static method to another class, rewriting all call sites")
         {
@@ -36,11 +49,11 @@ internal sealed class MoveMethodCommand(
                 _daemon,
                 _operation,
                 new MoveMethodRequest(
-                    context.ParseResult.GetValueForArgument(methodFqnArg),
-                    context.ParseResult.GetValueForOption(toTypeOpt)!,
-                    context.ParseResult.GetValueForOption(createFileOpt),
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(methodFqnArg)!,
+                    context.ParseResult.GetValue(toTypeOpt)!,
+                    context.ParseResult.GetValue(createFileOpt),
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

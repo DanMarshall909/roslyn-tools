@@ -16,9 +16,10 @@ internal sealed class ProbeDiCommand(ProbeDiOperation operation) : IRtCommand, I
 
     public Command Build()
     {
-        var entrypointOption = new Option<string>("--entrypoint", "Registration method in Type.Method form")
+        var entrypointOption = new Option<string>("--entrypoint")
         {
-            IsRequired = true
+            Description = "Registration method in Type.Method form",
+            Required = true
         };
         var binder = RtCommandFlagBinder.Create().WithSolution();
         var command = new Command("probe-di", "Execute one DI registration method and report invisible registrations");
@@ -28,7 +29,7 @@ internal sealed class ProbeDiCommand(ProbeDiOperation operation) : IRtCommand, I
         command.SetHandler(async context =>
         {
             var request = binder.Bind(context.ParseResult, flags => new Request(
-                context.ParseResult.GetValueForOption(entrypointOption)!,
+                context.ParseResult.GetValue(entrypointOption)!,
                 flags.SolutionPath));
             var result = await _operation.ExecuteAsync(new ProbeDiRequest(request.Entrypoint, request.SolutionPath), context.GetCancellationToken());
             result.Match(

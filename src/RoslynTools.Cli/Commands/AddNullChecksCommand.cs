@@ -26,7 +26,7 @@ internal sealed class AddNullChecksCommand(
 
         var cmd = new Command("add-null-checks",
             "Insert ArgumentNullException.ThrowIfNull guards for reference-type parameters");
-        cmd.AddAlias("anc");
+        cmd.Aliases.Add("anc");
         cmd.AddAll(typeOpt, methodOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
@@ -35,10 +35,10 @@ internal sealed class AddNullChecksCommand(
                 _daemon,
                 _operation,
                 new AddNullChecksRequest(
-                    context.ParseResult.GetValueForOption(typeOpt)!,
-                    context.ParseResult.GetValueForOption(methodOpt)!,
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(typeOpt)!,
+                    context.ParseResult.GetValue(methodOpt)!,
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

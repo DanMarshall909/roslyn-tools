@@ -63,10 +63,10 @@ public sealed class FlagCapabilityMigrationTests
                 continue;
             }
 
-            foreach (var option in cmd.Options.Where(o => RtFlagCatalog.IsCatalogOptionName(o.Name)))
+            foreach (var option in cmd.Options.Where(o => RtFlagCatalog.IsCatalogOptionName(o.BareName())))
             {
-                if (!OptionToCapability.ContainsKey(option.Name))
-                    offenders.Add($"{entry.Info.Name}: --{option.Name} is catalog-owned but has no capability mapping");
+                if (!OptionToCapability.ContainsKey(option.BareName()))
+                    offenders.Add($"{entry.Info.Name}: --{option.BareName()} is catalog-owned but has no capability mapping");
             }
         }
 
@@ -101,7 +101,7 @@ public sealed class FlagCapabilityMigrationTests
             }
 
             var declaredOptionNames = cmd.Options
-                .Select(o => o.Name)
+                .Select(o => o.BareName())
                 .ToHashSet(StringComparer.Ordinal);
 
             foreach (var capability in GetImplementedCapabilities(commandType))
@@ -148,10 +148,10 @@ public sealed class FlagCapabilityMigrationTests
             foreach (var flag in implementedFlags)
             {
                 var variablePrefix = ToCamelCase(flag.Replace("-", string.Empty));
-                if (Regex.IsMatch(text, @$"GetValueForOption\(\s*{Regex.Escape(variablePrefix)}Opt\s*\)"))
+                if (Regex.IsMatch(text, @$"GetValue\(\s*{Regex.Escape(variablePrefix)}Opt\s*\)"))
                 {
                     offenders.Add(
-                        $"{Path.GetFileName(file)}: --{flag} must be parsed by RtCommandFlagBinder.Bind, not GetValueForOption");
+                        $"{Path.GetFileName(file)}: --{flag} must be parsed by RtCommandFlagBinder.Bind, not GetValue");
                 }
 
                 if (text.Contains("new Option<", StringComparison.Ordinal)
@@ -181,28 +181,28 @@ public sealed class FlagCapabilityMigrationTests
         {
             var command = entry.Build();
             var root = new RootCommand();
-            root.AddCommand(command);
+            root.Subcommands.Add(command);
 
             foreach (var leaf in EnumerateLeaves(command, [], []))
             {
                 var apply = leaf.Options.OfType<Option<bool>>()
-                    .SingleOrDefault(option => option.Name == "apply");
+                    .SingleOrDefault(option => option.BareName() == "apply");
                 if (apply is not null)
                 {
-                    if (root.Parse(leaf.Path).GetValueForOption(apply))
+                    if (root.Parse(leaf.Path).GetValue(apply))
                         offenders.Add($"{string.Join(' ', leaf.Path)}: --apply defaults to true");
                     continue;
                 }
 
                 var dryRun = leaf.Options.OfType<Option<bool>>()
-                    .SingleOrDefault(option => option.Name == "dry-run");
+                    .SingleOrDefault(option => option.BareName() == "dry-run");
                 if (dryRun is null)
                 {
                     offenders.Add($"{string.Join(' ', leaf.Path)}: no review/apply choice");
                     continue;
                 }
 
-                if (!root.Parse(leaf.Path).GetValueForOption(dryRun))
+                if (!root.Parse(leaf.Path).GetValue(dryRun))
                     offenders.Add($"{string.Join(' ', leaf.Path)}: --dry-run defaults to false");
             }
         }

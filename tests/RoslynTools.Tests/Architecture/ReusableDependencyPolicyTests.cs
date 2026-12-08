@@ -94,7 +94,7 @@ public sealed class ReusableDependencyPolicyTests
         }
         finally
         {
-            Directory.Delete(temporary, recursive: true);
+            TestDirectories.DeleteRecursive(temporary);
         }
     }
 }

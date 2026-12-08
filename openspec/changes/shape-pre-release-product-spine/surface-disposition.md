@@ -90,6 +90,7 @@ for preview support.
 | `replace-call` | Symbol-bound rewrite recipe engine | Experimental | Replacement target must resolve semantically; preserve typed argument filters. |
 | `replace-datetime` | `recipe use-time-provider` | Experimental | Framework and constructor-injection assumptions. |
 | `replace-new` | Symbol-bound rewrite recipe engine | Experimental | Current matching must become semantic; argument filters and possible matched-argument removal need explicit review. |
+| `replace-with-constant` | `recipe replace-literal-with-constant` | Experimental | The same text can mean different things: the preview lists every site, and any can be excluded by file and line. Added for named-tag cleanups (Word XML element names). |
 | `remove-unused-usings` | `recipe imports --remove-unused` | Experimental | Keep compiler-confirmed detection and review-by-default application; explicit `--apply --dry-run` is rejected. |
 | `replace-xunit-asserts` | `recipe migrate-xunit-to-shouldly` | Experimental | Framework-specific. |
 | `delete-unreferenced` | `prepare-delete-unreferenced` if admitted | Experimental/high risk | Require complete workspace, explicit external/dynamic-use limitations, a review protocol, and refusal conditions; a loaded solution cannot prove all use absent. |

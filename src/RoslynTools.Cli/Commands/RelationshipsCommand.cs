@@ -19,12 +19,31 @@ internal sealed class RelationshipsCommand(
 
     public Command Build()
     {
-        var mode = new Argument<RelationshipMode>("mode", "References, callers, or implementations");
-        var symbol = new Argument<string>("symbol", "Stable symbol identity, FQN, signature, or unambiguous name");
-        var solution = new Option<string?>("--solution", "Path to .sln or .slnx");
-        var kind = new Option<string?>("--kind", "Optional symbol kind filter");
-        var includeTests = new Option<bool>("--include-tests", "Include callers from test projects");
-        var limit = new Option<int>("--limit", () => 100, "Maximum relationship items (1-100)");
+        var mode = new Argument<RelationshipMode>("mode")
+        {
+            Description = "References, callers, or implementations"
+        };
+        var symbol = new Argument<string>("symbol")
+        {
+            Description = "Stable symbol identity, FQN, signature, or unambiguous name"
+        };
+        var solution = new Option<string?>("--solution")
+        {
+            Description = "Path to .sln or .slnx"
+        };
+        var kind = new Option<string?>("--kind")
+        {
+            Description = "Optional symbol kind filter"
+        };
+        var includeTests = new Option<bool>("--include-tests")
+        {
+            Description = "Include callers from test projects"
+        };
+        var limit = new Option<int>("--limit")
+        {
+            Description = "Maximum relationship items (1-100)",
+            DefaultValueFactory = _ => 100
+        };
         var command = new Command("relationships", "Inspect bounded semantic relationships")
         {
             mode,
@@ -38,12 +57,12 @@ internal sealed class RelationshipsCommand(
         command.SetHandler(async context =>
         {
             var request = new RelationshipsRequest(
-                context.ParseResult.GetValueForArgument(symbol),
-                context.ParseResult.GetValueForArgument(mode),
-                context.ParseResult.GetValueForOption(solution),
-                context.ParseResult.GetValueForOption(kind),
-                context.ParseResult.GetValueForOption(includeTests),
-                context.ParseResult.GetValueForOption(limit));
+                context.ParseResult.GetValue(symbol)!,
+                context.ParseResult.GetValue(mode),
+                context.ParseResult.GetValue(solution),
+                context.ParseResult.GetValue(kind),
+                context.ParseResult.GetValue(includeTests),
+                context.ParseResult.GetValue(limit));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,
                 _operation,

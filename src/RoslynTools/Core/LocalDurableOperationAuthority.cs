@@ -41,7 +41,7 @@ internal sealed class LocalDurableOperationAuthority
 
     internal static string DefaultControlRoot => Path.Combine(
         RepositoryTrustRegistry.ResolveLocalApplicationData(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            RepositoryTrustRegistry.CurrentLocalApplicationData(),
             Environment.GetEnvironmentVariable("XDG_DATA_HOME"),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
         "RoslynTools",

@@ -17,41 +17,46 @@ internal sealed class MoveSliceCommand(
 
     public Command Build()
     {
-        var typeOpt = new Option<string[]>(
-            "--type",
-            "Fully-qualified source type. Repeat to move multiple types as one slice.")
+        var typeOpt = new Option<string[]>("--type")
         {
+            Description = "Fully-qualified source type. Repeat to move multiple types as one slice.",
             AllowMultipleArgumentsPerToken = false
         };
-        var namespaceOpt = new Option<string?>(
-            "--namespace",
-            "Recursive source namespace root. Mutually exclusive with --type.");
-        var toProjectOpt = new Option<string>("--to-project", "Target project name")
+        var namespaceOpt = new Option<string?>("--namespace")
         {
-            IsRequired = true
+            Description = "Recursive source namespace root. Mutually exclusive with --type."
         };
-        var toNamespaceOpt = new Option<string>("--to-namespace", "Target namespace root")
+        var toProjectOpt = new Option<string>("--to-project")
         {
-            IsRequired = true
+            Description = "Target project name",
+            Required = true
         };
-        var analyzeDependenciesOpt = new Option<bool>(
-            "--analyze-dependencies",
-            "Report related source-project types without adding them to the slice.");
-        var updateProjectReferencesOpt = new Option<bool>(
-            "--update-project-references",
-            "Allow only the project-reference additions listed in the reviewed manifest.");
-        var projectReferenceJustificationOpt = new Option<string?>(
-            "--project-reference-justification",
-            "Required justification when --update-project-references is enabled.");
-        var addInternalsVisibleToOpt = new Option<string[]>(
-            "--add-internals-visible-to",
-            "Explicit Project=Assembly friend declaration. Repeat for multiple edits.")
+        var toNamespaceOpt = new Option<string>("--to-namespace")
         {
+            Description = "Target namespace root",
+            Required = true
+        };
+        var analyzeDependenciesOpt = new Option<bool>("--analyze-dependencies")
+        {
+            Description = "Report related source-project types without adding them to the slice."
+        };
+        var updateProjectReferencesOpt = new Option<bool>("--update-project-references")
+        {
+            Description = "Allow only the project-reference additions listed in the reviewed manifest."
+        };
+        var projectReferenceJustificationOpt = new Option<string?>("--project-reference-justification")
+        {
+            Description = "Required justification when --update-project-references is enabled."
+        };
+        var addInternalsVisibleToOpt = new Option<string[]>("--add-internals-visible-to")
+        {
+            Description = "Explicit Project=Assembly friend declaration. Repeat for multiple edits.",
             AllowMultipleArgumentsPerToken = false
         };
-        var internalsVisibleToJustificationOpt = new Option<string?>(
-            "--internals-visible-to-justification",
-            "Required justification when --add-internals-visible-to is supplied.");
+        var internalsVisibleToJustificationOpt = new Option<string?>("--internals-visible-to-justification")
+        {
+            Description = "Required justification when --add-internals-visible-to is supplied."
+        };
         var flags = RtCommandFlagBinder.Create()
             .WithSolution("Path to the .sln/.slnx file")
             .WithDryRun("Preview the complete manifest without writing (default)");
@@ -75,15 +80,15 @@ internal sealed class MoveSliceCommand(
         command.SetHandler(async context =>
         {
             var request = flags.Bind(context.ParseResult, values => new MoveSliceCliRequest(
-                context.ParseResult.GetValueForOption(typeOpt) ?? [],
-                context.ParseResult.GetValueForOption(namespaceOpt),
-                context.ParseResult.GetValueForOption(toProjectOpt)!,
-                context.ParseResult.GetValueForOption(toNamespaceOpt)!,
-                context.ParseResult.GetValueForOption(analyzeDependenciesOpt),
-                context.ParseResult.GetValueForOption(updateProjectReferencesOpt),
-                context.ParseResult.GetValueForOption(projectReferenceJustificationOpt),
-                context.ParseResult.GetValueForOption(addInternalsVisibleToOpt) ?? [],
-                context.ParseResult.GetValueForOption(internalsVisibleToJustificationOpt),
+                context.ParseResult.GetValue(typeOpt) ?? [],
+                context.ParseResult.GetValue(namespaceOpt),
+                context.ParseResult.GetValue(toProjectOpt)!,
+                context.ParseResult.GetValue(toNamespaceOpt)!,
+                context.ParseResult.GetValue(analyzeDependenciesOpt),
+                context.ParseResult.GetValue(updateProjectReferencesOpt),
+                context.ParseResult.GetValue(projectReferenceJustificationOpt),
+                context.ParseResult.GetValue(addInternalsVisibleToOpt) ?? [],
+                context.ParseResult.GetValue(internalsVisibleToJustificationOpt),
                 values.SolutionPath,
                 values.DryRun));
 

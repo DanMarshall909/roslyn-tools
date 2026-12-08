@@ -254,7 +254,7 @@ public sealed class HostConfigurationTests
         public void Dispose()
         {
             if (Directory.Exists(Root))
-                Directory.Delete(Root, recursive: true);
+                TestDirectories.DeleteRecursive(Root);
         }
     }
 }

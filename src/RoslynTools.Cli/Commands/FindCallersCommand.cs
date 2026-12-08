@@ -28,14 +28,14 @@ internal sealed class FindCallersCommand(
         var includeTestsOpt = CommandOptionFactory.CreateIncludeTestsOption();
 
         var cmd = new Command("find-callers", "Find all invocation sites for a method");
-        cmd.AddAlias("callers");
+        cmd.Aliases.Add("callers");
         flags.AddTo(cmd);
         cmd.Add(includeTestsOpt);
 
         cmd.SetHandler(async ctx =>
         {
             var request = flags.Bind(ctx.ParseResult, FindCallersCliRequest.FromFlags);
-            var includeTests = ctx.ParseResult.GetValueForOption(includeTestsOpt);
+            var includeTests = ctx.ParseResult.GetValue(includeTestsOpt);
 
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,

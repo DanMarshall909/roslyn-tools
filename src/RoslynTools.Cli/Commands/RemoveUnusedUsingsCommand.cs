@@ -17,13 +17,17 @@ internal sealed class RemoveUnusedUsingsCommand(
 
     public Command Build()
     {
-        var fileArg = new Argument<string?>(
-            "file",
-            () => null,
-            "Optional .cs file path; omit to process every eligible file in the solution");
+        var fileArg = new Argument<string?>("file")
+        {
+            Description = "Optional .cs file path; omit to process every eligible file in the solution",
+            DefaultValueFactory = _ => null
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
-        var applyOpt = new Option<bool>("--apply", "Write the reviewed removals to disk");
+        var applyOpt = new Option<bool>("--apply")
+        {
+            Description = "Write the reviewed removals to disk"
+        };
         var command = new Command(
             "remove-unused-usings",
             "Remove compiler-confirmed unnecessary C# using directives")
@@ -33,7 +37,7 @@ internal sealed class RemoveUnusedUsingsCommand(
             dryRunOpt,
             applyOpt
         };
-        command.AddAlias("remove-unused-imports");
+        command.Aliases.Add("remove-unused-imports");
         CommandOptionFactory.RejectConflictingApplyAndDryRun(command, dryRunOpt, applyOpt);
 
         command.SetHandler(async context =>
@@ -42,10 +46,10 @@ internal sealed class RemoveUnusedUsingsCommand(
                 _daemon,
                 _operation,
                 new RemoveUnusedUsingsRequest(
-                    context.ParseResult.GetValueForArgument(fileArg),
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    DryRun: context.ParseResult.GetValueForOption(dryRunOpt)
-                            && !context.ParseResult.GetValueForOption(applyOpt)),
+                    context.ParseResult.GetValue(fileArg),
+                    context.ParseResult.GetValue(solutionOpt),
+                    DryRun: context.ParseResult.GetValue(dryRunOpt)
+                            && !context.ParseResult.GetValue(applyOpt)),
                 context);
         });
 

@@ -177,7 +177,7 @@ internal sealed record StaticDependencyReuseFixture(
         catch
         {
             workspace.Dispose();
-            Directory.Delete(root, recursive: true);
+            TestDirectories.DeleteRecursive(root);
             throw;
         }
     }
@@ -204,6 +204,6 @@ internal sealed record StaticDependencyReuseFixture(
     public void Dispose()
     {
         Workspace.Dispose();
-        Directory.Delete(Root, recursive: true);
+        TestDirectories.DeleteRecursive(Root);
     }
 }

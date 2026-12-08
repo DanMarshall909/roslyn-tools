@@ -26,11 +26,18 @@ internal sealed class MakeSealedCommand(
         var typeOpt = CommandOptionFactory.CreateTypeOption("--type", "Class to seal");
         var binder = RtCommandFlagBinder.Create()
             .WithSolution();
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview without writing (default)");
-        var applyOpt = new Option<bool>("--apply", "Apply the sealed modifier to disk");
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview without writing (default)",
+            DefaultValueFactory = _ => true
+        };
+        var applyOpt = new Option<bool>("--apply")
+        {
+            Description = "Apply the sealed modifier to disk"
+        };
 
         var cmd = new Command("make-sealed", "Add the sealed modifier to a class that has no derived types");
-        cmd.AddAlias("ms");
+        cmd.Aliases.Add("ms");
         cmd.AddAll(typeOpt, dryRunOpt, applyOpt);
         binder.AddTo(cmd);
         CommandOptionFactory.RejectConflictingApplyAndDryRun(cmd, dryRunOpt, applyOpt);
@@ -39,9 +46,9 @@ internal sealed class MakeSealedCommand(
         {
             var req = binder.Bind(ctx.ParseResult, f =>
                 new MakeSealedCliRequest(
-                    ctx.ParseResult.GetValueForOption(typeOpt)!,
+                    ctx.ParseResult.GetValue(typeOpt)!,
                     f.SolutionPath,
-                    !ctx.ParseResult.GetValueForOption(applyOpt)));
+                    !ctx.ParseResult.GetValue(applyOpt)));
             await ExecuteThroughDaemonAsync(new MakeSealedRequest(req.Type, req.SolutionPath, req.DryRun), ctx);
         });
 
@@ -49,7 +56,7 @@ internal sealed class MakeSealedCommand(
     }
     // Stryker restore all
 
-    private async Task ExecuteThroughDaemonAsync(MakeSealedRequest request, InvocationContext context)
+    private async Task ExecuteThroughDaemonAsync(MakeSealedRequest request, RtInvocationContext context)
     {
         await DaemonCommandExecutor.ExecuteAsync(
             _daemon,

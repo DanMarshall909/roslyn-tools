@@ -59,7 +59,7 @@ public sealed class AdhocProjectBuilder : IDisposable
         try
         {
             if (System.IO.Directory.Exists(Directory))
-                System.IO.Directory.Delete(Directory, true);
+                TestDirectories.DeleteRecursive(Directory);
         }
         catch
         {

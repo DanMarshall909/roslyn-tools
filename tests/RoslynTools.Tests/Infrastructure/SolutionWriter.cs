@@ -108,7 +108,8 @@ public class SolutionWriter : IDisposable
         new ConsoleSolutionWriteOutput().DocumentDiff(
             $"before\n{context}\nafter", $"updated-before\n{context}\nupdated-after", "test.cs");
 
-        var lines = _output.ToString().Split('\n');
+        // Console lines end with Environment.NewLine, which is CRLF on Windows.
+        var lines = _output.ToString().ReplaceLineEndings("\n").Split('\n');
         lines.Count(line => line.StartsWith("@@", StringComparison.Ordinal)).ShouldBe(expectedHunks);
         if (gap == 6)
             lines.ShouldContain("@@ -1,8 +1,8 @@");

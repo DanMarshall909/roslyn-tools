@@ -352,7 +352,7 @@ public sealed class ReadOnlyWorkspaceReuseTests
         public void Dispose()
         {
             if (Directory.Exists(Path))
-                Directory.Delete(Path, recursive: true);
+                TestDirectories.DeleteRecursive(Path);
         }
     }
 }

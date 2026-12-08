@@ -265,7 +265,7 @@ public sealed class DaemonCommandDispatcherTests
         finally
         {
             if (Directory.Exists(registryDirectory))
-                Directory.Delete(registryDirectory, recursive: true);
+                TestDirectories.DeleteRecursive(registryDirectory);
         }
     }
 
@@ -284,7 +284,14 @@ public sealed class DaemonCommandDispatcherTests
             [port],
             trustRegistry: null,
             sdkContextGuard: compatibility);
-        using var payload = JsonDocument.Parse("""{"value":"hello","solution":"/repo/App.slnx"}""");
+        // The dispatcher requires fully qualified paths, which need a drive on Windows.
+        var root = OperatingSystem.IsWindows() ? @"C:\" : "/";
+        var repository = Path.Combine(root, "repo");
+        using var payload = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            value = "hello",
+            solution = Path.Combine(repository, "App.slnx")
+        }));
 
         var response = await dispatcher.ExecuteAsync(new DaemonRpcRequest(
             DaemonRpcProtocol.CurrentVersion,
@@ -292,7 +299,7 @@ public sealed class DaemonCommandDispatcherTests
             DaemonRpcProtocol.ExecuteCommandMethod,
             "echo",
             payload.RootElement.Clone(),
-            "/caller"));
+            Path.Combine(root, "caller")));
 
         response.Result.ShouldBeNull();
         response.Error.ShouldNotBeNull();
@@ -301,7 +308,7 @@ public sealed class DaemonCommandDispatcherTests
         response.Error.Context.ShouldNotBeNull();
         response.Error.Context["daemonRestartRequired"].ShouldBe("true");
         port.InvocationCount.ShouldBe(0);
-        compatibility.CheckedDirectory.ShouldBe("/repo");
+        compatibility.CheckedDirectory.ShouldBe(repository);
     }
 
     [Fact]
@@ -747,7 +754,7 @@ public sealed class DaemonCommandDispatcherTests
         public void Dispose()
         {
             if (Directory.Exists(_directory))
-                Directory.Delete(_directory, recursive: true);
+                TestDirectories.DeleteRecursive(_directory);
         }
     }
 

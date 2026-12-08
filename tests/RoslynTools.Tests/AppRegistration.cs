@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.CommandLine.Help;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,7 +22,7 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        root.Options.ShouldContain(o => o.Name == "json");
+        root.Options.ShouldContain(o => o.BareName() == "json");
     }
 
     [Fact]
@@ -31,7 +32,7 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        root.Options.ShouldContain(o => o.Name == "llm");
+        root.Options.ShouldContain(o => o.BareName() == "llm");
     }
 
     [Fact]
@@ -41,7 +42,7 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        root.Options.ShouldContain(o => o.Name == "markdown");
+        root.Options.ShouldContain(o => o.BareName() == "markdown");
     }
 
     [Fact]
@@ -51,7 +52,7 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        root.Options.ShouldContain(o => o.Name == "yaml");
+        root.Options.ShouldContain(o => o.BareName() == "yaml");
     }
 
     [Fact]
@@ -61,7 +62,7 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        root.Options.ShouldContain(o => o.Name == "decisions");
+        root.Options.ShouldContain(o => o.BareName() == "decisions");
     }
 
     [Fact]
@@ -71,7 +72,7 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        root.Options.ShouldNotContain(o => o.Name == "strict-json");
+        root.Options.ShouldNotContain(o => o.BareName() == "strict-json");
     }
 
     [Fact]
@@ -81,7 +82,7 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        root.Options.ShouldContain(o => o.Name == "show-workspace-warnings");
+        root.Options.ShouldContain(o => o.BareName() == "show-workspace-warnings");
     }
 
     [Fact]
@@ -91,7 +92,7 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        root.Options.ShouldContain(o => o.Name == "full-workspace-evidence");
+        root.Options.ShouldContain(o => o.BareName() == "full-workspace-evidence");
     }
 
     [Fact]
@@ -101,7 +102,7 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        root.Options.ShouldContain(o => o.Name == "trust-repository");
+        root.Options.ShouldContain(o => o.BareName() == "trust-repository");
     }
 
     [Fact]
@@ -111,7 +112,11 @@ public sealed class AppRegistration
 
         App.RegisterGlobalOptions(root);
 
-        var names = root.Options.Select(o => o.Name).ToHashSet();
+        // RootCommand brings its own --help and --version; this test pins rt's global options.
+        var names = root.Options
+            .Where(o => o is not HelpOption and not VersionOption)
+            .Select(o => o.BareName())
+            .ToHashSet();
         names.ShouldBe(new HashSet<string>
             {
                 "json",

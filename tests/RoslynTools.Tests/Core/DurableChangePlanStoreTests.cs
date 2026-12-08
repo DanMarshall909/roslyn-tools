@@ -317,7 +317,11 @@ public sealed class DurableChangePlanStoreTests
         var results = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Task.Run(() =>
             fixture.CreateStore().Persist(envelope))));
 
-        results.ShouldAllBe(result => result.IsOk);
+        results.ShouldAllBe(
+            result => result.IsOk,
+            string.Join("; ", results.Where(result => result.IsErr).Select(result => result.Match(
+                _ => string.Empty,
+                error => $"{error.Kind}: {error.Message}"))));
         Directory.EnumerateFiles(fixture.StoreRoot, "*.plan", SearchOption.AllDirectories)
             .ShouldHaveSingleItem();
         Unwrap(fixture.CreateStore().Load(Unwrap(results[0]))).EnvelopeBytes
@@ -1866,7 +1870,7 @@ public sealed class DurableChangePlanStoreTests
         public void Dispose()
         {
             if (Directory.Exists(_root))
-                Directory.Delete(_root, recursive: true);
+                TestDirectories.DeleteRecursive(_root);
         }
 
         private static string Hash(byte[] content) =>

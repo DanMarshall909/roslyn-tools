@@ -19,7 +19,7 @@ public class Rename : IClassFixture<RtServicesFixture>
     {
         var command = _services.Resolve<RenameCommand>().Build();
 
-        command.Options.ShouldContain(opt => opt.Name == "new-name");
+        command.Options.ShouldContain(opt => opt.BareName() == "new-name");
     }
 
     [Fact]

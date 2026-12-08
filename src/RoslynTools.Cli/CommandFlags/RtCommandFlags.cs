@@ -223,22 +223,22 @@ internal sealed class RtCommandFlagBinder
 
     public RtFlagValues Bind(ParseResult parseResult)
     {
-        var applyIds = ToSet(_applyOpt is null ? [] : parseResult.GetValueForOption(_applyOpt) ?? []);
-        var skipIds = ToSet(_skipOpt is null ? [] : parseResult.GetValueForOption(_skipOpt) ?? []);
+        var applyIds = ToSet(_applyOpt is null ? [] : parseResult.GetValue(_applyOpt) ?? []);
+        var skipIds = ToSet(_skipOpt is null ? [] : parseResult.GetValue(_skipOpt) ?? []);
 
         var values = new RtFlagValues(
-            _solutionOpt is null ? null : parseResult.GetValueForOption(_solutionOpt),
-            _dryRunOpt is not null && parseResult.GetValueForOption(_dryRunOpt),
-            _topOpt is null ? 0 : parseResult.GetValueForOption(_topOpt),
-            _symbolOpt is null ? null : parseResult.GetValueForOption(_symbolOpt),
-            _scopeOpt is null ? null : parseResult.GetValueForOption(_scopeOpt),
-            _kindOpt is null ? null : parseResult.GetValueForOption(_kindOpt),
-            _typeOpt is null ? null : parseResult.GetValueForOption(_typeOpt),
-            _fileOpt is null ? null : parseResult.GetValueForOption(_fileOpt),
-            _jsonOpt is not null && parseResult.GetValueForOption(_jsonOpt),
-            _formatOpt is null ? null : parseResult.GetValueForOption(_formatOpt),
-            _verboseOpt is not null && parseResult.GetValueForOption(_verboseOpt),
-            _decisionsOpt is null ? null : parseResult.GetValueForOption(_decisionsOpt),
+            _solutionOpt is null ? null : parseResult.GetValue(_solutionOpt),
+            _dryRunOpt is not null && parseResult.GetValue(_dryRunOpt),
+            _topOpt is null ? 0 : parseResult.GetValue(_topOpt),
+            _symbolOpt is null ? null : parseResult.GetValue(_symbolOpt),
+            _scopeOpt is null ? null : parseResult.GetValue(_scopeOpt),
+            _kindOpt is null ? null : parseResult.GetValue(_kindOpt),
+            _typeOpt is null ? null : parseResult.GetValue(_typeOpt),
+            _fileOpt is null ? null : parseResult.GetValue(_fileOpt),
+            _jsonOpt is not null && parseResult.GetValue(_jsonOpt),
+            _formatOpt is null ? null : parseResult.GetValue(_formatOpt),
+            _verboseOpt is not null && parseResult.GetValue(_verboseOpt),
+            _decisionsOpt is null ? null : parseResult.GetValue(_decisionsOpt),
             applyIds,
             skipIds);
 
@@ -311,79 +311,117 @@ internal static class RtFlagCatalog
 
     public static Option<string?> CreateSolutionOption(string? description = null)
     {
-        return new Option<string?>("--solution", description ?? "Path to .sln/.slnx");
+        return new Option<string?>("--solution")
+        {
+            Description = description ?? "Path to .sln/.slnx"
+        };
     }
 
     public static Option<bool> CreateDryRunOption(string? description = null)
     {
-        return new Option<bool>(
-            "--dry-run",
-            () => true,
-            description ?? "Preview without writing (default; pass false to apply explicitly)");
+        return new Option<bool>("--dry-run")
+        {
+            Description = description ?? "Preview without writing (default; pass false to apply explicitly)",
+            DefaultValueFactory = _ => true
+        };
     }
 
     public static Option<int> CreateTopOption(string? description = null)
     {
-        return new Option<int>("--top", () => 0, description ?? "Return only top N results (0 = all)");
+        return new Option<int>("--top")
+        {
+            Description = description ?? "Return only top N results (0 = all)",
+            DefaultValueFactory = _ => 0
+        };
     }
 
     public static Option<string> CreateSymbolOption(string description)
     {
-        return new Option<string>("--symbol", description) { IsRequired = true };
+        return new Option<string>("--symbol")
+        {
+            Description = description,
+            Required = true
+        };
     }
 
     public static Option<string?> CreateScopeOption(string? description = null)
     {
-        return new Option<string?>("--scope", description ?? "Namespace/project prefix filter");
+        return new Option<string?>("--scope")
+        {
+            Description = description ?? "Namespace/project prefix filter"
+        };
     }
 
     public static Option<string?> CreateKindOption(string? description = null)
     {
-        return new Option<string?>("--kind", description ?? "Symbol kind hint");
+        return new Option<string?>("--kind")
+        {
+            Description = description ?? "Symbol kind hint"
+        };
     }
 
     public static Option<string?> CreateTypeOption(string? description = null)
     {
-        return new Option<string?>("--type", description ?? "Type name or fully-qualified type name");
+        return new Option<string?>("--type")
+        {
+            Description = description ?? "Type name or fully-qualified type name"
+        };
     }
 
     public static Option<string?> CreateFileOption(string? description = null)
     {
-        return new Option<string?>("--file", description ?? "Path to a C# source file");
+        return new Option<string?>("--file")
+        {
+            Description = description ?? "Path to a C# source file"
+        };
     }
 
     public static Option<bool> CreateJsonOption(string? description = null)
     {
-        return new Option<bool>("--json", description ?? "Emit JSON output");
+        return new Option<bool>("--json")
+        {
+            Description = description ?? "Emit JSON output"
+        };
     }
 
     public static Option<string?> CreateFormatOption(string? description = null)
     {
-        return new Option<string?>("--format", description ?? "Output format");
+        return new Option<string?>("--format")
+        {
+            Description = description ?? "Output format"
+        };
     }
 
     public static Option<bool> CreateVerboseOption(string? description = null)
     {
-        return new Option<bool>("--verbose", description ?? "Emit verbose diagnostic detail");
+        return new Option<bool>("--verbose")
+        {
+            Description = description ?? "Emit verbose diagnostic detail"
+        };
     }
 
     public static Option<string?> CreateDecisionsOption(string? description = null)
     {
-        return new Option<string?>("--decisions", description ?? "Path to a decisions file");
+        return new Option<string?>("--decisions")
+        {
+            Description = description ?? "Path to a decisions file"
+        };
     }
 
     public static Option<string[]> CreateApplyOption(string? description = null)
     {
-        return new Option<string[]>("--apply", description ?? "Only apply the selected decision ids")
+        return new Option<string[]>("--apply")
         {
+            Description = description ?? "Only apply the selected decision ids",
             AllowMultipleArgumentsPerToken = true
         };
     }
 
     public static Option<string[]> CreateSkipOption(string? description = null)
     {
-        return new Option<string[]>("--skip", description ?? "Skip the selected decision ids")
+        return new Option<string[]>("--skip")
         {
+            Description = description ?? "Skip the selected decision ids",
             AllowMultipleArgumentsPerToken = true
         };
     }

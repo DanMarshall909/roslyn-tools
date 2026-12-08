@@ -21,19 +21,22 @@ internal sealed class CircularDepsCommand(
 
     public Command Build()
     {
-        var scopeOpt = new Option<string?>("--scope", "Optional namespace prefix to limit analysis");
+        var scopeOpt = new Option<string?>("--scope")
+        {
+            Description = "Optional namespace prefix to limit analysis"
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to .sln/.slnx");
 
         var cmd = new Command("circular-deps", "Detect circular namespace/type dependencies in the solution");
-        cmd.AddAlias("cdeps");
+        cmd.Aliases.Add("cdeps");
         cmd.Add(scopeOpt);
         cmd.Add(solutionOpt);
 
         cmd.SetHandler(async context =>
         {
             var request = new CircularDepsRequest(
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(scopeOpt));
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(scopeOpt));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon, _operation, request, context.GetCancellationToken());
             result.Match(

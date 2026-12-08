@@ -26,23 +26,27 @@ internal sealed class ExtractStringConstantCommand : IRtCommand, IRefactorComman
     public Command Build()
     {
         var fileOpt = CommandOptionFactory.CreateStringOption("--file", "Path to the .cs file containing the literal");
-        var lineOpt = new Option<int>("--line", "Line number of the string literal to extract") { IsRequired = true };
+        var lineOpt = new Option<int>("--line")
+        {
+            Description = "Line number of the string literal to extract",
+            Required = true
+        };
         var nameOpt = CommandOptionFactory.CreateStringOption("--name", "Constant name to create");
         var solutionOpt = CommandOptionFactory.CreateSolutionOption();
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
         var cmd = new Command("extract-string-constant", "Extract a string literal into a private const string");
-        cmd.AddAlias("esc");
+        cmd.Aliases.Add("esc");
         cmd.AddAll(fileOpt, lineOpt, nameOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
         {
             var request = new ExtractStringConstantRequest(
-                context.ParseResult.GetValueForOption(fileOpt)!,
-                context.ParseResult.GetValueForOption(lineOpt),
-                context.ParseResult.GetValueForOption(nameOpt)!,
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(dryRunOpt));
+                context.ParseResult.GetValue(fileOpt)!,
+                context.ParseResult.GetValue(lineOpt),
+                context.ParseResult.GetValue(nameOpt)!,
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(dryRunOpt));
             await DaemonCommandExecutor.ExecuteAsync(_daemon, _operation, request, context);
         });
 

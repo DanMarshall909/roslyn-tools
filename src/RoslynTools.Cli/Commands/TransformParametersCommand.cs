@@ -20,20 +20,32 @@ internal sealed class TransformParametersCommand(
     public Command Build()
     {
         var methodOpt =
-            new Option<string>("--method", "Dot-separated TypeName.MethodName, e.g. OrderService.PlaceOrder")
-            { IsRequired = true };
-        var newTypeOpt = new Option<string?>("--new-type", "Name of the record to generate, e.g. PlaceOrderArgs");
-        var existingTypeOpt = new Option<string?>("--existing-type",
-            "Fully-qualified name of an existing type to reuse, e.g. MyApp.PlaceOrderArgs");
+            new Option<string>("--method")
+            {
+                Description = "Dot-separated TypeName.MethodName, e.g. OrderService.PlaceOrder",
+                Required = true
+            };
+        var newTypeOpt = new Option<string?>("--new-type")
+        {
+            Description = "Name of the record to generate, e.g. PlaceOrderArgs"
+        };
+        var existingTypeOpt = new Option<string?>("--existing-type")
+        {
+            Description = "Fully-qualified name of an existing type to reuse, e.g. MyApp.PlaceOrderArgs"
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to the .sln file. Auto-detected if omitted.");
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview changes without writing to disk (default).");
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview changes without writing to disk (default).",
+            DefaultValueFactory = _ => true
+        };
 
         var cmd = new Command("transform-parameters",
             "Extract method parameters into a new record and update all call sites.")
         {
             methodOpt, newTypeOpt, existingTypeOpt, solutionOpt, dryRunOpt
         };
-        cmd.AddAlias("tp");
+        cmd.Aliases.Add("tp");
 
         cmd.SetHandler(async context =>
         {
@@ -41,11 +53,11 @@ internal sealed class TransformParametersCommand(
                 _daemon,
                 _operation,
                 new TransformParametersRequest(
-                    context.ParseResult.GetValueForOption(methodOpt)!,
-                    context.ParseResult.GetValueForOption(newTypeOpt),
-                    context.ParseResult.GetValueForOption(existingTypeOpt),
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(methodOpt)!,
+                    context.ParseResult.GetValue(newTypeOpt),
+                    context.ParseResult.GetValue(existingTypeOpt),
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

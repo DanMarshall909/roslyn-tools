@@ -26,15 +26,20 @@ internal static class SuggestCommand
 
     internal static Command Build(SuggestOperation operation, IGitClient? git)
     {
-        var queryArg = new Argument<string?>("query",
-            "Natural-language description of what you want to do (omit to get git-context suggestions)")
+        var queryArg = new Argument<string?>("query")
         {
+            Description = "Natural-language description of what you want to do (omit to get git-context suggestions)",
             Arity = ArgumentArity.ZeroOrOne
         };
-        var topOpt = new Option<int>("--top", () => 3,
-            "Maximum number of ranked candidates to return");
-        var solutionOpt = new Option<string?>("--solution",
-            "Solution path to include in suggested invocations");
+        var topOpt = new Option<int>("--top")
+        {
+            Description = "Maximum number of ranked candidates to return",
+            DefaultValueFactory = _ => 3
+        };
+        var solutionOpt = new Option<string?>("--solution")
+        {
+            Description = "Solution path to include in suggested invocations"
+        };
 
         var cmd = new Command("suggest",
             "Find a relevant rt command or identify an unsupported plan task")
@@ -44,9 +49,9 @@ internal static class SuggestCommand
 
         cmd.SetHandler(async context =>
         {
-            var query = context.ParseResult.GetValueForArgument(queryArg);
-            var top = context.ParseResult.GetValueForOption(topOpt);
-            var solution = context.ParseResult.GetValueForOption(solutionOpt);
+            var query = context.ParseResult.GetValue(queryArg);
+            var top = context.ParseResult.GetValue(topOpt);
+            var solution = context.ParseResult.GetValue(solutionOpt);
 
             if (string.IsNullOrWhiteSpace(query))
             {

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using RoslynTools.Tests.Infrastructure;
 using Shouldly;
 
@@ -41,7 +42,10 @@ public class UnsupportedOutputFormatTests
 
         result.ExitCode.ShouldBe(1);
         result.Stderr.ShouldNotContain("does not support");
-        result.Stdout.ShouldContain(missingSolution);
+        // Compare the decoded message: JSON escapes the backslashes in Windows paths.
+        using var document = JsonDocument.Parse(result.Stdout);
+        document.RootElement.GetProperty("message").GetString().ShouldNotBeNull()
+            .ShouldContain(missingSolution);
     }
 
     [Fact]

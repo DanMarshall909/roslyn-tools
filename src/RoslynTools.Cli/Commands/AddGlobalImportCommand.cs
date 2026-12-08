@@ -25,16 +25,16 @@ internal sealed class AddGlobalImportCommand(
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
         var cmd = new Command("add-global-import", "Add a global using directive to an existing file");
-        cmd.AddAlias("agi");
+        cmd.Aliases.Add("agi");
         cmd.AddAll(fileOpt, namespaceOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
         {
             var request = new AddGlobalImportRequest(
-                context.ParseResult.GetValueForOption(fileOpt)!,
-                context.ParseResult.GetValueForOption(namespaceOpt)!,
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(dryRunOpt));
+                context.ParseResult.GetValue(fileOpt)!,
+                context.ParseResult.GetValue(namespaceOpt)!,
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(dryRunOpt));
             await DaemonCommandExecutor.ExecuteAsync(
                 _daemon,
                 _operation,

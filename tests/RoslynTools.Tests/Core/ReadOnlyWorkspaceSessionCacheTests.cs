@@ -3158,10 +3158,11 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
     [Fact]
     public void cache_key_requires_solution_repository_worktree_and_environment_identity()
     {
+        // The cache always builds keys from normalised paths (upper-cased on Windows).
         var key = new ReadOnlyWorkspaceSessionCache.WorkspaceCacheKey(
-            "/repo/App.slnx",
+            ReadOnlyWorkspaceSessionCache.WorkspaceCacheKey.NormalizePath("/repo/App.slnx"),
             "repository",
-            "/repo",
+            ReadOnlyWorkspaceSessionCache.WorkspaceCacheKey.NormalizePath("/repo"),
             "environment");
         var identity = new TrustedWorkspaceIdentity(
             "/repo/App.slnx",
@@ -3213,6 +3214,108 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
 
         telemetry.Events.Count(item => item.Kind == WorkspaceCacheEventKind.Dispose).ShouldBe(1);
         secondLease.Dispose();
+    }
+
+    [Fact]
+    public async Task idle_release_disposes_an_entry_unused_for_longer_than_the_idle_period()
+    {
+        using var root = new TemporaryDirectory();
+        var solutionPath = root.CreateSolution("App.slnx");
+        using var trust = RepositoryTrustContext.UseExplicitTrust(root.Path);
+        var loader = new TrackingOwnerLoader();
+        var telemetry = new RecordingTelemetry();
+        var clock = new ManualTimeProvider();
+        using var cache = new ReadOnlyWorkspaceSessionCache(
+            loader,
+            new StubFingerprint(),
+            telemetry,
+            timeProvider: clock);
+
+        using (await cache.AcquireAsync(solutionPath))
+        {
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(11));
+        var released = cache.ReleaseIdle(TimeSpan.FromMinutes(10));
+
+        released.ShouldBe(1);
+        loader.Owner!.DisposeCount.ShouldBe(1);
+        telemetry.Events.Count(item => item.Kind == WorkspaceCacheEventKind.Evict).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task idle_release_keeps_an_entry_used_within_the_idle_period()
+    {
+        using var root = new TemporaryDirectory();
+        var solutionPath = root.CreateSolution("App.slnx");
+        using var trust = RepositoryTrustContext.UseExplicitTrust(root.Path);
+        var loader = new StubLoader();
+        var clock = new ManualTimeProvider();
+        using var cache = new ReadOnlyWorkspaceSessionCache(
+            loader,
+            new StubFingerprint(),
+            new RecordingTelemetry(),
+            timeProvider: clock);
+
+        using (await cache.AcquireAsync(solutionPath))
+        {
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(9));
+        using (await cache.AcquireAsync(solutionPath))
+        {
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(9));
+        cache.ReleaseIdle(TimeSpan.FromMinutes(10)).ShouldBe(0);
+
+        using (await cache.AcquireAsync(solutionPath))
+        {
+        }
+
+        loader.LoadCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task idle_release_defers_disposal_until_an_active_lease_ends_and_next_use_reloads()
+    {
+        using var root = new TemporaryDirectory();
+        var solutionPath = root.CreateSolution("App.slnx");
+        using var trust = RepositoryTrustContext.UseExplicitTrust(root.Path);
+        var loader = new TrackingOwnerLoader();
+        var clock = new ManualTimeProvider();
+        using var cache = new ReadOnlyWorkspaceSessionCache(
+            loader,
+            new StubFingerprint(),
+            new RecordingTelemetry(),
+            timeProvider: clock);
+
+        var lease = await cache.AcquireAsync(solutionPath);
+        var firstOwner = loader.Owner!;
+        clock.Advance(TimeSpan.FromMinutes(11));
+
+        cache.ReleaseIdle(TimeSpan.FromMinutes(10)).ShouldBe(1);
+        firstOwner.DisposeCount.ShouldBe(0);
+
+        lease.Dispose();
+        firstOwner.DisposeCount.ShouldBe(1);
+
+        using (await cache.AcquireAsync(solutionPath))
+        {
+        }
+
+        loader.Owner.ShouldNotBeSameAs(firstOwner);
+    }
+
+    [Fact]
+    public void idle_release_rejects_a_non_positive_idle_period()
+    {
+        using var cache = new ReadOnlyWorkspaceSessionCache(
+            new StubLoader(),
+            new StubFingerprint(),
+            new RecordingTelemetry());
+
+        Should.Throw<ArgumentOutOfRangeException>(() => cache.ReleaseIdle(TimeSpan.Zero));
     }
 
     [Fact]
@@ -4103,6 +4206,17 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
         }
     }
 
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        internal void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+    }
+
     private sealed class TrackingOwnerLoader : IWorkspaceSnapshotLoader
     {
         internal TrackingOwner? Owner { get; private set; }
@@ -4340,7 +4454,7 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
         public void Dispose()
         {
             if (Directory.Exists(Path))
-                Directory.Delete(Path, recursive: true);
+                TestDirectories.DeleteRecursive(Path);
         }
     }
 }

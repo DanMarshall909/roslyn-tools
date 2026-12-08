@@ -1083,7 +1083,7 @@ public sealed class DurableOperationLedgerTests
         public void Dispose()
         {
             if (Directory.Exists(_root))
-                Directory.Delete(_root, recursive: true);
+                TestDirectories.DeleteRecursive(_root);
         }
     }
 

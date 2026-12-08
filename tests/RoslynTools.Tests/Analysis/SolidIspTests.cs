@@ -434,8 +434,8 @@ public class SolidIspTests
     {
         var cmd = App.Commands.Single(entry => entry.Info.Name == "solid").Build();
         var minMembersOpt = cmd.Options.OfType<Option<int>>()
-            .First(o => o.Name == "min-members");
-        minMembersOpt.Parse("").GetValueForOption(minMembersOpt).ShouldBe(7);
+            .First(o => o.BareName() == "min-members");
+        cmd.Parse("").GetValue(minMembersOpt).ShouldBe(7);
     }
 
     [Fact]
@@ -443,7 +443,7 @@ public class SolidIspTests
     {
         var cmd = App.Commands.Single(entry => entry.Info.Name == "solid").Build();
         var principleOpt = cmd.Options.OfType<Option<string>>()
-            .First(o => o.Name == "principle");
+            .First(o => o.BareName() == "principle");
         Assert.Contains("ISP", principleOpt.Description, StringComparison.Ordinal);
     }
 }

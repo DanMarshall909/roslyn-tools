@@ -78,7 +78,9 @@ internal sealed class DaemonLauncher : IDaemonLauncher
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true
+                RedirectStandardError = true,
+                // Never inherit the host's stdin (the MCP protocol pipe): see RepositoryTrustRegistry.RunGit.
+                RedirectStandardInput = true
             };
             foreach (var argument in command.Arguments)
                 startInfo.ArgumentList.Add(argument);

@@ -3021,7 +3021,7 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
         public void Dispose()
         {
             Workspace.Dispose();
-            Directory.Delete(Root, recursive: true);
+            TestDirectories.DeleteRecursive(Root);
         }
     }
 }

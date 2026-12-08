@@ -21,25 +21,31 @@ internal sealed class SourceCommand(
 
     public Command Build()
     {
-        var symbolArg = new Argument<string>("symbol", "Fully-qualified member or type name");
+        var symbolArg = new Argument<string>("symbol")
+        {
+            Description = "Fully-qualified member or type name"
+        };
         var flags = RtCommandFlagBinder.Create()
             .WithSolution("Path to the .sln/.slnx file")
             .WithKind("Symbol kind hint: type, method, property, field");
-        var includeRelatedOpt = new Option<bool>(
-            "--include-related",
-            "Include one-hop source declarations for the related symbols listed at the bottom");
-        var relatedLimitOpt = new Option<int>(
-            "--related-limit",
-            () => 10,
-            "Maximum related symbols to list (1-100)");
-        var maxSourceBytesOpt = new Option<int>(
-            "--max-source-bytes",
-            () => SourceOperation.DefaultMaximumSourceBytes,
-            $"Maximum UTF-8 bytes across returned source text "
-            + $"({SourceOperation.MinimumSourceBytes}-{_operation.Definition.Product.Limits.MaximumOutputBytes})");
-        var continuationOpt = new Option<string?>(
-            "--continuation",
-            "Opaque continuation from a prior truncated source response");
+        var includeRelatedOpt = new Option<bool>("--include-related")
+        {
+            Description = "Include one-hop source declarations for the related symbols listed at the bottom"
+        };
+        var relatedLimitOpt = new Option<int>("--related-limit")
+        {
+            Description = "Maximum related symbols to list (1-100)",
+            DefaultValueFactory = _ => 10
+        };
+        var maxSourceBytesOpt = new Option<int>("--max-source-bytes")
+        {
+            Description = $"Maximum UTF-8 bytes across returned source text " + $"({SourceOperation.MinimumSourceBytes}-{_operation.Definition.Product.Limits.MaximumOutputBytes})",
+            DefaultValueFactory = _ => SourceOperation.DefaultMaximumSourceBytes
+        };
+        var continuationOpt = new Option<string?>("--continuation")
+        {
+            Description = "Opaque continuation from a prior truncated source response"
+        };
 
         var cmd = new Command("source", "Print a symbol's source and its related source symbols (JSON)")
         {
@@ -53,11 +59,11 @@ internal sealed class SourceCommand(
 
         cmd.SetHandler(async ctx =>
         {
-            var symbol = ctx.ParseResult.GetValueForArgument(symbolArg);
-            var includeRelated = ctx.ParseResult.GetValueForOption(includeRelatedOpt);
-            var relatedLimit = ctx.ParseResult.GetValueForOption(relatedLimitOpt);
-            var maxSourceBytes = ctx.ParseResult.GetValueForOption(maxSourceBytesOpt);
-            var continuation = ctx.ParseResult.GetValueForOption(continuationOpt);
+            var symbol = ctx.ParseResult.GetValue(symbolArg)!;
+            var includeRelated = ctx.ParseResult.GetValue(includeRelatedOpt);
+            var relatedLimit = ctx.ParseResult.GetValue(relatedLimitOpt);
+            var maxSourceBytes = ctx.ParseResult.GetValue(maxSourceBytesOpt);
+            var continuation = ctx.ParseResult.GetValue(continuationOpt);
             var request = flags.Bind(
                 ctx.ParseResult,
                 f => SourceCliRequest.FromFlags(

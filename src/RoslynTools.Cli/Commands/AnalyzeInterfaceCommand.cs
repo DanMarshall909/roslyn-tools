@@ -19,12 +19,25 @@ internal sealed class AnalyzeInterfaceCommand(DaemonRpcRecoveryCoordinator daemo
 
     public Command Build()
     {
-        var interfaceArg = new Argument<string>("interface", "Interface symbol to analyze");
+        var interfaceArg = new Argument<string>("interface")
+        {
+            Description = "Interface symbol to analyze"
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to the .sln/.slnx file");
-        var scopeOpt = new Option<string?>("--scope", "Project name or namespace prefix to restrict analysis");
-        var includeTestsOpt = new Option<bool>("--include-tests", () => false, "Include test projects in results");
-        var suggestOpt = new Option<bool>("--suggest", () => false,
-            "Augment output with advisory minimal replacement interface suggestions per consumer");
+        var scopeOpt = new Option<string?>("--scope")
+        {
+            Description = "Project name or namespace prefix to restrict analysis"
+        };
+        var includeTestsOpt = new Option<bool>("--include-tests")
+        {
+            Description = "Include test projects in results",
+            DefaultValueFactory = _ => false
+        };
+        var suggestOpt = new Option<bool>("--suggest")
+        {
+            Description = "Augment output with advisory minimal replacement interface suggestions per consumer",
+            DefaultValueFactory = _ => false
+        };
 
         var cmd = new Command("analyze-interface", "Group interface consumers by the exact members they use");
         cmd.Add(interfaceArg);
@@ -36,11 +49,11 @@ internal sealed class AnalyzeInterfaceCommand(DaemonRpcRecoveryCoordinator daemo
         cmd.SetHandler(async context =>
         {
             var request = new AnalyzeInterfaceRequest(
-                context.ParseResult.GetValueForArgument(interfaceArg),
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(scopeOpt),
-                context.ParseResult.GetValueForOption(includeTestsOpt),
-                context.ParseResult.GetValueForOption(suggestOpt));
+                context.ParseResult.GetValue(interfaceArg)!,
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(scopeOpt),
+                context.ParseResult.GetValue(includeTestsOpt),
+                context.ParseResult.GetValue(suggestOpt));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,
                 _operation,

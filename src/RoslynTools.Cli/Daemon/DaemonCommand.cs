@@ -22,10 +22,10 @@ internal static class DaemonCommand
             "daemon",
             "Manage the experimental background daemon (enable command routing with "
             + $"daemon.enabled in host configuration or {DaemonRuntime.ExperimentEnvironmentVariable}=1)");
-        cmd.AddCommand(BuildStart());
-        cmd.AddCommand(BuildStop());
-        cmd.AddCommand(BuildStatus());
-        cmd.AddCommand(BuildLogs());
+        cmd.Subcommands.Add(BuildStart());
+        cmd.Subcommands.Add(BuildStop());
+        cmd.Subcommands.Add(BuildStatus());
+        cmd.Subcommands.Add(BuildLogs());
         return cmd;
     }
 
@@ -83,7 +83,7 @@ internal static class DaemonCommand
         var cmd = new Command("stop", "Stop the running daemon");
         cmd.SetHandler(async ctx =>
         {
-            var sp = ctx.BindingContext.GetService<IServiceProvider>();
+            var sp = ctx.Services;
             var client = sp?.GetService<DaemonClient>();
             var state = DaemonState.TryRead();
 

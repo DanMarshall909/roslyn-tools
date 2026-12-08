@@ -19,21 +19,25 @@ internal sealed class AddXmlDocCommand(
 
     public Command Build()
     {
-        var fromJsonOpt = new Option<FileInfo>("--from-json", "JSON file mapping FQN → summary string") { IsRequired = true };
+        var fromJsonOpt = new Option<FileInfo>("--from-json")
+        {
+            Description = "JSON file mapping FQN → summary string",
+            Required = true
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption();
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
         var cmd = new Command("add-xml-doc", "Insert XML <summary> doc comments from a JSON map");
-        cmd.AddAlias("xmldoc");
+        cmd.Aliases.Add("xmldoc");
         cmd.AddAll(fromJsonOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
         {
-            var fromJson = context.ParseResult.GetValueForOption(fromJsonOpt)!;
+            var fromJson = context.ParseResult.GetValue(fromJsonOpt)!;
             var request = new AddXmlDocRequest(
                 fromJson.FullName,
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(dryRunOpt),
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(dryRunOpt),
                 Directory.GetCurrentDirectory());
             await DaemonCommandExecutor.ExecuteAsync(
                 _daemon,

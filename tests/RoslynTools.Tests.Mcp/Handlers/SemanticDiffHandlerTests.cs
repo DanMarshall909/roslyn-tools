@@ -236,7 +236,7 @@ public sealed class SemanticDiffHandlerTests
         }
         finally
         {
-            Directory.Delete(nonRepo, recursive: true);
+            TestDirectories.DeleteRecursive(nonRepo);
         }
     }
 

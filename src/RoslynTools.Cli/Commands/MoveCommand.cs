@@ -18,17 +18,31 @@ internal sealed class MoveCommand(
     public Command Build()
     {
         var solutionOpt = CommandOptionFactory.CreateSolutionOption("Path to the .sln/.slnx file");
-        var typeOpt = new Option<string?>("--type",
-            "Fully-qualified type name (e.g. ProjectX.Core.Services.BookingService)");
-        var namespaceOpt = new Option<string?>("--namespace",
-            "Source namespace root; descendant namespaces are included");
-        var toNamespaceOpt = new Option<string?>("--to-namespace",
-            "Target namespace. Optional when --to-project preserves the existing namespace.");
-        var toProjectOpt = new Option<string?>("--to-project",
-            "Target project for a type-to-project move");
-        var dryRunOpt = new Option<bool>("--dry-run", () => true, "Preview changes without writing to disk (default)");
-        var moveFileOpt = new Option<bool>("--move-file",
-            "Move declaration files to the target namespace folder for type or namespace moves; cannot be combined with --to-project");
+        var typeOpt = new Option<string?>("--type")
+        {
+            Description = "Fully-qualified type name (e.g. ProjectX.Core.Services.BookingService)"
+        };
+        var namespaceOpt = new Option<string?>("--namespace")
+        {
+            Description = "Source namespace root; descendant namespaces are included"
+        };
+        var toNamespaceOpt = new Option<string?>("--to-namespace")
+        {
+            Description = "Target namespace. Optional when --to-project preserves the existing namespace."
+        };
+        var toProjectOpt = new Option<string?>("--to-project")
+        {
+            Description = "Target project for a type-to-project move"
+        };
+        var dryRunOpt = new Option<bool>("--dry-run")
+        {
+            Description = "Preview changes without writing to disk (default)",
+            DefaultValueFactory = _ => true
+        };
+        var moveFileOpt = new Option<bool>("--move-file")
+        {
+            Description = "Move declaration files to the target namespace folder for type or namespace moves; cannot be combined with --to-project"
+        };
 
         var command = new Command(
             "move",
@@ -45,9 +59,9 @@ internal sealed class MoveCommand(
 
         command.SetHandler(async context =>
         {
-            var type = context.ParseResult.GetValueForOption(typeOpt);
-            var sourceNamespace = context.ParseResult.GetValueForOption(namespaceOpt);
-            var targetProject = context.ParseResult.GetValueForOption(toProjectOpt);
+            var type = context.ParseResult.GetValue(typeOpt);
+            var sourceNamespace = context.ParseResult.GetValue(namespaceOpt);
+            var targetProject = context.ParseResult.GetValue(toProjectOpt);
             var mode = sourceNamespace is not null
                 ? MoveMode.NamespaceToNamespace
                 : targetProject is not null
@@ -60,11 +74,11 @@ internal sealed class MoveCommand(
                     mode,
                     type,
                     sourceNamespace,
-                    context.ParseResult.GetValueForOption(toNamespaceOpt),
+                    context.ParseResult.GetValue(toNamespaceOpt),
                     targetProject,
-                    context.ParseResult.GetValueForOption(moveFileOpt),
-                    context.ParseResult.GetValueForOption(solutionOpt),
-                    context.ParseResult.GetValueForOption(dryRunOpt)),
+                    context.ParseResult.GetValue(moveFileOpt),
+                    context.ParseResult.GetValue(solutionOpt),
+                    context.ParseResult.GetValue(dryRunOpt)),
                 context);
         });
 

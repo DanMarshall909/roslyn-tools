@@ -18,24 +18,29 @@ internal sealed class MigrateToIOptionsCommand(
 
     public Command Build()
     {
-        var sectionOpt = new Option<string?>("--section",
-            "Configuration section name, for example MyFeature or Parent:Child");
-        var nameOpt = new Option<string?>("--name", "Options POCO type name in PascalCase");
+        var sectionOpt = new Option<string?>("--section")
+        {
+            Description = "Configuration section name, for example MyFeature or Parent:Child"
+        };
+        var nameOpt = new Option<string?>("--name")
+        {
+            Description = "Options POCO type name in PascalCase"
+        };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption();
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
         var cmd = new Command("migrate-to-ioptions",
             "Create an options POCO and register it with services.Configure<T>");
-        cmd.AddAlias("mti");
+        cmd.Aliases.Add("mti");
         cmd.AddAll(sectionOpt, nameOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
         {
             var request = new MigrateToIOptionsRequest(
-                context.ParseResult.GetValueForOption(sectionOpt)!,
-                context.ParseResult.GetValueForOption(nameOpt)!,
-                context.ParseResult.GetValueForOption(solutionOpt),
-                context.ParseResult.GetValueForOption(dryRunOpt));
+                context.ParseResult.GetValue(sectionOpt)!,
+                context.ParseResult.GetValue(nameOpt)!,
+                context.ParseResult.GetValue(solutionOpt),
+                context.ParseResult.GetValue(dryRunOpt));
             await DaemonCommandExecutor.ExecuteAsync(
                 _daemon,
                 _operation,

@@ -25,21 +25,28 @@ internal sealed class ComplexityCommand(
         var flags = RtCommandFlagBinder.Create()
             .WithSolution("Path to .sln/.slnx")
             .WithTop("Return top N methods and their full type/namespace rollups (0 = all)");
-        var thresholdOpt = new Option<int>("--threshold", () => 0,
-            "Minimum metric value to include a method (0 = include all)");
+        var thresholdOpt = new Option<int>("--threshold")
+        {
+            Description = "Minimum metric value to include a method (0 = include all)",
+            DefaultValueFactory = _ => 0
+        };
         var sortOpt =
-            new Option<string>("--sort", () => "cyclomatic", "Sort metric: cyclomatic, cognitive, loc, params");
+            new Option<string>("--sort")
+            {
+                Description = "Sort metric: cyclomatic, cognitive, loc, params",
+                DefaultValueFactory = _ => "cyclomatic"
+            };
 
         var cmd = new Command("complexity",
             "Measure cyclomatic/cognitive complexity, LOC, and param counts per method");
-        cmd.AddAlias("cx");
+        cmd.Aliases.Add("cx");
         flags.AddTo(cmd);
         cmd.AddAll(thresholdOpt, sortOpt);
 
         cmd.SetHandler(async context =>
         {
-            var threshold = context.ParseResult.GetValueForOption(thresholdOpt);
-            var sort = context.ParseResult.GetValueForOption(sortOpt)!;
+            var threshold = context.ParseResult.GetValue(thresholdOpt);
+            var sort = context.ParseResult.GetValue(sortOpt)!;
             var request = flags.Bind(context.ParseResult, f => ComplexityCliRequest.FromFlags(f, threshold, sort));
             var result = await DaemonCommandExecutor.ExecuteTypedAsync(
                 _daemon,

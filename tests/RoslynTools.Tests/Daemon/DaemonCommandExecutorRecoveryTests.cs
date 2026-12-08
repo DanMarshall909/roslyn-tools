@@ -429,7 +429,7 @@ public sealed class DaemonCommandExecutorRecoveryTests : IDisposable
         rpc.CallCount.ShouldBe(0);
     }
 
-    private static InvocationContext CreateInvocationContext() =>
+    private static RtInvocationContext CreateInvocationContext() =>
         new(new RootCommand().Parse([]));
 
     private static ApplicationCommandDefinition ReadOnlyDefinition() => new(
@@ -546,7 +546,7 @@ public sealed class DaemonCommandExecutorRecoveryTests : IDisposable
         public void Dispose()
         {
             if (Directory.Exists(Path))
-                Directory.Delete(Path, recursive: true);
+                TestDirectories.DeleteRecursive(Path);
         }
     }
 

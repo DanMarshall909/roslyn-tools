@@ -247,9 +247,9 @@ public sealed class AnalyzeInterface : IClassFixture<RtServicesFixture>, IDispos
         var command = _services.Resolve<AnalyzeInterfaceCommand>().Build();
 
         command.Arguments.ShouldContain(argument => argument.Name == "interface");
-        command.Options.ShouldContain(option => option.Name == "solution");
-        command.Options.ShouldContain(option => option.Name == "scope");
-        command.Options.ShouldContain(option => option.Name == "include-tests");
+        command.Options.ShouldContain(option => option.BareName() == "solution");
+        command.Options.ShouldContain(option => option.BareName() == "scope");
+        command.Options.ShouldContain(option => option.BareName() == "include-tests");
 
         var formats = AnalyzeInterfaceCommand.Info.SupportedFormats;
         formats.ShouldNotBeNull();
@@ -265,7 +265,7 @@ public sealed class AnalyzeInterface : IClassFixture<RtServicesFixture>, IDispos
     public async Task registers_suggest_flag_on_the_command()
     {
         var command = _services.Resolve<AnalyzeInterfaceCommand>().Build();
-        command.Options.ShouldContain(option => option.Name == "suggest");
+        command.Options.ShouldContain(option => option.BareName() == "suggest");
     }
 
     [Fact]
