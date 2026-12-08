@@ -46,6 +46,8 @@ rt analyze language-features --solution MyApp.slnx --trust-repository
 
 Heuristic findings are prompts for investigation, not compiler errors. Preserve their evidence and limitations when reporting them.
 
+When `find-magic-strings` shows a value that already has a constant, `replace-with-constant` uses it at the sites you approve (see [Refactoring safely](/docs/refactoring-safely/#review-what-a-shared-literal-means)).
+
 ## Compare semantic changes
 
 `semantic-diff` compares C# structure while ignoring formatting-only noise:
