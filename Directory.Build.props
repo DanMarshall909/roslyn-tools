@@ -7,6 +7,8 @@
     <ItemGroup>
         <!-- MSBuildLocator supplies SDK-owned runtime assemblies; retain the package's compile APIs. -->
         <PackageReference Include="Microsoft.Build.Framework" ExcludeAssets="runtime" />
+        <!-- Microsoft.Build depends on StringTools; MSBuildLocator 1.11+ rejects its runtime copy (MSBL001). -->
+        <PackageReference Include="Microsoft.NET.StringTools" ExcludeAssets="runtime" />
         <PackageReference Include="Roslynator.Analyzers">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

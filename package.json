@@ -16,13 +16,13 @@
     "test": "npm run test:content && npm run build && npm run test:site"
   },
   "dependencies": {
-    "astro": "7.2.8"
+    "astro": "7.4.14"
   },
   "devDependencies": {
-    "esbuild": "0.28.1"
+    "esbuild": "0.28.2"
   },
   "overrides": {
-    "esbuild": "0.28.1"
+    "esbuild": "0.28.2"
   },
   "engines": {
     "node": ">=22"

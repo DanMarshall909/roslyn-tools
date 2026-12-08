@@ -62,8 +62,10 @@ public class FindUnusedUnparsableSyntax
 
                                           public sealed class Registry { }
 
-                                          public readonly union ValueExpression(int, string);
+                                          public readonly variant ValueExpression(int, string);
                                           """);
+        // `variant` is no C# keyword, so every parser misreads this line the way parsers before
+        // C# 15 misread `union`: a method returning `variant` with unnamed parameters.
         var (workspace, solution) = project.Build();
         using (workspace)
         {
