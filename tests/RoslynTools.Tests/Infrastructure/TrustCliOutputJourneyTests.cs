@@ -170,7 +170,8 @@ public sealed class TrustCliOutputJourneyTests
     {
         if (relaxJson)
         {
-            output.ShouldContain(repositoryPath);
+            // Even relaxed JSON escapes '\', so Windows path separators appear doubled.
+            output.ShouldContain(repositoryPath.Replace("\\", "\\\\", StringComparison.Ordinal));
             output.ShouldNotContain("\\u00E9");
             output.ShouldNotContain("\\u0026");
             output.ShouldNotContain("\\u0027");
@@ -221,7 +222,7 @@ public sealed class TrustCliOutputJourneyTests
         public void Dispose()
         {
             if (Directory.Exists(Root))
-                Directory.Delete(Root, recursive: true);
+                TestDirectories.DeleteRecursive(Root);
         }
 
         private void InitializeRepository()

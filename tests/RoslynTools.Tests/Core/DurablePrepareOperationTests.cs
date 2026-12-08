@@ -1064,7 +1064,7 @@ public sealed class DurablePrepareOperationTests
         public void Dispose()
         {
             if (Directory.Exists(_root))
-                Directory.Delete(_root, recursive: true);
+                TestDirectories.DeleteRecursive(_root);
         }
 
         private static string Hash(byte[] content) =>

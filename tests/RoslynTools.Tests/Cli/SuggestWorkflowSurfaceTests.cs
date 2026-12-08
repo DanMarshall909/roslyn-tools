@@ -1,6 +1,7 @@
 using System.Text.Json;
 using RoslynTools.Services.SemanticDiff.Git;
 using RoslynTools.Tests.Infrastructure;
+using RoslynTools.Tests.Suggest;
 using Shouldly;
 
 namespace RoslynTools.Tests.Cli;
@@ -330,7 +331,7 @@ public sealed class SuggestWorkflowSurfaceTests
         response.GetProperty("Results").GetArrayLength().ShouldBe(0);
         var step = response.GetProperty("Workflow").GetProperty("Steps")[0];
         step.GetProperty("CliInvocation").GetString().ShouldBe(
-            $"rt inspect relationships implementations IRtCommand --solution {Path.Combine(RtCliHost.RepoRoot, "RoslynTools.slnx")} --json");
+            $"rt inspect relationships implementations IRtCommand --solution {ExpectedCli.Argument(Path.Combine(RtCliHost.RepoRoot, "RoslynTools.slnx"))} --json");
         step.GetProperty("McpArguments").GetProperty("symbol").GetString().ShouldBe("IRtCommand");
         step.GetProperty("McpArguments").GetProperty("solution").GetString().ShouldBe(
             Path.Combine(RtCliHost.RepoRoot, "RoslynTools.slnx"));
@@ -344,7 +345,7 @@ public sealed class SuggestWorkflowSurfaceTests
 
         result.ExitCode.ShouldBe(0);
         result.Stdout.ShouldContain(
-            $"rt inspect relationships implementations IRtCommand --solution {Path.Combine(RtCliHost.RepoRoot, "RoslynTools.slnx")} --json");
+            $"rt inspect relationships implementations IRtCommand --solution {ExpectedCli.Argument(Path.Combine(RtCliHost.RepoRoot, "RoslynTools.slnx"))} --json");
         result.Stdout.ShouldContain("Partial");
         result.Stdout.ShouldNotContain("extract-interface");
     }
@@ -372,7 +373,7 @@ public sealed class SuggestWorkflowSurfaceTests
         var solution = Path.Combine(RtCliHost.RepoRoot, "RoslynTools.slnx");
         var invocation = $"rt inspect relationships references {symbol}"
                          + (kind is null ? "" : $" --kind {kind}")
-                         + $" --solution {solution} --json";
+                         + $" --solution {ExpectedCli.Argument(solution)} --json";
         step.GetProperty("CliInvocation").GetString().ShouldBe(invocation);
         step.GetProperty("McpTool").GetString().ShouldBe("relationships");
         step.GetProperty("McpArguments").GetProperty("symbol").GetString().ShouldBe(symbol);
@@ -419,7 +420,7 @@ public sealed class SuggestWorkflowSurfaceTests
         var step = response.GetProperty("Workflow").GetProperty("Steps")[0];
         var solution = Path.Combine(RtCliHost.RepoRoot, "RoslynTools.slnx");
         step.GetProperty("CliInvocation").GetString().ShouldBe(
-            $"rt analyze check-architecture --config .rt/architecture.json --solution {solution} --json");
+            $"rt analyze check-architecture --config .rt/architecture.json --solution {ExpectedCli.Argument(solution)} --json");
         step.GetProperty("McpTool").GetString().ShouldBe("check_architecture");
         step.GetProperty("McpArguments").GetProperty("config").GetString()
             .ShouldBe(".rt/architecture.json");
@@ -452,7 +453,7 @@ public sealed class SuggestWorkflowSurfaceTests
         response.GetProperty("Outcome").GetString().ShouldBe("Recommendations");
         var step = response.GetProperty("Workflow").GetProperty("Steps")[0];
         step.GetProperty("CliInvocation").GetString().ShouldBe(
-            $"rt analyze semantic-diff --directory {RtCliHost.RepoRoot} --json");
+            $"rt analyze semantic-diff --directory {ExpectedCli.Argument(RtCliHost.RepoRoot)} --json");
         step.GetProperty("McpTool").GetString().ShouldBe("semantic_diff");
         step.GetProperty("McpArguments").GetProperty("directory").GetString()
             .ShouldBe(RtCliHost.RepoRoot);

@@ -1047,7 +1047,7 @@ internal sealed class DurableChangePlanStore
             missing.Push(current);
         while (missing.TryPop(out var path))
         {
-            Directory.CreateDirectory(path);
+            CreatePrivateDirectory(path);
             ApplyDirectoryPermissions(path);
             _durability.FlushDirectoryMetadata(path);
             var parent = Path.GetDirectoryName(path);
@@ -1339,6 +1339,32 @@ internal sealed class DurableChangePlanStore
         return false;
     }
 
+    /// <summary>
+    ///     Creates a directory that is private from its first instant. Creating it with
+    ///     default protection and restricting it afterwards lets a concurrent writer observe,
+    ///     and fail-closed validate, the inherited ACL or umask mode in between.
+    /// </summary>
+    private static void CreatePrivateDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                new DirectoryInfo(path).Create(PrivateDirectorySecurityOnWindows());
+            }
+            catch (IOException) when (Directory.Exists(path))
+            {
+                // A concurrent writer created it first, already private; the caller re-applies
+                // and validates the protection either way.
+            }
+            return;
+        }
+
+        Directory.CreateDirectory(
+            path,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
     private static void ApplyDirectoryPermissions(string path)
     {
         // Stryker disable all : Windows ACL application is exercised by the native Windows filesystem job.
@@ -1367,7 +1393,11 @@ internal sealed class DurableChangePlanStore
 
     // Stryker disable all : Windows ACL behavior is exercised by the native Windows filesystem job.
     [SupportedOSPlatform("windows")]
-    private static void ApplyDirectoryPermissionsOnWindows(string path)
+    private static void ApplyDirectoryPermissionsOnWindows(string path) =>
+        new DirectoryInfo(path).SetAccessControl(PrivateDirectorySecurityOnWindows());
+
+    [SupportedOSPlatform("windows")]
+    private static DirectorySecurity PrivateDirectorySecurityOnWindows()
     {
         var owner = CurrentWindowsPrincipal();
         var security = new DirectorySecurity();
@@ -1379,7 +1409,7 @@ internal sealed class DurableChangePlanStore
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None,
             AccessControlType.Allow));
-        new DirectoryInfo(path).SetAccessControl(security);
+        return security;
     }
     // Stryker restore all
 

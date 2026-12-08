@@ -32,7 +32,7 @@ public sealed class SuggestGitContextSurfaceTests
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            TestDirectories.DeleteRecursive(directory);
         }
     }
 
@@ -162,6 +162,6 @@ public sealed class SuggestGitContextSurfaceTests
                     $"git {string.Join(' ', arguments)} failed ({process.ExitCode}): {stderr}{stdout}");
         }
 
-        public void Dispose() => Directory.Delete(Path, recursive: true);
+        public void Dispose() => TestDirectories.DeleteRecursive(Path);
     }
 }

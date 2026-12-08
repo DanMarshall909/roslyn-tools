@@ -546,7 +546,7 @@ public sealed class DaemonCommandExecutorRecoveryTests : IDisposable
         public void Dispose()
         {
             if (Directory.Exists(Path))
-                Directory.Delete(Path, recursive: true);
+                TestDirectories.DeleteRecursive(Path);
         }
     }
 

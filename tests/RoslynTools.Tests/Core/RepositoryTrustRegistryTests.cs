@@ -1094,7 +1094,7 @@ public sealed class RepositoryTrustRegistryTests
 
         internal void ReplaceEntirePrimaryRepository()
         {
-            Directory.Delete(PrimaryPath, recursive: true);
+            TestDirectories.DeleteRecursive(PrimaryPath);
             Directory.CreateDirectory(PrimaryPath);
             File.WriteAllText(PrimarySolutionPath, "<Solution Name=\"Replacement\" />");
             RunGit(PrimaryPath, "init", "--initial-branch=main");
@@ -1114,21 +1114,21 @@ public sealed class RepositoryTrustRegistryTests
         internal void DeleteGitCommonDirectory()
         {
             RunGit(PrimaryPath, "worktree", "remove", LinkedPath);
-            Directory.Delete(Path.Combine(PrimaryPath, ".git"), recursive: true);
+            TestDirectories.DeleteRecursive(Path.Combine(PrimaryPath, ".git"));
         }
 
         internal void InvalidateGitCommonDirectory()
         {
             RunGit(PrimaryPath, "worktree", "remove", LinkedPath);
             var commonDirectory = Path.Combine(PrimaryPath, ".git");
-            Directory.Delete(commonDirectory, recursive: true);
+            TestDirectories.DeleteRecursive(commonDirectory);
             Directory.CreateDirectory(commonDirectory);
         }
 
         public void Dispose()
         {
             if (Directory.Exists(_parentPath))
-                Directory.Delete(_parentPath, recursive: true);
+                TestDirectories.DeleteRecursive(_parentPath);
         }
 
         private static void RunGit(string workingDirectory, params string[] arguments)

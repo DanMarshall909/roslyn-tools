@@ -3158,10 +3158,11 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
     [Fact]
     public void cache_key_requires_solution_repository_worktree_and_environment_identity()
     {
+        // The cache always builds keys from normalised paths (upper-cased on Windows).
         var key = new ReadOnlyWorkspaceSessionCache.WorkspaceCacheKey(
-            "/repo/App.slnx",
+            ReadOnlyWorkspaceSessionCache.WorkspaceCacheKey.NormalizePath("/repo/App.slnx"),
             "repository",
-            "/repo",
+            ReadOnlyWorkspaceSessionCache.WorkspaceCacheKey.NormalizePath("/repo"),
             "environment");
         var identity = new TrustedWorkspaceIdentity(
             "/repo/App.slnx",
@@ -4453,7 +4454,7 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
         public void Dispose()
         {
             if (Directory.Exists(Path))
-                Directory.Delete(Path, recursive: true);
+                TestDirectories.DeleteRecursive(Path);
         }
     }
 }

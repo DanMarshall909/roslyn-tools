@@ -197,7 +197,7 @@ public sealed class McpDependencyInjectionTests
         {
             var directory = Path.GetDirectoryName(registryPath)!;
             if (Directory.Exists(directory))
-                Directory.Delete(directory, recursive: true);
+                TestDirectories.DeleteRecursive(directory);
         }
     }
 

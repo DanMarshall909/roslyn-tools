@@ -525,7 +525,7 @@ public sealed class DoctorOperationTests
 
         public string Path { get; }
 
-        public void Dispose() => System.IO.Directory.Delete(Path, recursive: true);
+        public void Dispose() => TestDirectories.DeleteRecursive(Path);
     }
 
     private static void RunGit(string workingDirectory, params string[] arguments)

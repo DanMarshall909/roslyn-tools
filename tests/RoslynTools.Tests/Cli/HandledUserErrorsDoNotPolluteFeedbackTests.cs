@@ -258,7 +258,7 @@ public sealed class HandledUserErrorsDoNotPolluteFeedbackTests
             Directory.SetCurrentDirectory(_previousDirectory);
             try
             {
-                Directory.Delete(Root, true);
+                TestDirectories.DeleteRecursive(Root);
             }
             catch
             {

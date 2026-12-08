@@ -139,7 +139,7 @@ public sealed class MoveSliceHandlerTests
         finally
         {
             if (Directory.Exists(registryDirectory))
-                Directory.Delete(registryDirectory, recursive: true);
+                TestDirectories.DeleteRecursive(registryDirectory);
         }
     }
 

@@ -12,6 +12,8 @@ namespace RoslynTools.Tests.Suggest;
 /// </summary>
 public sealed class SuggestServiceTests
 {
+    private static string CliPath(string path) => ExpectedCli.Argument(path);
+
     private static RtCommandInfo Info(
         string name,
         string category = "inspect",
@@ -893,7 +895,7 @@ public sealed class SuggestServiceTests
         response.Results.ShouldBeEmpty();
         response.Related.ShouldBeEmpty();
         var step = response.Workflow.ShouldNotBeNull().Steps.Single();
-        step.CliInvocation.ShouldBe($"rt inspect relationships references OrderService.Validate --kind method --solution {solution} --json");
+        step.CliInvocation.ShouldBe($"rt inspect relationships references OrderService.Validate --kind method --solution {CliPath(solution)} --json");
         step.McpTool.ShouldBe("relationships");
         step.McpArguments.ShouldNotBeNull()["symbol"].ShouldBe("OrderService.Validate");
     }
@@ -970,7 +972,7 @@ public sealed class SuggestServiceTests
 
         var step = response.Workflow.ShouldNotBeNull().Steps.Single();
         step.CliInvocation.ShouldBe(
-            $"rt analyze check-architecture --config .rt/architecture.json --solution {solution} --json");
+            $"rt analyze check-architecture --config .rt/architecture.json --solution {CliPath(solution)} --json");
         step.McpTool.ShouldBe("check_architecture");
         step.McpArguments.ShouldNotBeNull()["config"].ShouldBe(".rt/architecture.json");
         step.McpArguments["solution"].ShouldBe(solution);
@@ -1401,7 +1403,7 @@ public sealed class SuggestServiceTests
         response.Results.ShouldBeEmpty();
         var step = payload.GetProperty("Workflow").GetProperty("Steps")[0];
         step.GetProperty("CliInvocation").GetString().ShouldBe(
-            $"rt inspect relationships implementations IRtCommand --solution {solutionPath} --json");
+            $"rt inspect relationships implementations IRtCommand --solution {CliPath(solutionPath)} --json");
         step.GetProperty("McpTool").GetString().ShouldBe("relationships");
         step.GetProperty("McpArguments").GetProperty("symbol").GetString().ShouldBe("IRtCommand");
         step.GetProperty("McpArguments").GetProperty("mode").GetString().ShouldBe("Implementations");
@@ -1451,7 +1453,7 @@ public sealed class SuggestServiceTests
         step.CliInvocation.ShouldBe(
             $"rt inspect relationships references {symbol}"
             + (kind is null ? "" : $" --kind {kind}")
-            + $" --solution {solutionPath} --json");
+            + $" --solution {CliPath(solutionPath)} --json");
         step.McpTool.ShouldBe("relationships");
         step.McpArguments.ShouldNotBeNull()["symbol"].ShouldBe(symbol);
         step.McpArguments["mode"].ShouldBe("References");
@@ -1669,7 +1671,7 @@ public sealed class SuggestServiceTests
         response.Outcome.ShouldBe(SuggestOutcome.Recommendations);
         response.Results.ShouldBeEmpty();
         var step = response.Workflow!.Steps.Single();
-        step.CliInvocation.ShouldBe($"rt analyze semantic-diff --directory {directory} --json");
+        step.CliInvocation.ShouldBe($"rt analyze semantic-diff --directory {CliPath(directory)} --json");
         step.McpTool.ShouldBe("semantic_diff");
         step.McpArguments!["directory"].ShouldBe(directory);
         step.StopCondition.ShouldContain("error");
@@ -1727,7 +1729,7 @@ public sealed class SuggestServiceTests
         response.Outcome.ShouldBe(SuggestOutcome.Recommendations);
         var step = response.Workflow!.Steps.Single();
         step.CliInvocation.ShouldBe(
-            $"rt analyze semantic-diff --directory {directory} --from {cliReference} --json");
+            $"rt analyze semantic-diff --directory {CliPath(directory)} --from {cliReference} --json");
         step.McpTool.ShouldBe("semantic_diff");
         step.McpArguments!["directory"].ShouldBe(directory);
         step.McpArguments["from"].ShouldBe(reference);
