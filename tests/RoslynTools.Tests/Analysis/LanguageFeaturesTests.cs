@@ -214,7 +214,8 @@ public sealed class LanguageFeaturesTests
 
         var projectResult = result.Projects.ShouldHaveSingleItem();
         projectResult.Name.ShouldBe("Features");
-        projectResult.LanguageVersion.ShouldBe("14.0");
+        projectResult.LanguageVersion.ShouldBe(
+            LanguageVersion.Latest.MapSpecifiedToEffectiveVersion().ToDisplayString());
         projectResult.EffectiveLanguageVersion.ShouldNotBeNullOrWhiteSpace();
         projectResult.Features.Single(feature => feature.Id == "file_scoped_namespace")
             .Occurrences.ShouldBe(1);
