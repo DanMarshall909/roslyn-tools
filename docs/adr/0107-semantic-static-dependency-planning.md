@@ -57,9 +57,10 @@ with one or more authored partial declarations in the selected project (requirin
 `partial` on all declarations when split across multiple declarations) and either
 one ordinary unchained, non-partial instance constructor or a single-rooted
 acyclic `: this(...)` chain of ordinary block-bodied, non-partial instance
-constructors (each without `: base()`, activation attributes, `__arglist`
+constructors (each without `: base()`, attributes, `__arglist`
 varargs, expression bodies, or optional, `params`, `ref`, `in` or `out`
-parameters), and no static constructor. Every declaration
+parameters), and no static constructor, including the implicit one a static
+field initializer creates. Every declaration
 must be authored with an unambiguous absolute Roslyn path in the selected
 project (no source-generated, linked/shared cross-project, primary-constructor,
 or base-list declarations), and it has no custom base type, interfaces or
@@ -121,27 +122,40 @@ An unused optional disposal overload does not block when the compiler binds a
 parameterless overload. Function-pointer, implicit `params` array or collection,
 reduced extension receiver, and `dynamic` calls in constructor bodies remain
 admissible when their outer syntax and semantic shape are preserved recursively
-around an aligned, annotated selected call replacement.
+around an aligned, annotated selected call replacement, unless a `params`
+collection's hidden `Add` takes caller information (see below).
 Implicit arguments that wrap user-written syntax (`ArgumentKind.ParamArray`,
 `ArgumentKind.ParamCollection`, and the implicit receiver argument of a reduced
 extension call) preserve parameter ordinal, kind, conversions, and value types
 while allowing only an aligned annotated selected invocation replacement inside
 their value; compiler-supplied `ArgumentKind.DefaultValue` arguments still
-require full value-binding equality. Collection expressions need one
-conservative exception. IOperation exposes a collection expression's constructor
-arguments, so the default-value comparison checks their caller information
-exactly, but it hides the `Add` call each element lowers to. Any collection
-expression in a changed document whose in-scope `Add` candidates, including
-extensions, or whose static builder method declares a `CallerLineNumber`,
-`CallerFilePath`, `CallerMemberName`, or `CallerArgumentExpression` parameter
-blocks the candidate atomically, even when its values would not move. Arrays,
-spans, interfaces, builders without caller information, ordinary `Add` methods,
-and caller-information constructors whose values do not move remain admissible.
+require full value-binding equality. Collections need one conservative
+exception. IOperation exposes the arguments of a collection's constructor or
+static builder method, so the default-value comparison checks their caller
+information exactly, but it hides the `Add` call each element lowers to. The
+check walks collection operations, so it also covers an implicit C# 13 `params`
+collection, which has no collection-expression syntax. Any collection in a
+changed document whose in-scope `Add` candidates, including extensions and, for
+a type-parameter target, members found through its constraints, declare a
+`CallerLineNumber`, `CallerFilePath`, `CallerMemberName`, or
+`CallerArgumentExpression` parameter blocks the candidate atomically, even when
+its values would not move. Arrays, spans and interface targets (which the
+compiler builds itself), collections with a static builder (which replaces
+`Add`), ordinary `Add` methods, collections in unchanged documents, and
+caller-information constructors or builders whose values do not move remain
+admissible.
 Each compiler-value blocker has its own code and points at the first differing
-site in the original document: `compiler-arguments` for constructor bodies,
-`compiler-defaults` for omitted defaults, `compiler-invocations` for
-compiler-generated invocations, and `compiler-collection` for each refused
-collection expression. Blocker identifiers are therefore unique within a plan.
+site in the original document: `compiler-arguments` for constructor bodies (or
+the original body, when the candidate only adds calls), `compiler-defaults` for
+omitted defaults, `compiler-invocations` for compiler-generated invocations, and
+`compiler-collection` for each refused collection. Blocker identifiers are
+therefore unique within a plan.
+Hosts publish document text, not the verified syntax tree. Every changed
+document's text must parse back, without syntax errors, to a tree equivalent to
+the verified one; otherwise the candidate refuses as `introduction.rendering`
+anchored at the document. For example, an appended parameter or argument lands
+before directive trivia that ends the list, so the text would put the directive
+mid-line.
 Dynamic invocations also check receiver expressions with
 the same recursive outer-expression and semantic-replacement check alongside
 their dynamic member, instance, type-argument, and argument checks.
@@ -159,8 +173,15 @@ selected class finalizable.
 Every construction must belong to a known ordinary synchronous caller, receive
 an explicitly selected existing parameter of the exact dependency type, and use
 the consumer as a confined local. Unsupported type uses, generated/shared contexts,
-reflection/runtime activation and escaped values refuse introduction. Name
-collisions refuse rather than invent names or caller values.
+reflection/runtime activation and escaped values refuse introduction. The
+reflection guard covers any member of a `System.Reflection` type, including
+properties such as `Assembly.DefinedTypes`, and the methods of `Activator`,
+`Type`, `FormatterServices`, `RuntimeHelpers`, `ActivatorUtilities`, and
+`Expression.New`. An authored `InterceptsLocation` attribute anywhere in the
+solution refuses as `introduction.interceptor`, because it names a source
+position the introduction can move. A generated interceptor whose location moves
+changes the generator's output, which the generator-output drift check refuses. Name collisions refuse rather than invent names or
+caller values.
 
 Introduce a private readonly field, append the constructor parameter and its
 caller arguments, and assign the field before the original constructor body.

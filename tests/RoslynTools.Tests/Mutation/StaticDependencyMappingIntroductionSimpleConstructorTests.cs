@@ -2034,12 +2034,12 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
     }
 
     [Theory]
-    [InlineData("field-readonly")]
-    [InlineData("field-visibility")]
-    [InlineData("assignment-value")]
-    [InlineData("caller-value")]
-    [InlineData("original-argument")]
-    public async Task rejects_compiling_candidate_corruption_at_the_wiring_boundary(string corruption)
+    [InlineData("field-readonly", "introduction.wiring")]
+    [InlineData("field-visibility", "introduction.wiring")]
+    [InlineData("assignment-value", "introduction.wiring")]
+    [InlineData("caller-value", "introduction.caller-binding")]
+    [InlineData("original-argument", "introduction.caller-binding")]
+    public async Task rejects_compiling_candidate_corruption_at_the_wiring_boundary(string corruption, string kinds)
     {
         using var fixture = await CreateAsync();
         var original = fixture.Solution;
@@ -2093,7 +2093,8 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
 
         var refused = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-        refused.Blockers.ShouldNotBeEmpty(corruption);
+        refused.Blockers.Select(blocker => blocker.Code.Split(':')[0]).Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).ToArray().ShouldBe(kinds.Split(','), corruption);
         refused.Changes.ShouldBeEmpty("no subset of corrupted wiring may be admitted");
         refused.Blockers.ShouldAllBe(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked);
         await fixture.AssertUntouchedAsync();

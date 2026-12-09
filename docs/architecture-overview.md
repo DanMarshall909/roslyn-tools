@@ -87,11 +87,16 @@ authored declarations in the selected project (no primary constructors, base
 lists, source-generated parts, or cross-project shared paths) with ordinary
 block-bodied, non-partial constructors (single unchained root or acyclic
 `: this(...)` forwarding chain; refusing `: base()`, cycles, initializer calls,
-and optional/`params`/`ref`/attributed/C# 14 partial constructors), evaluating
+static constructors including the implicit one a static field initializer
+creates, and expression-bodied, `__arglist`, attributed, C# 14 partial, or
+optional/`params`/`ref`/`in`/`out`-parameter constructors), evaluating
 declarations in deterministic `(FilePath, SpanStart)` order and checking name
 collisions and escapes across every part and constructor, while forwarding the
 appended dependency parameter through each `: this(...)` initializer and
 introducing the field and assignment solely on the root constructor.
+Changed compiler-supplied values (caller information, generated invocations, and
+the hidden `Add` calls of collections and `params` collections) and published
+text that does not parse back to the verified tree refuse the candidate.
 It rejects a selected class's own destructor/finalizer before candidate
 construction because runtime finalization cannot be confined to the declared
 dependency lifetime; it makes no general finalizer or runtime lifetime proof.

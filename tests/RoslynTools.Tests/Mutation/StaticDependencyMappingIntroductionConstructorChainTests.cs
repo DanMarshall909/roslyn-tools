@@ -368,25 +368,28 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             var constructor = root.DescendantNodes().OfType<ConstructorDeclarationSyntax>()
                 .Single(node => node.ParameterList.Parameters[0].Type!.ToString() == "string");
             var body = constructor.Body.ShouldNotBeNull();
-            var escape = SyntaxFactory.ParseStatement("var forwarded = Clear(__makeref(this._reader));");
+            // Each escape replaces the call-free second statement, so the statement count and the
+            // body's invocations still match and only the reader-storage checks can refuse it.
+            body.Statements.Count.ShouldBe(2);
+            var escape = SyntaxFactory.ParseStatement("var escaped = __makeref(this._reader);").WithTriviaFrom(body.Statements[1]);
             var corrupted = introduced.WithDocumentSyntaxRoot(document.Id,
                 root.ReplaceNode(constructor, constructor.WithBody(body.WithStatements(
-                    body.Statements.Replace(body.Statements[0], escape)))));
+                    body.Statements.Replace(body.Statements[1], escape)))));
             await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
 
             var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            ShouldBlockWith(result.Blockers, ["introduction.compiler-arguments", "introduction.forwarding", "introduction.reader-use"], "__makeref exposes reader storage through Clear without a ref parameter");
+            ShouldBlockWith(result.Blockers, ["introduction.forwarding", "introduction.reader-use"], "__makeref exposes reader storage without a ref parameter");
             result.Blockers.ShouldAllBe(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked);
             result.Changes.ShouldBeEmpty("reader storage escapes must expose zero changes");
 
-            var refLocal = SyntaxFactory.ParseStatement("ref var forwarded = ref this._reader;");
+            var refLocal = SyntaxFactory.ParseStatement("ref var escaped = ref this._reader;").WithTriviaFrom(body.Statements[1]);
             var refCorrupted = introduced.WithDocumentSyntaxRoot(document.Id,
                 root.ReplaceNode(constructor, constructor.WithBody(body.WithStatements(
-                    body.Statements.Replace(body.Statements[0], refLocal)))));
+                    body.Statements.Replace(body.Statements[1], refLocal)))));
             await StaticDependencyReuseFixture.AssertCompilesAsync(refCorrupted);
             var refResult = await closure.VerifyAsync(refCorrupted, CancellationToken.None);
-            ShouldBlockWith(refResult.Blockers, ["introduction.compiler-arguments", "introduction.forwarding", "introduction.reader-use"], "a ref local exposes the introduced reader field");
+            ShouldBlockWith(refResult.Blockers, ["introduction.forwarding", "introduction.reader-use"], "a ref local exposes the introduced reader field");
             refResult.Changes.ShouldBeEmpty("a ref local escape cannot expose partial edits");
             await fixture.AssertUntouchedAsync();
         }
@@ -1068,9 +1071,11 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             {
                 var selected = dynamicOuter.GetAnnotatedNodes(annotations[0]).OfType<InvocationExpressionSyntax>()
                     .ShouldHaveSingleItem();
-                var concatenated = SyntaxFactory.BinaryExpression(SyntaxKind.AddExpression, selected.WithoutTrivia(),
+                // Parenthesized so the corrupted tree is also what its text parses to.
+                var concatenated = SyntaxFactory.ParenthesizedExpression(SyntaxFactory.BinaryExpression(
+                    SyntaxKind.AddExpression, selected.WithoutTrivia(),
                     SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
-                        SyntaxFactory.Literal(""))).WithTriviaFrom(selected);
+                        SyntaxFactory.Literal("")))).WithTriviaFrom(selected);
                 changed = dynamicOuter.ReplaceNode(selected, concatenated);
             }
 
@@ -2143,7 +2148,15 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
         var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
+        // Passing by ref needs a call, and the original body has no call at that position, so the
+        // body-argument comparison also refuses it, anchored at the original body.
         ShouldBlockWith(result.Blockers, ["introduction.compiler-arguments", "introduction.forwarding", "introduction.reader-use"], "a forwarding constructor may not pass the introduced reader field by ref");
+        var forwardDocument = StaticDependencyReuseFixture.Document(original, "Consumer.Forward.cs");
+        var originalBody = (await forwardDocument.GetSyntaxRootAsync()).ShouldNotBeNull().DescendantNodes()
+            .OfType<ConstructorDeclarationSyntax>()
+            .Single(node => node.ParameterList.Parameters[0].Type!.ToString() == "string").Body.ShouldNotBeNull();
+        result.Blockers.ShouldContain(site => site.Code ==
+            $"introduction.compiler-arguments:{forwardDocument.FilePath}:{originalBody.SpanStart}");
         result.Changes.ShouldBeEmpty("a rejected candidate cannot expose partial edits");
         await fixture.AssertUntouchedAsync();
     }
@@ -2520,11 +2533,115 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                 public System.Collections.IEnumerator GetEnumerator() => System.Array.Empty<int>().GetEnumerator();
             }
             """;
+        const string extensionAdd = """
+            internal sealed class LineBag : System.Collections.IEnumerable
+            {
+                internal int Line;
+                public System.Collections.IEnumerator GetEnumerator() => System.Array.Empty<int>().GetEnumerator();
+            }
+            internal static class LineBagExtensions
+            {
+                public static void Add(this LineBag bag, int item,
+                    [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => bag.Line = line;
+            }
+            """;
+        const string lineBuilder = """
+            [System.Runtime.CompilerServices.CollectionBuilder(typeof(LineBagBuilder), "Create")]
+            internal sealed class LineBag : System.Collections.Generic.IEnumerable<int>
+            {
+                internal int Line;
+                public System.Collections.Generic.IEnumerator<int> GetEnumerator() => null!;
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null!;
+            }
+            internal static class LineBagBuilder
+            {
+                internal static LineBag Create([System.Runtime.CompilerServices.CallerLineNumber] int line = 0,
+                    System.ReadOnlySpan<int> items = default) => new() { Line = line };
+            }
+            """;
+        // The builder replaces Add, so the caller-information Add is never called.
+        const string builderWithLineAdd = """
+            [System.Runtime.CompilerServices.CollectionBuilder(typeof(LineBagBuilder), "Create")]
+            internal sealed class LineBag : System.Collections.Generic.IEnumerable<int>
+            {
+                internal int Line;
+                public void Add(int item, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => Line = line;
+                public System.Collections.Generic.IEnumerator<int> GetEnumerator() => null!;
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null!;
+            }
+            internal static class LineBagBuilder
+            {
+                internal static LineBag Create(System.ReadOnlySpan<int> items) => new();
+            }
+            """;
+        // The compiler builds span and interface targets itself and never calls these extensions.
+        const string spanProbe = """
+            internal sealed partial class Consumer
+            {
+                internal static int Probe()
+                {
+                    System.Span<int> span = [1];
+                    return span.Length;
+                }
+            }
+            internal static class SpanExtensions
+            {
+                public static void Add(this System.Span<int> span, int item,
+                    [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) { }
+            }
+            """;
+        const string interfaceProbe = """
+            internal sealed partial class Consumer
+            {
+                internal static int Probe()
+                {
+                    System.Collections.Generic.IList<int> list = [1];
+                    return list.Count;
+                }
+            }
+            internal static class ListExtensions
+            {
+                public static void Add(this System.Collections.Generic.IList<int> list, int item,
+                    [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) { }
+            }
+            """;
+        const string untouchedDocument = """
+            namespace Fixture;
+            internal sealed class LineBag : System.Collections.IEnumerable
+            {
+                internal int Line;
+                public void Add(int item, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => Line = line;
+                public System.Collections.IEnumerator GetEnumerator() => System.Array.Empty<int>().GetEnumerator();
+            }
+            internal static class Other
+            {
+                internal static int Probe()
+                {
+                    LineBag bag = [1];
+                    return bag.Line;
+                }
+            }
+            """;
         const string entryProbe = "    internal static int Probe()\n    {\n        LineBag bag = [1];\n        return bag.Line;\n    }";
-        // Blocker is null where the plan must be Prepared. Roslyn exposes the constructor's
-        // default arguments, so the default comparison judges them; Add calls are hidden.
+        // Blocker is null where the plan must be Prepared. Roslyn exposes the default arguments of
+        // a collection's constructor or builder, so the default comparison judges them; Add calls
+        // are hidden, so only changed documents with caller-information Add candidates refuse.
         var cases = new (string Name, string File, string Source, string? Blocker)[]
         {
+            ("CallerLineNumber extension Add below the inserted root field", "Consumer.cs",
+                Root + "\n" + CollectionProbe + "\n" + extensionAdd, "compiler-collection"),
+            ("CallerLineNumber builder below the inserted root field", "Consumer.cs",
+                Root + "\n" + CollectionProbe + "\n" + lineBuilder, "compiler-defaults"),
+            ("CallerLineNumber builder whose line does not move", "Consumer.Entry.cs",
+                WithEntryMember(entryProbe) + "\n" + lineBuilder, null),
+            ("builder that replaces a CallerLineNumber Add below the inserted root field", "Consumer.cs",
+                Root + "\n" + CollectionProbe + "\n" + builderWithLineAdd, null),
+            ("span target beside a CallerLineNumber span Add extension", "Consumer.cs",
+                Root + "\n" + spanProbe, null),
+            ("interface target beside a CallerLineNumber interface Add extension", "Consumer.cs",
+                Root + "\n" + interfaceProbe, null),
+            ("CallerLineNumber Add in a document the introduction does not change", "Other.cs",
+                untouchedDocument, null),
             ("selected element passed to a CallerArgumentExpression Add", "Consumer.Entry.cs",
                 WithEntryMember("    internal string Expr(string path)\n    {\n" +
                     "        ExprBag bag = [System.IO.File.ReadAllText(path)];\n        return bag.Expr;\n    }") +
@@ -2578,6 +2695,275 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                 plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
                 await StaticDependencyReuseFixture.AssertCompilesAsync(plan.Changes.ChangedSolution.ShouldNotBeNull());
             }
+        }
+    }
+
+    [Fact]
+    public async Task blocks_hidden_collections_whose_add_takes_caller_information()
+    {
+        const string lineBag = """
+            internal class LineBag : System.Collections.Generic.IEnumerable<int>
+            {
+                internal int Line;
+                public void Add(int item, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => Line = line;
+                public System.Collections.Generic.IEnumerator<int> GetEnumerator() =>
+                    ((System.Collections.Generic.IEnumerable<int>)System.Array.Empty<int>()).GetEnumerator();
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+            }
+            """;
+        const string constructorLineBag = """
+            internal sealed class LineBag : System.Collections.Generic.IEnumerable<int>
+            {
+                internal int Line;
+                public LineBag([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => Line = line;
+                public void Add(int item) { }
+                public System.Collections.Generic.IEnumerator<int> GetEnumerator() =>
+                    ((System.Collections.Generic.IEnumerable<int>)System.Array.Empty<int>()).GetEnumerator();
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+            }
+            """;
+        const string lineInterface = """
+            internal interface ILineBag : System.Collections.Generic.IEnumerable<int>
+            {
+                void Add(int item, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0);
+            }
+            internal sealed class LineBag : ILineBag
+            {
+                internal int Line;
+                public void Add(int item, int line = 0) => Line = line;
+                public System.Collections.Generic.IEnumerator<int> GetEnumerator() =>
+                    ((System.Collections.Generic.IEnumerable<int>)System.Array.Empty<int>()).GetEnumerator();
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+            }
+            """;
+        const string exprBag = """
+            internal sealed class ExprBag : System.Collections.Generic.IEnumerable<string>
+            {
+                internal string Expr = "";
+                public void Add(string item,
+                    [System.Runtime.CompilerServices.CallerArgumentExpression("item")] string expr = "") => Expr = expr;
+                public System.Collections.Generic.IEnumerator<string> GetEnumerator() =>
+                    ((System.Collections.Generic.IEnumerable<string>)System.Array.Empty<string>()).GetEnumerator();
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+            }
+            """;
+        const string paramsProbe = """
+            internal static class Probe
+            {
+                private static int Use(params LineBag bag) => bag.Line;
+                internal static int Run() => Use(1);
+            }
+            """;
+        const string typeParameterProbe = """
+            internal static class Probe
+            {
+                private static T Make<T>() where T : LineBag, new() => [1];
+                internal static int Run() => Make<LineBag>().Line;
+            }
+            """;
+        const string interfaceConstraintProbe = """
+            internal static class Probe
+            {
+                private static T Make<T>() where T : ILineBag, new() => [1];
+                internal static int Run() => Make<LineBag>().Line;
+            }
+            """;
+        var forwardWithParams = Forward
+            .Replace("var forwarded = System.IO.File.ReadAllText(path);",
+                "var forwarded = Use(System.IO.File.ReadAllText(path));", StringComparison.Ordinal)
+            .Replace("    internal Consumer(bool flag)",
+                "    private static string Use(params ExprBag bag) => bag.Expr;\n    internal Consumer(bool flag)",
+                StringComparison.Ordinal) + "\n" + exprBag;
+        forwardWithParams.ShouldContain("Use(System.IO.File.ReadAllText(path))");
+        forwardWithParams.ShouldContain("params ExprBag");
+        // A params collection is an implicit collection expression without collection syntax, and
+        // a type-parameter target reaches Add through its constraints: neither exposes the Add call.
+        var cases = new (string Name, string File, string Source, LanguageVersion Version, string Anchor, string Kind)[]
+        {
+            ("params collection whose Add takes CallerLineNumber, below the inserted root field", "Consumer.cs",
+                Root + "\n" + paramsProbe + "\n" + lineBag, LanguageVersion.CSharp13, "Use(1)",
+                "compiler-collection"),
+            ("params collection whose Add takes the selected call's expression in a forwarding body",
+                "Consumer.Forward.cs", forwardWithParams, LanguageVersion.CSharp13,
+                "Use(System.IO.File.ReadAllText(path))", "compiler-collection"),
+            ("type-parameter target whose class constraint's Add takes CallerLineNumber", "Consumer.cs",
+                Root + "\n" + typeParameterProbe + "\n" + lineBag, LanguageVersion.CSharp12, "[1]",
+                "compiler-collection"),
+            ("type-parameter target whose interface constraint's Add takes CallerLineNumber", "Consumer.cs",
+                Root + "\n" + interfaceConstraintProbe + "\n" + lineInterface, LanguageVersion.CSharp12, "[1]",
+                "compiler-collection"),
+            ("params collection whose constructor takes CallerLineNumber, below the inserted root field",
+                "Consumer.cs", Root + "\n" + paramsProbe + "\n" + constructorLineBag, LanguageVersion.CSharp13,
+                "Use(1)", "compiler-defaults")
+        };
+
+        foreach (var (name, file, source, version, anchor, kind) in cases)
+        {
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [file] = source
+            }, languageVersion: version);
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var document = StaticDependencyReuseFixture.Document(original, file);
+            var text = (await document.GetTextAsync()).ToString();
+            var anchorStart = text.IndexOf(anchor, StringComparison.Ordinal);
+            anchorStart.ShouldBeGreaterThanOrEqualTo(0, name);
+            text.IndexOf(anchor, anchorStart + 1, StringComparison.Ordinal).ShouldBe(-1, name);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
+            ShouldBlockWith(plan.Sites, ["introduction." + kind], "hidden collection: " + name);
+            var prefix = $"introduction.{kind}:{document.FilePath}:";
+            var offset = int.Parse(plan.Sites.Single(site => site.Code.StartsWith(prefix, StringComparison.Ordinal))
+                .Code[prefix.Length..], System.Globalization.CultureInfo.InvariantCulture);
+            offset.ShouldBeInRange(anchorStart, anchorStart + anchor.Length - 1, name);
+            plan.Documents.ShouldBeEmpty(name);
+            plan.Closure.ShouldBeEmpty(name);
+            plan.Changes.HasChanges.ShouldBeFalse(name);
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
+    public async Task refuses_runtime_activation_and_authored_interceptors()
+    {
+        var separator = Path.DirectorySeparatorChar;
+        // Line 14, character 38 is the Log name in Run(). The (path, line, character) form names a
+        // source position, so inserting lines into the target document would retarget it.
+        var interceptors = """
+            namespace System.Runtime.CompilerServices
+            {
+                [System.AttributeUsage(System.AttributeTargets.Method, AllowMultiple = true)]
+                internal sealed class InterceptsLocationAttribute : System.Attribute
+                {
+                    public InterceptsLocationAttribute(string filePath, int line, int character) { }
+                }
+            }
+            namespace Fixture
+            {
+                internal static class Interception
+                {
+                    internal static int Log(int value) => value;
+                    internal static int Run() => Log(1);
+                    [System.Runtime.CompilerServices.InterceptsLocation(@"%ROOT%SEPInterceptors.cs", 14, 38)]
+                    internal static int Intercepted(int value) => value * 100;
+                }
+            }
+            """.Replace("SEP", separator.ToString(), StringComparison.Ordinal);
+        var cases = new (string Name, string File, string Source, string Anchor, bool Features)[]
+        {
+            ("assembly scanning through a reflection property", "Scanner.cs", """
+                namespace Fixture;
+                internal static class Scanner
+                {
+                    internal static int Count() => System.Linq.Enumerable.Count(typeof(Scanner).Assembly.DefinedTypes);
+                }
+                """, "DefinedTypes", false),
+            ("activation through Expression.New", "Scanner.cs", """
+                namespace Fixture;
+                internal static class Scanner
+                {
+                    internal static object Create(System.Type type) =>
+                        System.Linq.Expressions.Expression.Lambda<System.Func<object>>(
+                            System.Linq.Expressions.Expression.New(type)).Compile()();
+                }
+                """, "New(type)", false),
+            ("authored line-based interceptor", "Interceptors.cs", interceptors,
+                "System.Runtime.CompilerServices.InterceptsLocation(", true)
+        };
+
+        foreach (var (name, file, source, anchor, features) in cases)
+        {
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [file] = source
+            }, dynamicBinder: true, features: features ? [new("InterceptorsNamespaces", "Fixture")] : null);
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var document = StaticDependencyReuseFixture.Document(original, file);
+            var text = (await document.GetTextAsync()).ToString();
+            var anchorStart = text.IndexOf(anchor, StringComparison.Ordinal);
+            anchorStart.ShouldBeGreaterThanOrEqualTo(0, name);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
+            var kind = features ? "introduction.interceptor" : "introduction.reflection";
+            ShouldBlockWith(plan.Sites, [kind], name);
+            plan.Sites.ShouldContain(site => site.Code == $"{kind}:{document.FilePath}:{anchorStart}", name);
+            plan.Documents.ShouldBeEmpty(name);
+            plan.Changes.HasChanges.ShouldBeFalse(name);
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
+    public async Task refuses_candidates_whose_published_text_does_not_parse_back()
+    {
+        // Each list ends in a disabled region. The appended parameter or argument lands before
+        // that directive trivia, so the published text would put the directive mid-line.
+        var cases = new[]
+        {
+            (Name: "root constructor parameter list", File: "Consumer.cs", Default: Root,
+                Source: Root.Replace("internal Consumer(int code, string path)",
+                    "internal Consumer(int code, string path\n#if NEVER\n        , int legacy\n#endif\n        )",
+                    StringComparison.Ordinal)),
+            (Name: "forwarding initializer argument list", File: "Consumer.Forward.cs", Default: Forward,
+                Source: Forward.Replace(": this(7, path)", ": this(7, path\n#if NEVER\n        , 0\n#endif\n        )",
+                    StringComparison.Ordinal)),
+            (Name: "caller creation argument list", File: "Callers.cs", Default: Callers,
+                Source: Callers.Replace("new Consumer(code, path: path);",
+                    "new Consumer(code, path: path\n#if NEVER\n            , 0\n#endif\n            );", StringComparison.Ordinal))
+        };
+        foreach (var (name, file, defaultSource, source) in cases)
+        {
+            source.ShouldNotBe(defaultSource, name);
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [file] = source
+            });
+            var original = fixture.Solution;
+            var document = StaticDependencyReuseFixture.Document(original, file);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
+            ShouldBlockWith(plan.Sites, ["introduction.rendering"], name);
+            plan.Sites.ShouldContain(site => site.Code == $"introduction.rendering:{document.FilePath}:0", name);
+            plan.Documents.ShouldBeEmpty(name);
+            plan.Changes.HasChanges.ShouldBeFalse(name);
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
+    public async Task refuses_static_constructors_with_an_accurate_reason()
+    {
+        var cases = new[]
+        {
+            (Name: "explicit static constructor", Member: "    static Consumer() { }"),
+            (Name: "static field initializer", Member: "    private static readonly string Prefix = \"p\";")
+        };
+        foreach (var (name, member) in cases)
+        {
+            var root = Root.Replace("    private readonly int _code;", member + "\n    private readonly int _code;",
+                StringComparison.Ordinal);
+            root.ShouldNotBe(Root, name);
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Consumer.cs"] = root
+            });
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(fixture.Solution, fixture.Request);
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
+            ShouldBlockWith(plan.Sites, ["introduction.constructors"], name);
+            plan.Sites.ShouldContain(site => site.Code.StartsWith("introduction.constructors", StringComparison.Ordinal)
+                && site.Message.Contains("static constructor", StringComparison.OrdinalIgnoreCase)
+                && site.Message.Contains("static field initializer", StringComparison.OrdinalIgnoreCase), name);
+            await fixture.AssertUntouchedAsync();
         }
     }
 
@@ -2903,6 +3289,9 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             ShouldBlockWith(result.Blockers, ["introduction.compiler-arguments"],
                 "rebinding the " + name + " element type around the selected call must block");
+            result.Blockers.ShouldContain(site => site.Code ==
+                $"introduction.compiler-arguments:{document.FilePath}:{join.SpanStart}",
+                "the blocker must point at the first original invocation whose implicit argument changed");
             result.Changes.ShouldBeEmpty(name);
             await fixture.AssertUntouchedAsync();
         }
@@ -3043,7 +3432,8 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         IReadOnlyDictionary<string, string>? overrides = null, LanguageVersion languageVersion = LanguageVersion.CSharp12,
         bool requireComplete = true, bool requireCompilation = true,
         IReadOnlyDictionary<string, string>? sources = null, bool aliasedReferences = false,
-        bool allowUnsafe = false, bool dynamicBinder = false)
+        bool allowUnsafe = false, bool dynamicBinder = false,
+        IEnumerable<KeyValuePair<string, string>>? features = null)
     {
         var sourceFiles = sources is null ? new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -3058,6 +3448,8 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                 sourceFiles[name] = source;
         var root = Path.Combine(Path.GetTempPath(), "rt153-chain-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
+        foreach (var name in sourceFiles.Keys.ToArray())
+            sourceFiles[name] = sourceFiles[name].Replace("%ROOT%", root, StringComparison.Ordinal);
         foreach (var (name, source) in sourceFiles)
             await File.WriteAllTextAsync(Path.Combine(root, name), source);
         await File.WriteAllTextAsync(Path.Combine(root, ProjectName + ".csproj"), "<Project />");
@@ -3107,10 +3499,11 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                 workspace.TryApplyChanges(solution).ShouldBeTrue();
                 solution = workspace.CurrentSolution;
             }
-            if (languageVersion != LanguageVersion.CSharp12)
+            if (languageVersion != LanguageVersion.CSharp12 || features is not null)
             {
                 var project = solution.Projects.Single();
-                solution = solution.WithProjectParseOptions(project.Id, new CSharpParseOptions(languageVersion));
+                solution = solution.WithProjectParseOptions(project.Id,
+                    new CSharpParseOptions(languageVersion).WithFeatures(features ?? []));
                 workspace.TryApplyChanges(solution).ShouldBeTrue();
                 solution = workspace.CurrentSolution;
             }

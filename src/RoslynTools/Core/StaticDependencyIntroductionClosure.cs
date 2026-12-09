@@ -81,8 +81,9 @@ internal sealed class StaticDependencyIntroductionClosure
                 return [Block("document", "Every class declaration must have one authored, unambiguous document path in the selected project.")];
             declarations.Add((declaration, document));
         }
-        if (type.InstanceConstructors.Length == 0 || type.InstanceConstructors.Any(method => method.IsImplicitlyDeclared)
-            || type.StaticConstructors.Length != 0)
+        if (type.StaticConstructors.Length != 0)
+            return [Block("constructors", "A static constructor, including the one a static field initializer implies, is outside this slice.")];
+        if (type.InstanceConstructors.Length == 0 || type.InstanceConstructors.Any(method => method.IsImplicitlyDeclared))
             return [Block("constructors", "Every instance constructor must be explicitly declared in the selected type.")];
         foreach (var symbol in type.InstanceConstructors)
         {
@@ -150,11 +151,23 @@ internal sealed class StaticDependencyIntroductionClosure
                 var model = (await document.GetSemanticModelAsync(cancellationToken))!;
                 foreach (var name in root.DescendantNodes().OfType<SimpleNameSyntax>())
                 {
-                    if (model.GetSymbolInfo(name, cancellationToken).Symbol is IMethodSymbol method && IsReflectionBoundary(method)
-                        || model.GetMemberGroup(name, cancellationToken).OfType<IMethodSymbol>().Any(IsReflectionBoundary))
+                    if (model.GetSymbolInfo(name, cancellationToken).Symbol is { } symbol && IsReflectionBoundary(symbol)
+                        || model.GetMemberGroup(name, cancellationToken).Any(IsReflectionBoundary))
                         blockers.Add(Block("reflection:" + document.FilePath + ":" + name.SpanStart,
                             "Reflection or runtime activation prevents a complete static constructor closure."));
                 }
+                // An authored interceptor names a source position, which the inserted field and
+                // assignment can move. A generated interceptor whose location moves changes generator
+                // output, which the generated-drift check refuses.
+                if (document is not SourceGeneratedDocument)
+                    foreach (var attribute in root.DescendantNodes().OfType<AttributeSyntax>())
+                    {
+                        if (model.GetSymbolInfo(attribute, cancellationToken).Symbol?.ContainingType is
+                            { Name: "InterceptsLocationAttribute" } attributeType
+                            && attributeType.ContainingNamespace.ToDisplayString() == "System.Runtime.CompilerServices")
+                            blockers.Add(Block("interceptor:" + document.FilePath + ":" + attribute.SpanStart,
+                                "An authored interceptor names a source location that the introduction can move."));
+                    }
                 foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
                 {
                     if (model.GetOperation(creation, cancellationToken) is not IObjectCreationOperation operation
@@ -524,9 +537,9 @@ internal sealed class StaticDependencyIntroductionClosure
                 changes.Add(Change(StaticDependencyClosureChangeKind.ConstructorForwarding, item.Document, before,
                     item.Symbol.GetDocumentationCommentId(), candidateId, "Forward the appended reader through this(...)."));
             }
-            if (!SameImplicitBodyArguments(item.Syntax.Body!, originalModel, constructor.Body!, constructorModel,
-                    ReferenceEquals(item, _root), cancellationToken))
-                blockers.Add(BlockAt("compiler-arguments", item.Document, item.Syntax.SpanStart,
+            if (FirstChangedBodyInvocation(item.Syntax.Body!, originalModel, constructor.Body!, constructorModel,
+                    ReferenceEquals(item, _root), cancellationToken) is { } changedArguments)
+                blockers.Add(BlockAt("compiler-arguments", item.Document, changedArguments,
                     "Candidate constructor body must preserve compiler-supplied invocation arguments and their bound values."));
         }
         var rootConstructor = rebound.Single(item => ReferenceEquals(item.Original, _root));
@@ -565,6 +578,9 @@ internal sealed class StaticDependencyIntroductionClosure
         {
             var originalDocument = _preparation.Original.GetDocument(id)!;
             var candidateDocument = candidate.GetDocument(id)!;
+            if (!await RendersAsVerifiedAsync(candidateDocument, cancellationToken))
+                blockers.Add(BlockAt("rendering", originalDocument, 0,
+                    "Candidate document text must parse back to the verified syntax tree; a directive beside an edited list can move."));
             if (await FirstChangedDefaultAsync(originalDocument, candidateDocument, cancellationToken)
                 is { } changedDefault)
                 blockers.Add(BlockAt("compiler-defaults", originalDocument, changedDefault,
@@ -575,7 +591,7 @@ internal sealed class StaticDependencyIntroductionClosure
                     "Candidate document must preserve bound compiler-generated invocations and their arguments."));
             foreach (var collection in await CallerInformationCollectionsAsync(originalDocument, cancellationToken))
                 blockers.Add(BlockAt("compiler-collection", originalDocument, collection,
-                    "Candidate document cannot prove unchanged caller information for a collection expression whose Add or builder method takes it: Roslyn does not expose those compiler-supplied values."));
+                    "Candidate document cannot prove unchanged caller information for a collection whose Add method takes it: Roslyn does not expose those compiler-supplied values."));
         }
         if (blockers.Count != 0)
             return ([], blockers);
@@ -614,17 +630,18 @@ internal sealed class StaticDependencyIntroductionClosure
             : target is IParenthesizedOperation or IConversionOperation or ITupleOperation
                 && target.ChildOperations.Any(child => TargetsReaderStorage(child, reader));
 
-    private bool SameImplicitBodyArguments(BlockSyntax original, SemanticModel originalModel,
+    // Returns the original offset of the first invocation whose compiler-supplied arguments differ.
+    private int? FirstChangedBodyInvocation(BlockSyntax original, SemanticModel originalModel,
         BlockSyntax candidate, SemanticModel candidateModel, bool addedFirstStatement,
         CancellationToken cancellationToken)
     {
         var before = original.DescendantNodes().OfType<InvocationExpressionSyntax>().ToArray();
         var after = candidate.Statements.Skip(addedFirstStatement ? 1 : 0)
             .SelectMany(statement => statement.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()).ToArray();
-        return before.Length == after.Length && before.Zip(after).All(pair =>
+        return FirstDifference(before, after, (first, second) =>
         {
-            var originalOperation = originalModel.GetOperation(pair.First, cancellationToken);
-            var candidateOperation = candidateModel.GetOperation(pair.Second, cancellationToken);
+            var originalOperation = originalModel.GetOperation(first, cancellationToken);
+            var candidateOperation = candidateModel.GetOperation(second, cancellationToken);
             if (originalOperation is INameOfOperation originalNameOf
                 && candidateOperation is INameOfOperation candidateNameOf)
                 return originalNameOf.Syntax.ToFullString() == candidateNameOf.Syntax.ToFullString()
@@ -634,11 +651,11 @@ internal sealed class StaticDependencyIntroductionClosure
             var candidateCall = candidateOperation as IInvocationOperation;
             if (originalOperation is IFunctionPointerInvocationOperation originalPointer
                 && candidateOperation is IFunctionPointerInvocationOperation candidatePointer)
-                return pair.First.Expression.ToFullString() == pair.Second.Expression.ToFullString()
+                return first.Expression.ToFullString() == second.Expression.ToFullString()
                     && originalPointer.Target.Kind == candidatePointer.Target.Kind
                     && StaticDependencyMappingSemantics.TypeIdentity(originalPointer.Target.Type)
                         == StaticDependencyMappingSemantics.TypeIdentity(candidatePointer.Target.Type)
-                    && SameOuterArgumentShape(pair.First, pair.Second, originalModel, candidateModel,
+                    && SameOuterArgumentShape(first, second, originalModel, candidateModel,
                         cancellationToken)
                     && originalPointer.Arguments.Length == candidatePointer.Arguments.Length
                     && originalPointer.Arguments.Zip(candidatePointer.Arguments).All(arguments =>
@@ -646,7 +663,7 @@ internal sealed class StaticDependencyIntroductionClosure
                             compareSyntax: false, compareValueBinding: false));
             if (originalOperation is IDynamicInvocationOperation originalDynamic
                 && candidateOperation is IDynamicInvocationOperation candidateDynamic)
-                return SameOuterExpression(pair.First.Expression, pair.Second.Expression, originalModel,
+                return SameOuterExpression(first.Expression, second.Expression, originalModel,
                         candidateModel, cancellationToken)
                     && originalDynamic.Operation.Kind == candidateDynamic.Operation.Kind
                     && StaticDependencyMappingSemantics.TypeIdentity(originalDynamic.Operation.Type)
@@ -659,7 +676,7 @@ internal sealed class StaticDependencyIntroductionClosure
                             == StaticDependencyMappingSemantics.TypeIdentity(candidateMember.Instance?.Type)
                         && originalMember.TypeArguments.Select(StaticDependencyMappingSemantics.TypeIdentity)
                             .SequenceEqual(candidateMember.TypeArguments.Select(StaticDependencyMappingSemantics.TypeIdentity)))
-                    && SameOuterArgumentShape(pair.First, pair.Second, originalModel, candidateModel,
+                    && SameOuterArgumentShape(first, second, originalModel, candidateModel,
                         cancellationToken)
                     && originalDynamic.Arguments.Length == candidateDynamic.Arguments.Length
                     && originalDynamic.Arguments.Zip(candidateDynamic.Arguments).All(arguments =>
@@ -670,12 +687,12 @@ internal sealed class StaticDependencyIntroductionClosure
                 return false;
             var originalArguments = originalCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
             var candidateArguments = candidateCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
-            return SameOuterExpression(pair.First, pair.Second, originalModel, candidateModel,
+            return SameOuterExpression(first, second, originalModel, candidateModel,
                     cancellationToken)
                 && originalArguments.Length == candidateArguments.Length
                 && originalArguments.Zip(candidateArguments).All(arguments =>
                     SameImplicitBodyArgument(arguments.First, arguments.Second));
-        });
+        }, call => call.SpanStart, original.SpanStart);
     }
 
     // A compiler-supplied default value must bind exactly. Every other implicit argument wraps
@@ -830,29 +847,40 @@ internal sealed class StaticDependencyIntroductionClosure
         }
     }
 
-    // IOperation exposes a collection expression's constructor arguments, so the default-value
-    // check compares their caller information. It hides the Add call each element lowers to, so
-    // refuse every collection expression in a changed document whose Add candidates take caller
-    // information, and any whose static builder method does.
+    // IOperation exposes the arguments of a collection expression's constructor or static builder,
+    // so the default-value check compares their caller information. It hides the Add call each
+    // element lowers to, including in an implicit params collection, so refuse every collection in
+    // a changed document whose Add candidates take caller information. The compiler builds arrays,
+    // spans and interface targets itself; it calls Add on any other target. Lookup on a type
+    // parameter searches its constraints.
     private static async Task<int[]> CallerInformationCollectionsAsync(Document document,
         CancellationToken cancellationToken)
     {
         var root = (await document.GetSyntaxRootAsync(cancellationToken))!;
         var model = (await document.GetSemanticModelAsync(cancellationToken))!;
-        return root.DescendantNodes().OfType<CollectionExpressionSyntax>()
-            .Where(syntax => model.GetOperation(syntax, cancellationToken)?.DescendantsAndSelf()
-                .OfType<ICollectionExpressionOperation>()
-                .Any(collection => collection.Syntax == syntax && TakesCallerInformation(collection, model)) == true)
-            .Select(syntax => syntax.SpanStart)
-            .ToArray();
+        return root.DescendantNodesAndSelf()
+            .Select(node => model.GetOperation(node, cancellationToken))
+            .Where(operation => operation is { Parent: null }).Distinct()
+            .SelectMany(operation => operation!.DescendantsAndSelf())
+            .OfType<ICollectionExpressionOperation>()
+            .Where(collection => TakesCallerInformation(collection, model))
+            .Select(collection => collection.Syntax.SpanStart)
+            .Distinct().Order().ToArray();
 
         static bool TakesCallerInformation(ICollectionExpressionOperation collection, SemanticModel model) =>
-            collection.ConstructMethod is { MethodKind: not MethodKind.Constructor } construct
-                && HasCallerInformation(construct)
-            || collection.Type is INamedTypeSymbol { TypeKind: not TypeKind.Interface } type
-                && collection.ConstructMethod is not { IsStatic: true }
-                && model.LookupSymbols(collection.Syntax.SpanStart, type, "Add", includeReducedExtensionMethods: true)
-                    .OfType<IMethodSymbol>().Any(HasCallerInformation);
+            collection.ConstructMethod is not { IsStatic: true }
+            && collection.Type is { } type && CallsAdd(type)
+            && model.LookupSymbols(collection.Syntax.SpanStart, type, "Add", includeReducedExtensionMethods: true)
+                .OfType<IMethodSymbol>().Any(HasCallerInformation);
+
+        static bool CallsAdd(ITypeSymbol type) => type switch
+        {
+            ITypeParameterSymbol => true,
+            INamedTypeSymbol { TypeKind: TypeKind.Interface } => false,
+            INamedTypeSymbol named => named.OriginalDefinition.ToDisplayString() is not ("System.Span<T>"
+                or "System.ReadOnlySpan<T>"),
+            _ => false
+        };
 
         static bool HasCallerInformation(IMethodSymbol method) => method.Parameters.Any(parameter =>
             parameter.GetAttributes().Any(attribute => attribute.AttributeClass is
@@ -863,8 +891,22 @@ internal sealed class StaticDependencyIntroductionClosure
                 && attributeClass.ContainingNamespace.ToDisplayString() == "System.Runtime.CompilerServices"));
     }
 
+    // Hosts publish document text, not the verified tree, so the text must parse back to that tree.
+    private static async Task<bool> RendersAsVerifiedAsync(Document document, CancellationToken cancellationToken)
+    {
+        var tree = (await document.GetSyntaxTreeAsync(cancellationToken))!;
+        var text = await document.GetTextAsync(cancellationToken);
+        var reparsed = CSharpSyntaxTree.ParseText(text, (CSharpParseOptions)tree.Options, tree.FilePath,
+            cancellationToken);
+        return !reparsed.GetDiagnostics(cancellationToken).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            && reparsed.GetRoot(cancellationToken).IsEquivalentTo(await tree.GetRootAsync(cancellationToken),
+                topLevel: false);
+    }
+
+    // Anchors at the first differing original item, then at the first unmatched one, else at the
+    // given offset when the candidate only adds items.
     private static int? FirstDifference<T>(IReadOnlyList<T> before, IReadOnlyList<T> after, Func<T, T, bool> same,
-        Func<T, int> anchor)
+        Func<T, int> anchor, int added = 0)
     {
         var shared = Math.Min(before.Count, after.Count);
         for (var index = 0; index < shared; index++)
@@ -874,7 +916,7 @@ internal sealed class StaticDependencyIntroductionClosure
         }
         if (before.Count == after.Count)
             return null;
-        return before.Count > shared ? anchor(before[shared]) : 0;
+        return before.Count > shared ? anchor(before[shared]) : added;
     }
 
     private bool HasUniquePath(Document document) => document.FilePath is { } path && Path.IsPathFullyQualified(path)
@@ -907,10 +949,16 @@ internal sealed class StaticDependencyIntroductionClosure
     private static string Escape(string name) => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None
         || SyntaxFacts.GetContextualKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
 
-    private static bool IsReflectionBoundary(IMethodSymbol method) =>
-        method.ContainingNamespace.ToDisplayString().StartsWith("System.Reflection", StringComparison.Ordinal)
-        || method.ContainingType.ToDisplayString() is "System.Activator" or "System.Type"
-            or "System.Runtime.Serialization.FormatterServices" or "System.Runtime.CompilerServices.RuntimeHelpers";
+    // Any member of a System.Reflection type, including properties such as Assembly.DefinedTypes,
+    // and the runtime activators can reach a constructor without a source creation to rewire.
+    private static bool IsReflectionBoundary(ISymbol symbol) =>
+        symbol is IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol
+        && symbol.ContainingType is { } type
+        && (type.ContainingNamespace.ToDisplayString().StartsWith("System.Reflection", StringComparison.Ordinal)
+            || symbol is IMethodSymbol && (type.ToDisplayString() is "System.Activator" or "System.Type"
+                    or "System.Runtime.Serialization.FormatterServices" or "System.Runtime.CompilerServices.RuntimeHelpers"
+                    or "Microsoft.Extensions.DependencyInjection.ActivatorUtilities"
+                || symbol.Name == "New" && type.ToDisplayString() == "System.Linq.Expressions.Expression"));
 
     private sealed record Creation(Document Document, ObjectCreationExpressionSyntax Node,
         IObjectCreationOperation Operation, IParameterSymbol Parameter, SyntaxAnnotation Annotation);

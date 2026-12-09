@@ -575,9 +575,10 @@ this native checkpoint.
   - Every refusal and verification-corruption test in the chain class now pins
     the exact set of blocker kinds (atomic-refusal echoes excluded) instead of
     "some site is Blocked" or "at least one blocker". The kinds were recorded
-    from the current planner, and each was checked against the refusal the test
-    names. The refusal table now also covers static constructors and `in`, `out`
-    and `__arglist` parameters. The former `state-machine-capture` row is
+    from the current planner and checked against the refusal each test names;
+    the renewed review found three sets that also carried a `compiler-arguments`
+    caused by the corruption itself (corrected below). The refusal table now
+    also covers static constructors and `in`, `out` and `__arglist` parameters. The former `state-machine-capture` row is
     renamed `iterator-local-function-capture` (it refuses as
     `implicit-instance-capture`), and a new iterator-method row reaches
     `state-machine-capture`. The cycle row expects `introduction.acquisition`,
@@ -604,9 +605,54 @@ this native checkpoint.
     dynamic argument-type, or non-default implicit-argument comparison, or
     restoring the broad constructor refusal, fails its new test.
   - 33 of 33 chain tests and 265 of 265 static-dependency tests pass.
-- Final exact-head full Release verification and renewed independent completion review remain
-  required before merging or publishing the constructor-chain slice. Mutation testing remains
-  disabled by repository policy.
+- 2026-12-09 renewed independent completion review of `fd115b90`: not ready. Two
+  reviews (planner soundness; test and documentation adequacy) ran in detached
+  copies, and every finding was reproduced before the fixes. Fixed test-first:
+  - Blockers: a C# 13 `params` collection and a type-parameter collection target
+    hid `Add` calls that take caller information, so Prepared plans changed a
+    `CallerLineNumber` value or a selected call's `CallerArgumentExpression` text.
+    The collection check now walks operations rather than syntax, which covers
+    implicit `params` collections; lookup on a type parameter searches its
+    constraints.
+  - Reflection properties (`Assembly.DefinedTypes`) and `Expression.New`
+    activation slipped past the reflection guard, so a Prepared candidate threw
+    "no default constructor". The guard now covers every member of a
+    `System.Reflection` type and `Expression.New`/`ActivatorUtilities`. This
+    existed on `main` too.
+  - An authored `InterceptsLocation` attribute now refuses as
+    `introduction.interceptor`, because inserted lines can retarget it.
+  - Published text could differ from the verified tree. A directive after the
+    last parameter or argument ended up mid-line, and the text failed to
+    compile. Every changed document must now parse back to an equivalent tree
+    without syntax errors, or the candidate refuses as `introduction.rendering`.
+    The new check also exposed an existing test corruption that no source text
+    could represent (a cast over an unparenthesized `+`); it is now
+    parenthesized.
+  - A static field initializer's implicit static constructor is refused with an
+    accurate message.
+  - `compiler-arguments` now anchors at the first original invocation whose
+    implicit arguments differ, or at the original body when only calls are added.
+  - Collection refusal narrowed and pinned. A static builder replaces `Add`, and
+    its caller-information defaults are compared exactly, so builders are
+    admitted unless their values move (`compiler-defaults`). New rows pin the
+    extension `Add`, span, interface, builder-with-`Add` and unchanged-document
+    exemptions.
+  - The `__makeref` and ref-local escape tests replace the call-free second
+    statement, so they pin `[forwarding, reader-use]` alone. The `Interlocked`
+    escape keeps `compiler-arguments`, because passing by ref needs a call; its
+    anchor is pinned. The simple-constructor wiring corruptions pin `wiring` or
+    `caller-binding`.
+  - ADR-0107 and the architecture overview now list every constructor-shape
+    refusal and say "attributes" rather than "activation attributes".
+  - Planted faults each fail a test: the extension-`Add` lookup, span and
+    interface exemptions, builder guard, type-parameter targets, changed-document
+    scope, reflection properties, `Expression.New`, interceptor scan, rendering
+    guard, body-argument anchor, and forwarding storage checks. One redundant
+    constraint walk, which no plant could catch, was removed.
+  - 269 of 269 static-dependency tests pass.
+- Final exact-head full Release verification and a further independent completion review
+  remain required before merging or publishing the constructor-chain slice. Mutation testing
+  remains disabled by repository policy.
 - Remaining RT-022 slices keep issue 153 open: constructor chains under existing-field reuse
   (where separately scoped), version 2 explicit parameter bindings, the UTC property preset,
   and public host admission.
