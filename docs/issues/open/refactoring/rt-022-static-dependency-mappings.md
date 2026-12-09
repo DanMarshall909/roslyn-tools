@@ -543,6 +543,32 @@ this native checkpoint.
     controls; it passed reviewed RED (`72AD53F3`), GREEN, zero uncovered
     changed lines, 322 scoped coverage tests, and 4,635 Release REFACTOR
     checks.
+- Candidate `bef3133e` (main merged in) passed the full Release gate, but independent
+  completion review on 2026-12-09 returned not ready with four planner defects:
+  caller-information values supplied to a collection expression's hidden
+  construction or `Add` calls went undetected (a selected element's
+  `CallerArgumentExpression` text and a moved `CallerLineNumber` were both
+  Prepared); selected calls used as reduced extension receivers in constructor
+  bodies were falsely refused, a regression from main; selected calls inside
+  C# 13 `params` collections were falsely refused; and the two document-wide
+  compiler-value checks emitted the same blocker identifier at offset 0.
+- One manual TDD cycle on `work/rt153-constructor-chains` addresses all four.
+  Flo was not available in the Windows session that ran it, so the cycle followed
+  the same discipline by hand: regression tests first, a captured RED run, then
+  the fix. RED (6 named failures, 22 passing in the chain class): the new
+  collection-expression, extension-receiver, `params` collection, and unique
+  blocker-identifier tests, plus the two existing generated-`Dispose` tests whose
+  assertions moved to the new `compiler-invocations` code. GREEN: 28 of 28 chain
+  tests and 260 of 260 static-dependency tests. A planted revert of the
+  extension-receiver fix makes the new single-constructor regression test fail.
+  - Implicit arguments other than `ArgumentKind.DefaultValue` now use the
+    tolerant selected-call comparison; defaults keep full value binding, and a
+    moved `CallerLineNumber` extension default still blocks.
+  - A new `compiler-collection` blocker refuses collection expressions whose
+    construction method or in-scope `Add` candidates take caller information.
+    Array and ordinary `Add` controls stay Prepared.
+  - Document checks now emit `compiler-defaults` and `compiler-invocations`,
+    each anchored at the first differing original site.
 - Final exact-head full Release verification and renewed independent completion review remain
   required before merging or publishing the constructor-chain slice. Mutation testing remains
   disabled by repository policy.

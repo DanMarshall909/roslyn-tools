@@ -109,14 +109,30 @@ so shifted values from `using` declarations, asynchronous disposal, or
 enumeration block atomically. Explicit arguments may contain an authorized
 selected call, which is verified at its own mapping site.
 An unused optional disposal overload does not block when the compiler binds a
-parameterless overload. Function-pointer, implicit `params` array, and `dynamic` calls in constructor
-bodies remain admissible when their outer syntax and semantic shape are
-preserved recursively around an aligned, annotated selected call replacement.
-For implicit `ArgumentKind.ParamArray` arguments, verification preserves
-parameter ordinal, kind, conversions, and array element types while allowing
-only an aligned annotated selected invocation replacement inside the synthesized
-array; omitted defaults and all other implicit arguments still require full
-value-binding equality. Dynamic invocations also check receiver expressions with
+parameterless overload. Function-pointer, implicit `params` array or collection,
+reduced extension receiver, and `dynamic` calls in constructor bodies remain
+admissible when their outer syntax and semantic shape are preserved recursively
+around an aligned, annotated selected call replacement.
+Implicit arguments that wrap user-written syntax (`ArgumentKind.ParamArray`,
+`ArgumentKind.ParamCollection`, and the implicit receiver argument of a reduced
+extension call) preserve parameter ordinal, kind, conversions, and value types
+while allowing only an aligned annotated selected invocation replacement inside
+their value; compiler-supplied `ArgumentKind.DefaultValue` arguments still
+require full value-binding equality. Collection expressions are a conservative
+exception: IOperation does not expose the construction or `Add` calls they
+lower to, so their caller-information values cannot be compared. Any collection
+expression in a changed document whose construction method, or whose in-scope
+`Add` candidates including extensions, declares a `CallerLineNumber`,
+`CallerFilePath`, `CallerMemberName`, or `CallerArgumentExpression` parameter
+blocks the candidate atomically, even when its values would not move. Arrays,
+spans, interfaces, builders without caller information, and ordinary `Add`
+methods remain admissible.
+Each compiler-value blocker has its own code and points at the first differing
+site in the original document: `compiler-arguments` for constructor bodies,
+`compiler-defaults` for omitted defaults, `compiler-invocations` for
+compiler-generated invocations, and `compiler-collection` for each refused
+collection expression. Blocker identifiers are therefore unique within a plan.
+Dynamic invocations also check receiver expressions with
 the same recursive outer-expression and semantic-replacement check alongside
 their dynamic member, instance, type-argument, and argument checks.
 Constructor documentation IDs must be unique within the selected type; aliased

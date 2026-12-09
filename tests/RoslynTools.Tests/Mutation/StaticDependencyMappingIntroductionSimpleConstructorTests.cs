@@ -313,6 +313,38 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
     }
 
     [Fact]
+    public async Task prepares_constructor_call_used_as_an_extension_receiver()
+    {
+        const string original = "_initial = FileAlias.ReadAllText(path: path + \"-ctor\");";
+        var consumer = Consumer.Replace(original,
+            "_initial = FileAlias.ReadAllText(path: path + \"-ctor\").Size().ToString();", StringComparison.Ordinal);
+        consumer.ShouldNotBe(Consumer);
+        using var fixture = await CreateAsync(sourceOverride: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Contracts.cs"] = Contracts,
+            ["Consumer.cs"] = consumer,
+            ["Callers.cs"] = Callers,
+            ["Extensions.cs"] = "namespace Fixture;\ninternal static class TextExtensions\n{\n"
+                + "    internal static int Size(this string text) => text.Length;\n}"
+        });
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(fixture.Solution, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,
+            "the reduced extension receiver wraps user-written syntax, not a compiler-supplied value");
+        var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+        await AssertCompilesAsync(candidate);
+        var (root, model) = await InspectAsync(candidate, "Consumer.cs");
+        var size = root.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.ToString() == "this._reader.ReadAllText(path: path + \"-ctor\").Size()");
+        var sizeCall = model.GetOperation(size).ShouldBeAssignableTo<IInvocationOperation>()!;
+        sizeCall.TargetMethod.GetDocumentationCommentId().ShouldBe("M:Fixture.TextExtensions.Size(System.String)");
+        sizeCall.Arguments[0].Value.ShouldBeAssignableTo<IInvocationOperation>()!
+            .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
     public async Task prepares_single_file_partial_class_and_partial_methods_across_authored_parts()
     {
         var singleSources = new Dictionary<string, string>(StringComparer.Ordinal)

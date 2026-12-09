@@ -784,7 +784,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
                 "compiler-generated Dispose arguments must keep their original CallerLineNumber in " + name);
             plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked
-                && site.Code.StartsWith("introduction.compiler-arguments:", StringComparison.Ordinal), name);
+                && site.Code.StartsWith("introduction.compiler-invocations:", StringComparison.Ordinal), name);
             plan.Documents.ShouldBeEmpty(name);
             plan.Closure.ShouldBeEmpty(name);
             plan.Changes.HasChanges.ShouldBeFalse(name);
@@ -1317,7 +1317,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             if (mustBlock)
             {
                 plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked
-                    && site.Code.StartsWith("introduction.compiler-arguments:", StringComparison.Ordinal),
+                    && site.Code.StartsWith("introduction.compiler-invocations:", StringComparison.Ordinal),
                     "compiler-generated arguments must block " + name);
                 plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
                 plan.Documents.ShouldBeEmpty(name);
@@ -2403,6 +2403,279 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             $"extern alias Left;\nextern alias Right;\nnamespace Fixture;\n{classDeclaration}\n{{\n" +
             $"    internal Consumer({leftType} token) : this({firstArgument}) {{ }}\n{second}}}\n";
         return sources;
+    }
+
+    private const string CallerArgumentBag = """
+        internal sealed class ExprBag : System.Collections.IEnumerable
+        {
+            internal string Expr = "";
+            public void Add(string item,
+                [System.Runtime.CompilerServices.CallerArgumentExpression("item")] string expr = "") => Expr = expr;
+            public System.Collections.IEnumerator GetEnumerator() => System.Array.Empty<int>().GetEnumerator();
+        }
+        """;
+
+    private const string CollectionProbe = """
+        internal sealed partial class Consumer
+        {
+            internal static int Probe()
+            {
+                LineBag bag = [1];
+                return bag.Line;
+            }
+        }
+        """;
+
+    private const string TextExtensions = """
+        namespace Fixture;
+        internal static class TextExtensions
+        {
+            internal static int Size(this string text) => text.Length;
+            internal static int Lined(this string text,
+                [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => text.Length + line;
+        }
+        """;
+
+    private static string WithEntryMember(string member) => Entry.Replace(
+        "    internal string Read(string path)", member + "\n    internal string Read(string path)",
+        StringComparison.Ordinal);
+
+    [Fact]
+    public async Task blocks_collection_expressions_whose_hidden_calls_take_caller_information()
+    {
+        const string lineAdd = """
+            internal sealed class LineBag : System.Collections.IEnumerable
+            {
+                internal int Line;
+                public void Add(int item, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => Line = line;
+                public System.Collections.IEnumerator GetEnumerator() => System.Array.Empty<int>().GetEnumerator();
+            }
+            """;
+        const string lineConstructor = """
+            internal sealed class LineBag : System.Collections.IEnumerable
+            {
+                internal int Line;
+                public LineBag([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => Line = line;
+                public void Add(int item) { }
+                public System.Collections.IEnumerator GetEnumerator() => System.Array.Empty<int>().GetEnumerator();
+            }
+            """;
+        const string plainAdd = """
+            internal sealed class LineBag : System.Collections.IEnumerable
+            {
+                internal int Line;
+                public void Add(int item, int line = 0) => Line = line;
+                public System.Collections.IEnumerator GetEnumerator() => System.Array.Empty<int>().GetEnumerator();
+            }
+            """;
+        var cases = new (string Name, string File, string Source, bool MustBlock)[]
+        {
+            ("selected element passed to a CallerArgumentExpression Add", "Consumer.Entry.cs",
+                WithEntryMember("    internal string Expr(string path)\n    {\n" +
+                    "        ExprBag bag = [System.IO.File.ReadAllText(path)];\n        return bag.Expr;\n    }") +
+                "\n" + CallerArgumentBag, true),
+            ("CallerLineNumber Add below the inserted root field", "Consumer.cs",
+                Root + "\n" + CollectionProbe + "\n" + lineAdd, true),
+            ("CallerLineNumber collection constructor below the inserted root field", "Consumer.cs",
+                Root + "\n" + CollectionProbe + "\n" + lineConstructor, true),
+            ("Add without caller information below the inserted root field", "Consumer.cs",
+                Root + "\n" + CollectionProbe + "\n" + plainAdd, false),
+            ("selected element in an array collection expression", "Consumer.Entry.cs",
+                WithEntryMember("    internal string Values(string path)\n    {\n" +
+                    "        string[] values = [System.IO.File.ReadAllText(path)];\n        return values[0];\n    }"),
+                false)
+        };
+
+        foreach (var (name, file, source, mustBlock) in cases)
+        {
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [file] = source
+            });
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var document = StaticDependencyReuseFixture.Document(original, file);
+            var collection = (await document.GetSyntaxRootAsync()).ShouldNotBeNull().DescendantNodes()
+                .OfType<CollectionExpressionSyntax>().ShouldHaveSingleItem(name);
+            var model = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
+            model.GetOperation(collection).ShouldNotBeNull(name).DescendantsAndSelf()
+                .OfType<ICollectionExpressionOperation>().ShouldHaveSingleItem(name);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            if (mustBlock)
+            {
+                plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
+                    "Roslyn does not expose the values the compiler supplies to a collection expression's hidden calls: "
+                    + name);
+                plan.Sites.ShouldContain(site => site.Code ==
+                    $"introduction.compiler-collection:{document.FilePath}:{collection.SpanStart}", name);
+                plan.Documents.ShouldBeEmpty(name);
+                plan.Closure.ShouldBeEmpty(name);
+                plan.Changes.HasChanges.ShouldBeFalse(name);
+            }
+            else
+            {
+                plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
+                plan.Sites.ShouldNotContain(site =>
+                    site.Code.StartsWith("introduction.compiler-collection:", StringComparison.Ordinal), name);
+                await StaticDependencyReuseFixture.AssertCompilesAsync(plan.Changes.ChangedSolution.ShouldNotBeNull());
+            }
+        }
+    }
+
+    [Fact]
+    public async Task prepares_selected_calls_used_as_extension_receivers_in_constructor_bodies()
+    {
+        const string forwardCall = "var forwarded = System.IO.File.ReadAllText(path);";
+        const string rootCall = "_initial = FileAlias.ReadAllText(path: path + \"-root\");";
+        var cases = new (string Name, string File, string Source, string CandidateConstructor, string Expected,
+            bool MustBlock)[]
+        {
+            ("forwarding body", "Consumer.Forward.cs",
+                Forward.Replace(forwardCall, "var forwarded = System.IO.File.ReadAllText(path).Size();",
+                    StringComparison.Ordinal),
+                "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)", "this._reader.ReadAllText(path).Size()", false),
+            ("root body", "Consumer.cs",
+                Root.Replace(rootCall, "_initial = FileAlias.ReadAllText(path: path + \"-root\").Size().ToString();",
+                    StringComparison.Ordinal),
+                "M:Fixture.Consumer.#ctor(System.Int32,System.String,Fixture.IReader)",
+                "this._reader.ReadAllText(path: path + \"-root\").Size()", false),
+            ("root body with a CallerLineNumber extension whose line moves", "Consumer.cs",
+                Root.Replace(rootCall, "_initial = FileAlias.ReadAllText(path: path + \"-root\").Lined().ToString();",
+                    StringComparison.Ordinal),
+                "", "", true)
+        };
+
+        foreach (var (name, file, source, candidateConstructor, expected, mustBlock) in cases)
+        {
+            source.ShouldNotBe(file == "Consumer.cs" ? Root : Forward, name);
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [file] = source,
+                ["Extensions.cs"] = TextExtensions
+            });
+            var original = fixture.Solution;
+            await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+            var document = StaticDependencyReuseFixture.Document(original, file);
+            var model = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
+            var selected = (await document.GetSyntaxRootAsync()).ShouldNotBeNull().DescendantNodes()
+                .OfType<InvocationExpressionSyntax>()
+                .Single(call => model.GetOperation(call) is IInvocationOperation operation
+                    && operation.TargetMethod.GetDocumentationCommentId() == SourceId);
+            var extensionCall = model.GetOperation(selected.Parent!.Parent!).ShouldBeAssignableTo<IInvocationOperation>()!;
+            extensionCall.TargetMethod.IsExtensionMethod.ShouldBeTrue(name);
+            var receiver = extensionCall.Arguments[0];
+            receiver.IsImplicit.ShouldBeTrue("the reduced extension receiver is an implicit argument in " + name);
+            receiver.ArgumentKind.ShouldBe(ArgumentKind.Explicit, name);
+
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+            if (mustBlock)
+            {
+                plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
+                plan.Sites.ShouldContain(site =>
+                    site.Code.StartsWith("introduction.compiler-arguments:", StringComparison.Ordinal),
+                    "a moved CallerLineNumber default must still block in " + name);
+                plan.Documents.ShouldBeEmpty(name);
+                plan.Changes.HasChanges.ShouldBeFalse(name);
+                continue;
+            }
+
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
+            var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+            await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+            var after = await ConstructorAsync(candidate, file, candidateConstructor);
+            var mapped = after.Syntax.Body.ShouldNotBeNull().DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.ToString() == expected);
+            var rewritten = after.Model.GetOperation(mapped).ShouldBeAssignableTo<IInvocationOperation>()!;
+            rewritten.TargetMethod.GetDocumentationCommentId().ShouldBe("M:Fixture.TextExtensions.Size(System.String)", name);
+            rewritten.Arguments[0].Value.ShouldBeAssignableTo<IInvocationOperation>()!
+                .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId, name);
+        }
+    }
+
+    [Fact]
+    public async Task prepares_selected_calls_inside_params_collections_in_constructor_bodies()
+    {
+        var forward = Forward.Replace("var forwarded = System.IO.File.ReadAllText(path);",
+            "var forwarded = string.Concat(System.IO.File.ReadAllText(path), \"a\", \"b\", \"c\", \"d\");",
+            StringComparison.Ordinal);
+        forward.ShouldNotBe(Forward);
+        using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Forward.cs"] = forward
+        }, languageVersion: LanguageVersion.CSharp13);
+        var original = fixture.Solution;
+        var before = await ConstructorAsync(original, "Consumer.Forward.cs", ForwardId);
+        var concat = before.Syntax.Body.ShouldNotBeNull().DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "string.Concat");
+        var concatCall = before.Model.GetOperation(concat).ShouldBeAssignableTo<IInvocationOperation>()!;
+        var collection = concatCall.Arguments.ShouldHaveSingleItem();
+        collection.ArgumentKind.ShouldBe(ArgumentKind.ParamCollection);
+        collection.IsImplicit.ShouldBeTrue();
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,
+            "a selected call inside a C# 13 params collection is user-written syntax, not a compiler-supplied value");
+        var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+        await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+        var after = await ConstructorAsync(candidate, "Consumer.Forward.cs",
+            "M:Fixture.Consumer.#ctor(System.String,Fixture.IReader)");
+        var candidateConcat = after.Syntax.Body.ShouldNotBeNull().DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "string.Concat");
+        var candidateCall = after.Model.GetOperation(candidateConcat).ShouldBeAssignableTo<IInvocationOperation>()!;
+        candidateCall.TargetMethod.GetDocumentationCommentId().ShouldBe(concatCall.TargetMethod.GetDocumentationCommentId());
+        candidateCall.Arguments.ShouldHaveSingleItem().ArgumentKind.ShouldBe(ArgumentKind.ParamCollection);
+        var mapped = candidateConcat.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.ToString() == "this._reader.ReadAllText(path)");
+        after.Model.GetOperation(mapped).ShouldBeAssignableTo<IInvocationOperation>()!
+            .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
+    }
+
+    [Fact]
+    public async Task gives_each_compiler_value_blocker_its_own_identifier_at_the_changed_site()
+    {
+        const string probe = """
+            internal sealed partial class Consumer
+            {
+                internal static int Probe()
+                {
+                    using var resource = new LineResource();
+                    return Stamp();
+                }
+                private static int Stamp([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => line;
+            }
+            internal ref struct LineResource
+            {
+                public void Dispose([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) { }
+            }
+            """;
+        using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.cs"] = Root + "\n" + probe
+        });
+        var original = fixture.Solution;
+        var document = StaticDependencyReuseFixture.Document(original, "Consumer.cs");
+        var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+        var stamp = root.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "Stamp");
+        var probeMethod = root.DescendantNodes().OfType<MethodDeclarationSyntax>()
+            .Single(method => method.Identifier.ValueText == "Probe");
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked);
+        plan.Sites.Select(site => site.Id).ShouldBeUnique();
+        plan.Sites.ShouldContain(site => site.Code ==
+            $"introduction.compiler-defaults:{document.FilePath}:{stamp.SpanStart}");
+        var generated = plan.Sites.Where(site =>
+            site.Code.StartsWith("introduction.compiler-invocations:", StringComparison.Ordinal)).ShouldHaveSingleItem();
+        var offset = int.Parse(generated.Code[(generated.Code.LastIndexOf(':') + 1)..],
+            System.Globalization.CultureInfo.InvariantCulture);
+        probeMethod.Span.Contains(offset).ShouldBeTrue(
+            "the compiler-generated Dispose blocker must point into the method whose disposal moved");
     }
 
     private static async Task<StaticDependencyReuseFixture> CreateAsync(

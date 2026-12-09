@@ -565,12 +565,17 @@ internal sealed class StaticDependencyIntroductionClosure
         {
             var originalDocument = _preparation.Original.GetDocument(id)!;
             var candidateDocument = candidate.GetDocument(id)!;
-            if (!await SameImplicitDocumentArgumentsAsync(originalDocument, candidateDocument, cancellationToken))
-                blockers.Add(BlockAt("compiler-arguments", originalDocument, 0,
+            if (await FirstChangedDefaultAsync(originalDocument, candidateDocument, cancellationToken)
+                is { } changedDefault)
+                blockers.Add(BlockAt("compiler-defaults", originalDocument, changedDefault,
                     "Candidate document must preserve compiler-supplied invocation and object-creation argument values."));
-            if (!await SameBoundImplicitInvocationsAsync(originalDocument, candidateDocument, cancellationToken))
-                blockers.Add(BlockAt("compiler-arguments", originalDocument, 0,
+            if (await FirstChangedGeneratedInvocationAsync(originalDocument, candidateDocument, cancellationToken)
+                is { } changedInvocation)
+                blockers.Add(BlockAt("compiler-invocations", originalDocument, changedInvocation,
                     "Candidate document must preserve bound compiler-generated invocations and their arguments."));
+            foreach (var collection in await CallerInformationCollectionsAsync(originalDocument, cancellationToken))
+                blockers.Add(BlockAt("compiler-collection", originalDocument, collection,
+                    "Candidate document cannot prove unchanged caller information for a collection expression whose construction or Add method takes it: Roslyn does not expose those compiler-supplied values."));
         }
         if (blockers.Count != 0)
             return ([], blockers);
@@ -673,13 +678,16 @@ internal sealed class StaticDependencyIntroductionClosure
         });
     }
 
+    // A compiler-supplied default value must bind exactly. Every other implicit argument wraps
+    // user-written syntax that SameOuterExpression has already aligned: a params array or
+    // collection, or the receiver of a reduced extension call. Those may hold the selected call.
     private bool SameImplicitBodyArgument(IArgumentOperation original, IArgumentOperation candidate) =>
-        original.ArgumentKind == ArgumentKind.ParamArray
-            ? StaticDependencyMappingSemantics.SameArgumentBinding(original, candidate,
+        original.ArgumentKind == ArgumentKind.DefaultValue
+            ? StaticDependencyMappingSemantics.SameArgumentBinding(original, candidate, compareSyntax: false)
+            : StaticDependencyMappingSemantics.SameArgumentBinding(original, candidate,
                 compareSyntax: false, compareValueBinding: false)
                 && StaticDependencyMappingSemantics.SameValueBinding(original.Value, candidate.Value,
-                    SameSelectedCall)
-            : StaticDependencyMappingSemantics.SameArgumentBinding(original, candidate, compareSyntax: false);
+                    SameSelectedCall);
 
     private bool SameSelectedCall(IOperation original, IOperation candidate) =>
         original is IInvocationOperation source && candidate is IInvocationOperation mapped
@@ -727,7 +735,9 @@ internal sealed class StaticDependencyIntroductionClosure
                 : pair.First.AsToken().ToFullString() == pair.Second.AsToken().ToFullString()));
     }
 
-    private static async Task<bool> SameImplicitDocumentArgumentsAsync(Document original, Document candidate,
+    // Returns the original-document offset of the first compiler-supplied default argument whose
+    // bound value differs in the candidate, or null when every one is preserved.
+    private static async Task<int?> FirstChangedDefaultAsync(Document original, Document candidate,
         CancellationToken cancellationToken)
     {
         var originalRoot = (await original.GetSyntaxRootAsync(cancellationToken))!;
@@ -736,8 +746,9 @@ internal sealed class StaticDependencyIntroductionClosure
         var candidateModel = (await candidate.GetSemanticModelAsync(cancellationToken))!;
         var before = OmittedDefaults(originalRoot, originalModel, cancellationToken);
         var after = OmittedDefaults(candidateRoot, candidateModel, cancellationToken);
-        return before.Length == after.Length && before.Zip(after).All(pair =>
-            StaticDependencyMappingSemantics.SameArgumentBinding(pair.First, pair.Second, compareSyntax: false));
+        return FirstDifference(before, after,
+            (first, second) => StaticDependencyMappingSemantics.SameArgumentBinding(first, second, compareSyntax: false),
+            argument => (argument.Parent ?? argument).Syntax.SpanStart);
 
         static IArgumentOperation[] OmittedDefaults(SyntaxNode root, SemanticModel model,
             CancellationToken cancellationToken) => root.DescendantNodesAndSelf()
@@ -749,7 +760,9 @@ internal sealed class StaticDependencyIntroductionClosure
             .ToArray();
     }
 
-    private static async Task<bool> SameBoundImplicitInvocationsAsync(Document original, Document candidate,
+    // Returns the original-document offset of the first compiler-generated invocation (such as a
+    // using declaration's Dispose) whose target or default arguments differ in the candidate.
+    private static async Task<int?> FirstChangedGeneratedInvocationAsync(Document original, Document candidate,
         CancellationToken cancellationToken)
     {
         var originalRoot = (await original.GetSyntaxRootAsync(cancellationToken))!;
@@ -758,10 +771,11 @@ internal sealed class StaticDependencyIntroductionClosure
         var candidateModel = (await candidate.GetSemanticModelAsync(cancellationToken))!;
         var before = BoundImplicitInvocations(originalRoot, originalModel, cancellationToken);
         var after = BoundImplicitInvocations(candidateRoot, candidateModel, cancellationToken);
-        return before.Length == after.Length && before.Zip(after).All(pair =>
-            SameSymbol(pair.First.TargetMethod, pair.Second.TargetMethod)
-            && pair.First.Arguments.Length == pair.Second.Arguments.Length
-            && SameGeneratedDefaultArguments(pair.First, pair.Second));
+        return FirstDifference(before, after, (first, second) =>
+                SameSymbol(first.TargetMethod, second.TargetMethod)
+                && first.Arguments.Length == second.Arguments.Length
+                && SameGeneratedDefaultArguments(first, second),
+            invocation => invocation.Syntax.SpanStart);
 
         static bool SameGeneratedDefaultArguments(IInvocationOperation original, IInvocationOperation candidate)
         {
@@ -814,6 +828,51 @@ internal sealed class StaticDependencyIntroductionClosure
                 }
             }
         }
+    }
+
+    // IOperation hides the construction and Add calls a collection expression lowers to, so the
+    // caller information the compiler passes them cannot be compared. Refuse every collection
+    // expression in a changed document whose construction method or Add candidates take any.
+    private static async Task<int[]> CallerInformationCollectionsAsync(Document document,
+        CancellationToken cancellationToken)
+    {
+        var root = (await document.GetSyntaxRootAsync(cancellationToken))!;
+        var model = (await document.GetSemanticModelAsync(cancellationToken))!;
+        return root.DescendantNodes().OfType<CollectionExpressionSyntax>()
+            .Where(syntax => model.GetOperation(syntax, cancellationToken)?.DescendantsAndSelf()
+                .OfType<ICollectionExpressionOperation>()
+                .Any(collection => collection.Syntax == syntax && TakesCallerInformation(collection, model)) == true)
+            .Select(syntax => syntax.SpanStart)
+            .ToArray();
+
+        static bool TakesCallerInformation(ICollectionExpressionOperation collection, SemanticModel model) =>
+            collection.ConstructMethod is { } construct && HasCallerInformation(construct)
+            || collection.Type is INamedTypeSymbol { TypeKind: not TypeKind.Interface } type
+                && collection.ConstructMethod is not { IsStatic: true }
+                && model.LookupSymbols(collection.Syntax.SpanStart, type, "Add", includeReducedExtensionMethods: true)
+                    .OfType<IMethodSymbol>().Any(HasCallerInformation);
+
+        static bool HasCallerInformation(IMethodSymbol method) => method.Parameters.Any(parameter =>
+            parameter.GetAttributes().Any(attribute => attribute.AttributeClass is
+            {
+                Name: "CallerLineNumberAttribute" or "CallerFilePathAttribute" or "CallerMemberNameAttribute"
+                    or "CallerArgumentExpressionAttribute"
+            } attributeClass
+                && attributeClass.ContainingNamespace.ToDisplayString() == "System.Runtime.CompilerServices"));
+    }
+
+    private static int? FirstDifference<T>(IReadOnlyList<T> before, IReadOnlyList<T> after, Func<T, T, bool> same,
+        Func<T, int> anchor)
+    {
+        var shared = Math.Min(before.Count, after.Count);
+        for (var index = 0; index < shared; index++)
+        {
+            if (!same(before[index], after[index]))
+                return anchor(before[index]);
+        }
+        if (before.Count == after.Count)
+            return null;
+        return before.Count > shared ? anchor(before[shared]) : 0;
     }
 
     private bool HasUniquePath(Document document) => document.FilePath is { } path && Path.IsPathFullyQualified(path)
