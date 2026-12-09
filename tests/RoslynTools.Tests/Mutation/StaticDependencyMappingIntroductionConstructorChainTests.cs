@@ -41,29 +41,38 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         "Left::Shared.Token[]",
         "System.Collections.Generic.List<Left::Shared.Token>"
     ];
-    private static readonly (string CaseName, string Code)[] RefusalCases =
+    private static readonly (string CaseName, string[] Kinds)[] RefusalCases =
     [
-        ("multiple-roots", "introduction.constructors"),
-        ("explicit-base", "introduction.constructor-shape"),
-        ("expression-body", "introduction.constructor-shape"),
-        ("optional", "introduction.constructor-shape"),
-        ("params", "introduction.constructor-shape"),
-        ("ref", "introduction.constructor-shape"),
-        ("attributed", "introduction.constructor-shape"),
-        ("partial", "introduction.constructor-shape"),
-        ("parameter-collision", "introduction.names"),
-        ("local-collision", "introduction.names"),
-        ("deferred-capture", "introduction."),
-        ("state-machine-capture", "introduction."),
-        ("selected-in-initializer", "introduction.context"),
-        ("unbound-caller", "introduction.consumer:"),
-        ("cycle", "introduction.constructors")
+        ("multiple-roots", ["introduction.constructors"]),
+        ("static-constructor", ["introduction.constructors"]),
+        ("explicit-base", ["introduction.constructor-shape"]),
+        ("expression-body", ["introduction.constructor-shape"]),
+        ("optional", ["introduction.constructor-shape"]),
+        ("params", ["introduction.constructor-shape"]),
+        ("ref", ["introduction.constructor-shape"]),
+        ("in", ["introduction.constructor-shape"]),
+        ("out", ["introduction.constructor-shape"]),
+        ("arglist", ["introduction.constructor-shape"]),
+        ("attributed", ["introduction.constructor-shape"]),
+        ("partial", ["introduction.constructor-shape"]),
+        ("parameter-collision", ["introduction.names"]),
+        ("local-collision", ["introduction.names"]),
+        ("deferred-capture", ["introduction.implicit-instance-capture"]),
+        ("iterator-local-function-capture", ["introduction.implicit-instance-capture"]),
+        ("state-machine-capture", ["introduction.state-machine-capture"]),
+        ("selected-in-initializer", ["introduction.context"]),
+        ("unbound-caller", ["introduction.consumer", "introduction.type-use"]),
+        // A this(...) cycle is compiler error CS0768, so acquisition refuses it before the
+        // closure's own cycle guard can run.
+        ("cycle", ["introduction.acquisition"])
     ];
-    private static readonly string[] CorruptionCases =
+    private static readonly (string Name, string[] Kinds)[] CorruptionCases =
     [
-        "null-forwarded-reader", "altered-initializer-argument",
-        "duplicate-forwarding-assignment", "extra-constructor-parameter",
-        "wrong-caller-overload"
+        ("null-forwarded-reader", ["introduction.forwarding"]),
+        ("altered-initializer-argument", ["introduction.forwarding"]),
+        ("duplicate-forwarding-assignment", ["introduction.forwarding", "introduction.reader-use"]),
+        ("extra-constructor-parameter", ["introduction.wiring"]),
+        ("wrong-caller-overload", ["introduction.caller-binding"])
     ];
 
     private const string Root = """
@@ -367,7 +376,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            result.Blockers.ShouldNotBeEmpty("__makeref exposes reader storage through Clear without a ref parameter");
+            ShouldBlockWith(result.Blockers, ["introduction.compiler-arguments", "introduction.forwarding", "introduction.reader-use"], "__makeref exposes reader storage through Clear without a ref parameter");
             result.Blockers.ShouldAllBe(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked);
             result.Changes.ShouldBeEmpty("reader storage escapes must expose zero changes");
 
@@ -377,7 +386,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                     body.Statements.Replace(body.Statements[0], refLocal)))));
             await StaticDependencyReuseFixture.AssertCompilesAsync(refCorrupted);
             var refResult = await closure.VerifyAsync(refCorrupted, CancellationToken.None);
-            refResult.Blockers.ShouldNotBeEmpty("a ref local exposes the introduced reader field");
+            ShouldBlockWith(refResult.Blockers, ["introduction.compiler-arguments", "introduction.forwarding", "introduction.reader-use"], "a ref local exposes the introduced reader field");
             refResult.Changes.ShouldBeEmpty("a ref local escape cannot expose partial edits");
             await fixture.AssertUntouchedAsync();
         }
@@ -528,7 +537,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
         plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
             "moving the constructor initializer must not silently change its compiler-supplied CallerLineNumber value");
-        plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked);
+        ShouldBlockWith(plan.Sites, ["introduction.compiler-defaults", "introduction.forwarding"], "initializer CallerLineNumber");
         plan.Documents.ShouldBeEmpty();
         plan.Closure.ShouldBeEmpty();
         plan.Changes.HasChanges.ShouldBeFalse();
@@ -568,7 +577,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
         plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
             "adding the root reader assignment must not change the forwarding body's compiler-supplied CallerLineNumber value");
-        plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked);
+        ShouldBlockWith(plan.Sites, ["introduction.compiler-arguments", "introduction.compiler-defaults"], "forwarding body CallerLineNumber");
         plan.Documents.ShouldBeEmpty();
         plan.Closure.ShouldBeEmpty();
         plan.Changes.HasChanges.ShouldBeFalse();
@@ -620,7 +629,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
                 "compiler-generated disposal must preserve the CallerLineNumber stored by Dispose");
-            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked);
+            ShouldBlockWith(plan.Sites, ["introduction.compiler-invocations"], "using statement Dispose CallerLineNumber");
             plan.Documents.ShouldBeEmpty();
             plan.Closure.ShouldBeEmpty();
             plan.Changes.HasChanges.ShouldBeFalse();
@@ -783,8 +792,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
                 "compiler-generated Dispose arguments must keep their original CallerLineNumber in " + name);
-            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked
-                && site.Code.StartsWith("introduction.compiler-invocations:", StringComparison.Ordinal), name);
+            ShouldBlockWith(plan.Sites, ["introduction.compiler-invocations"], "generated Dispose: " + name);
             plan.Documents.ShouldBeEmpty(name);
             plan.Closure.ShouldBeEmpty(name);
             plan.Changes.HasChanges.ShouldBeFalse(name);
@@ -1070,7 +1078,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
             var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            result.Blockers.ShouldNotBeEmpty("changing the dynamic outer " + corruption + " must block");
+            ShouldBlockWith(result.Blockers, ["introduction.compiler-arguments"], "changing the dynamic outer " + corruption + " must block");
             result.Changes.ShouldBeEmpty("a changed dynamic outer " + corruption + " cannot expose partial changes");
         }
 
@@ -1195,7 +1203,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            result.Blockers.ShouldContain(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked,
+            ShouldBlockWith(result.Blockers, ["introduction.compiler-arguments"],
                 "Block a reordered outer expression around the selected call: " + name);
             result.Changes.ShouldBeEmpty("a blocked candidate must expose zero changes: " + name);
             await fixture.AssertUntouchedAsync();
@@ -1316,8 +1324,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             if (mustBlock)
             {
-                plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked
-                    && site.Code.StartsWith("introduction.compiler-invocations:", StringComparison.Ordinal),
+                ShouldBlockWith(plan.Sites, ["introduction.compiler-invocations"],
                     "compiler-generated arguments must block " + name);
                 plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
                 plan.Documents.ShouldBeEmpty(name);
@@ -1418,7 +1425,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
 
             plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
-            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked);
+            ShouldBlockWith(plan.Sites, ["introduction.compiler-defaults"], "changed document value: " + name);
             plan.Documents.ShouldBeEmpty();
             plan.Closure.ShouldBeEmpty();
             plan.Changes.HasChanges.ShouldBeFalse();
@@ -1502,7 +1509,10 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
 
             plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
-            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked, name);
+            ShouldBlockWith(plan.Sites, name == "indexer"
+                ? ["introduction.compiler-defaults"]
+                : ["introduction.compiler-defaults", "introduction.compiler-invocations"],
+                "indexer or collection Add: " + name);
             plan.Documents.ShouldBeEmpty();
             plan.Closure.ShouldBeEmpty();
             plan.Changes.HasChanges.ShouldBeFalse();
@@ -1628,7 +1638,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             var verified = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            verified.Blockers.ShouldNotBeEmpty($"{oldType} must not rebound to {replacementType}");
+            ShouldBlockWith(verified.Blockers, ["introduction.wiring"], $"{oldType} must not rebound to {replacementType}");
             verified.Changes.ShouldBeEmpty();
         }
         await fixture.AssertUntouchedAsync();
@@ -1662,8 +1672,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
                 var blocked = plan.ShouldNotBeNull();
                 blocked.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, leftType);
-                blocked.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked
-                    && site.Code.StartsWith("introduction.", StringComparison.Ordinal));
+                ShouldBlockWith(blocked.Sites, ["introduction.constructors"], "aliased constructor identity " + leftType);
                 blocked.Documents.ShouldBeEmpty();
                 blocked.Closure.ShouldBeEmpty();
                 blocked.Changes.HasChanges.ShouldBeFalse();
@@ -1708,7 +1717,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             var verified = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            verified.Blockers.ShouldNotBeEmpty(leftType);
+            ShouldBlockWith(verified.Blockers, ["introduction.wiring"], "changed aliased identity " + leftType);
             verified.Changes.ShouldBeEmpty("a changed constructor identity cannot expose partial edits");
         }
     }
@@ -1763,7 +1772,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             var verified = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            verified.Blockers.ShouldNotBeEmpty($"aliased {leftType} must reject substitution with {rightType}");
+            ShouldBlockWith(verified.Blockers, ["introduction.wiring"], $"aliased {leftType} must reject substitution with {rightType}");
             verified.Changes.ShouldBeEmpty("an aliased constructor parameter substitution cannot expose partial edits");
         }
     }
@@ -1871,9 +1880,36 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             new[] { oldEmpty.Syntax.Initializer!, oldForward.Syntax.Initializer!, oldUncalled.Syntax.Initializer! }
                 .OrderBy(node => node.SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(node => node.SpanStart)
                 .Select(node => (node.SyntaxTree.FilePath, node.SpanStart, node.Span.Length)));
-        plan.Closure.Count(change => change.Kind == StaticDependencyClosureChangeKind.ConstructorParameter).ShouldBe(4);
-        plan.Closure.Count(change => change.Kind == StaticDependencyClosureChangeKind.ConstructorAssignment).ShouldBe(1);
-        plan.Closure.Count(change => change.Kind == StaticDependencyClosureChangeKind.ConstructionArgument).ShouldBe(3);
+        const string uncalledCandidateId = "M:Fixture.Consumer.#ctor(System.Boolean,Fixture.IReader)";
+        var constructors = new[]
+        {
+            (Before: oldRoot, OriginalId: RootId, CandidateId: CandidateCallerTargets[0]),
+            (Before: oldForward, OriginalId: ForwardId, CandidateId: CandidateCallerTargets[1]),
+            (Before: oldEmpty, OriginalId: EmptyId, CandidateId: CandidateCallerTargets[2]),
+            (Before: oldUncalled, OriginalId: UncalledId, CandidateId: uncalledCandidateId)
+        };
+        ClosureRecords(plan, StaticDependencyClosureChangeKind.ConstructorForwarding).ShouldBe(Ordered(constructors
+            .Skip(1).Select(item => (item.Before.Syntax.SyntaxTree.FilePath, item.Before.Syntax.Initializer!.SpanStart,
+                (string?)item.OriginalId, item.CandidateId))));
+        ClosureRecords(plan, StaticDependencyClosureChangeKind.ConstructorParameter).ShouldBe(Ordered(constructors
+            .Select(item => (item.Before.Syntax.SyntaxTree.FilePath, item.Before.Syntax.SpanStart,
+                (string?)item.OriginalId, item.CandidateId))));
+        ClosureRecords(plan, StaticDependencyClosureChangeKind.ConstructorAssignment).ShouldBe(
+            [(oldRoot.Syntax.SyntaxTree.FilePath, oldRoot.Syntax.SpanStart, (string?)RootId, CandidateCallerTargets[0])]);
+        ClosureRecords(plan, StaticDependencyClosureChangeKind.ConstructionArgument).ShouldBe(Ordered(oldCallers
+            .Select((item, index) => (item.Syntax.SyntaxTree.FilePath, item.Syntax.SpanStart,
+                item.Operation.Constructor!.GetDocumentationCommentId(), CandidateCallerTargets[index]))));
+        ClosureRecords(plan, StaticDependencyClosureChangeKind.Field).ShouldBe(
+            [(oldRoot.Syntax.SyntaxTree.FilePath, oldRoot.Syntax.Parent!.SpanStart, (string?)null, "F:Fixture.Consumer._reader")]);
+        var oldRootCall = oldRoot.Syntax.Body!.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(call => call.Expression.ToString() == "FileAlias.ReadAllText");
+        ClosureRecords(plan, StaticDependencyClosureChangeKind.MappedCall).ShouldBe(Ordered(
+        [
+            (oldRootCall.SyntaxTree.FilePath, oldRootCall.SpanStart, SourceId, TargetId),
+            (oldForwardCall.SyntaxTree.FilePath, oldForwardCall.SpanStart, SourceId, TargetId)
+        ]));
+        plan.Closure.Count.ShouldBe(1 + 4 + 1 + 3 + 3 + 2,
+            "field, parameters, assignment, forwarding, construction arguments and mapped calls");
         await fixture.AssertUntouchedAsync();
         await AssertRefusalsAsync();
         await AssertCorruptionsAsync();
@@ -1881,7 +1917,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
     private static async Task AssertRefusalsAsync()
     {
-        foreach (var (caseName, code) in RefusalCases)
+        foreach (var (caseName, kinds) in RefusalCases)
         {
             var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
             switch (caseName)
@@ -1927,9 +1963,28 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                     overrides["Consumer.Forward.cs"] = Forward.Replace("var forwarded =",
                         "System.Func<string> later = () => _initial;\n        _ = later;\n        var forwarded =", StringComparison.Ordinal);
                     break;
-                case "state-machine-capture":
+                case "iterator-local-function-capture":
                     overrides["Consumer.Forward.cs"] = Forward.Replace("var forwarded =",
                         "System.Collections.Generic.IEnumerable<string> Later() { yield return _initial; }\n        var later = Later();\n        _ = later;\n        var forwarded =", StringComparison.Ordinal);
+                    break;
+                case "state-machine-capture":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("    internal Consumer(bool flag)",
+                        "    private System.Collections.Generic.IEnumerable<string> Later() { yield return _initial; }\n    internal Consumer(bool flag)",
+                        StringComparison.Ordinal);
+                    break;
+                case "static-constructor":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("    internal Consumer(bool flag)",
+                        "    static Consumer() { }\n    internal Consumer(bool flag)", StringComparison.Ordinal);
+                    break;
+                case "in":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("Consumer(bool flag)", "Consumer(in bool flag)", StringComparison.Ordinal);
+                    break;
+                case "out":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("Consumer(bool flag) : this(flag ? \"yes\" : \"no\")\n    {\n    }",
+                        "Consumer(out bool flag) : this(\"no\")\n    {\n        flag = false;\n    }", StringComparison.Ordinal);
+                    break;
+                case "arglist":
+                    overrides["Consumer.Forward.cs"] = Forward.Replace("Consumer(bool flag)", "Consumer(bool flag, __arglist)", StringComparison.Ordinal);
                     break;
                 case "selected-in-initializer":
                     overrides["Consumer.Forward.cs"] = Forward.Replace("this(7, path)",
@@ -1956,8 +2011,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             var plan = await new StaticDependencyIntroductionService().PrepareAsync(fixture.Solution, request);
 
             plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, caseName);
-            plan.Sites.ShouldContain(site => site.Disposition == StaticDependencySiteDisposition.Blocked
-                && (caseName == "cycle" || site.Code.StartsWith(code, StringComparison.Ordinal)), caseName);
+            ShouldBlockWith(plan.Sites, kinds, "refusal " + caseName);
             plan.Documents.ShouldBeEmpty();
             plan.Closure.ShouldBeEmpty();
             plan.Changes.HasChanges.ShouldBeFalse();
@@ -1968,7 +2022,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
     private static async Task AssertCorruptionsAsync()
     {
-        foreach (var corruption in CorruptionCases)
+        foreach (var (corruption, kinds) in CorruptionCases)
         {
             using var fixture = await CreateAsync();
             var original = fixture.Solution;
@@ -2047,7 +2101,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            result.Blockers.ShouldNotBeEmpty(corruption);
+            ShouldBlockWith(result.Blockers, kinds, "corruption " + corruption);
             result.Changes.ShouldBeEmpty("a corrupted constructor closure cannot expose partial edits");
             result.Blockers.ShouldAllBe(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked);
             await fixture.AssertUntouchedAsync();
@@ -2089,7 +2143,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
         var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-        result.Blockers.ShouldNotBeEmpty("a forwarding constructor may not pass the introduced reader field by ref");
+        ShouldBlockWith(result.Blockers, ["introduction.compiler-arguments", "introduction.forwarding", "introduction.reader-use"], "a forwarding constructor may not pass the introduced reader field by ref");
         result.Changes.ShouldBeEmpty("a rejected candidate cannot expose partial edits");
         await fixture.AssertUntouchedAsync();
     }
@@ -2138,7 +2192,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
         var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-        result.Blockers.ShouldNotBeEmpty("deconstruction in a forwarding body must block reader field writes");
+        ShouldBlockWith(result.Blockers, ["introduction.forwarding", "introduction.reader-use"], "deconstruction in a forwarding body must block reader field writes");
         result.Blockers.ShouldAllBe(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked);
         result.Changes.ShouldBeEmpty("a rejected candidate cannot expose partial edits");
         await fixture.AssertUntouchedAsync();
@@ -2218,8 +2272,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            result.Blockers.ShouldContain(blocker => blocker.Disposition == StaticDependencySiteDisposition.Blocked,
-                "reader field use must block " + name);
+            ShouldBlockWith(result.Blockers, ["introduction.reader-use"], "reader field use must block " + name);
             result.Changes.ShouldBeEmpty("reader field corruption cannot expose partial changes");
             await fixture.AssertUntouchedAsync();
         }
@@ -2279,7 +2332,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         var initialized = introduced.WithDocumentSyntaxRoot(rootDocument.Id, initializedRoot);
         await StaticDependencyReuseFixture.AssertCompilesAsync(initialized);
         var initializerResult = await closure.VerifyAsync(initialized, CancellationToken.None);
-        initializerResult.Blockers.ShouldNotBeEmpty("reader field initialization must block even though the constructor overwrites it");
+        ShouldBlockWith(initializerResult.Blockers, ["introduction.wiring"], "reader field initialization must block even though the constructor overwrites it");
         initializerResult.Changes.ShouldBeEmpty("reader field initialization cannot expose partial changes");
 
         var entryDocument = StaticDependencyReuseFixture.Document(introduced, "Consumer.Entry.cs");
@@ -2300,7 +2353,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             .TargetMethod.GetDocumentationCommentId().ShouldBe(TargetId);
 
         var extraCallResult = await closure.VerifyAsync(extraCall, CancellationToken.None);
-        extraCallResult.Blockers.ShouldNotBeEmpty("reader calls at unselected sites must block even when the target method matches");
+        ShouldBlockWith(extraCallResult.Blockers, ["introduction.reader-use"], "reader calls at unselected sites must block even when the target method matches");
         extraCallResult.Changes.ShouldBeEmpty("reader calls at unselected sites cannot expose partial changes");
         await fixture.AssertUntouchedAsync();
     }
@@ -2369,8 +2422,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
 
-            result.Blockers.ShouldNotBeEmpty(caseName);
-            result.Blockers.ShouldContain(blocker => blocker.Code.StartsWith("introduction.wiring:", StringComparison.Ordinal),
+            ShouldBlockWith(result.Blockers, ["introduction.wiring"],
                 "the appended reader parameter shape itself must block " + caseName);
             result.Changes.ShouldBeEmpty("a rejected candidate must not expose partial constructor edits");
             await fixture.AssertUntouchedAsync();
@@ -2468,26 +2520,34 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                 public System.Collections.IEnumerator GetEnumerator() => System.Array.Empty<int>().GetEnumerator();
             }
             """;
-        var cases = new (string Name, string File, string Source, bool MustBlock)[]
+        const string entryProbe = "    internal static int Probe()\n    {\n        LineBag bag = [1];\n        return bag.Line;\n    }";
+        // Blocker is null where the plan must be Prepared. Roslyn exposes the constructor's
+        // default arguments, so the default comparison judges them; Add calls are hidden.
+        var cases = new (string Name, string File, string Source, string? Blocker)[]
         {
             ("selected element passed to a CallerArgumentExpression Add", "Consumer.Entry.cs",
                 WithEntryMember("    internal string Expr(string path)\n    {\n" +
                     "        ExprBag bag = [System.IO.File.ReadAllText(path)];\n        return bag.Expr;\n    }") +
-                "\n" + CallerArgumentBag, true),
+                "\n" + CallerArgumentBag, "compiler-collection"),
             ("CallerLineNumber Add below the inserted root field", "Consumer.cs",
-                Root + "\n" + CollectionProbe + "\n" + lineAdd, true),
+                Root + "\n" + CollectionProbe + "\n" + lineAdd, "compiler-collection"),
+            ("CallerLineNumber Add whose line does not move, refused conservatively", "Consumer.Entry.cs",
+                WithEntryMember(entryProbe) + "\n" + lineAdd, "compiler-collection"),
             ("CallerLineNumber collection constructor below the inserted root field", "Consumer.cs",
-                Root + "\n" + CollectionProbe + "\n" + lineConstructor, true),
+                Root + "\n" + CollectionProbe + "\n" + lineConstructor, "compiler-defaults"),
+            ("CallerLineNumber collection constructor whose line does not move", "Consumer.Entry.cs",
+                WithEntryMember(entryProbe) + "\n" + lineConstructor, null),
             ("Add without caller information below the inserted root field", "Consumer.cs",
-                Root + "\n" + CollectionProbe + "\n" + plainAdd, false),
+                Root + "\n" + CollectionProbe + "\n" + plainAdd, null),
             ("selected element in an array collection expression", "Consumer.Entry.cs",
                 WithEntryMember("    internal string Values(string path)\n    {\n" +
                     "        string[] values = [System.IO.File.ReadAllText(path)];\n        return values[0];\n    }"),
-                false)
+                null)
         };
 
-        foreach (var (name, file, source, mustBlock) in cases)
+        foreach (var (name, file, source, blocker) in cases)
         {
+            source.ShouldNotBe(file == "Consumer.cs" ? Root : Entry, name);
             using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 [file] = source
@@ -2503,13 +2563,12 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
             var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
 
-            if (mustBlock)
+            if (blocker is not null)
             {
-                plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
-                    "Roslyn does not expose the values the compiler supplies to a collection expression's hidden calls: "
-                    + name);
+                plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
                 plan.Sites.ShouldContain(site => site.Code ==
-                    $"introduction.compiler-collection:{document.FilePath}:{collection.SpanStart}", name);
+                    $"introduction.{blocker}:{document.FilePath}:{collection.SpanStart}", name);
+                ShouldBlockWith(plan.Sites, ["introduction." + blocker], "collection expression: " + name);
                 plan.Documents.ShouldBeEmpty(name);
                 plan.Closure.ShouldBeEmpty(name);
                 plan.Changes.HasChanges.ShouldBeFalse(name);
@@ -2517,8 +2576,6 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             else
             {
                 plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
-                plan.Sites.ShouldNotContain(site =>
-                    site.Code.StartsWith("introduction.compiler-collection:", StringComparison.Ordinal), name);
                 await StaticDependencyReuseFixture.AssertCompilesAsync(plan.Changes.ChangedSolution.ShouldNotBeNull());
             }
         }
@@ -2574,8 +2631,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             if (mustBlock)
             {
                 plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
-                plan.Sites.ShouldContain(site =>
-                    site.Code.StartsWith("introduction.compiler-arguments:", StringComparison.Ordinal),
+                ShouldBlockWith(plan.Sites, ["introduction.compiler-arguments", "introduction.compiler-defaults"],
                     "a moved CallerLineNumber default must still block in " + name);
                 plan.Documents.ShouldBeEmpty(name);
                 plan.Changes.HasChanges.ShouldBeFalse(name);
@@ -2677,6 +2733,311 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         probeMethod.Span.Contains(offset).ShouldBeTrue(
             "the compiler-generated Dispose blocker must point into the method whose disposal moved");
     }
+
+    // Blocker kinds name why a plan or verification refused, without paths or offsets. An
+    // atomic refusal only repeats another blocker on each selected site, so it is left out.
+    private static string[] BlockerKinds(IEnumerable<StaticDependencySite> sites) => sites
+        .Where(site => site.Disposition == StaticDependencySiteDisposition.Blocked
+            && site.Code != "introduction.atomic-refusal")
+        .Select(site => site.Code.Split(':')[0])
+        .Distinct(StringComparer.Ordinal)
+        .Order(StringComparer.Ordinal)
+        .ToArray();
+
+    [Fact]
+    public async Task prepares_compiler_supplied_values_that_the_introduction_does_not_move()
+    {
+        const string helpers =
+            "    private static string Member([System.Runtime.CompilerServices.CallerMemberName] string member = \"\") => member;\n" +
+            "    private static string Expr(int value,\n" +
+            "        [System.Runtime.CompilerServices.CallerArgumentExpression(\"value\")] string expr = \"\") => expr;\n" +
+            "    private static string AtLine(";
+        var forward = "namespace Fixture;\n" + CallerLineForward
+            .Replace("_ = forwarded;", "_ = AtLine(path) + Member() + Expr(path.Length);", StringComparison.Ordinal)
+            .Replace("    private static string AtLine(", helpers, StringComparison.Ordinal);
+        var callers = Callers.Replace("    internal static string Third(IReader supplied)",
+            "    internal static int Stamped()\n    {\n        using var resource = new LineResource();\n" +
+            "        return Stamp();\n    }\n" +
+            "    private static int Stamp([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => line;\n" +
+            "    internal static string Third(IReader supplied)", StringComparison.Ordinal) +
+            "\ninternal ref struct LineResource\n{\n" +
+            "    public void Dispose([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) { }\n}\n";
+        forward.ShouldContain("Member() + Expr(path.Length)");
+        forward.ShouldContain("CallerArgumentExpression");
+        callers.ShouldContain("Stamped()");
+        using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Forward.cs"] = forward,
+            ["Callers.cs"] = callers
+        });
+        var original = fixture.Solution;
+        await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        var before = await CompilerSuppliedValuesAsync(original);
+        static object LineOf(string source, string text) =>
+            Array.FindIndex(source.Split('\n'), line => line.Contains(text, StringComparison.Ordinal)) + 1;
+        before.ShouldBe(
+        [
+            ("Callers.cs", "line", LineOf(callers, "return Stamp();")),
+            ("Callers.cs", "Dispose", LineOf(callers, "using var resource")),
+            ("Consumer.Forward.cs", "line", LineOf(forward, "this(7, AtLine(path))")),
+            ("Consumer.Forward.cs", "line", LineOf(forward, "_ = AtLine(path) +")),
+            ("Consumer.Forward.cs", "member", ".ctor"),
+            ("Consumer.Forward.cs", "expr", "path.Length")
+        ], "every compiler-supplied witness must be present before planning");
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,
+            "caller information the introduction leaves unchanged must not be refused");
+        var candidate = plan.Changes.ChangedSolution.ShouldNotBeNull();
+        await StaticDependencyReuseFixture.AssertCompilesAsync(candidate);
+        plan.Documents.Select(change => Path.GetFileName(change.Path)).ShouldContain("Callers.cs");
+        plan.Documents.Select(change => Path.GetFileName(change.Path)).ShouldContain("Consumer.Forward.cs");
+        (await CompilerSuppliedValuesAsync(candidate)).ShouldBe(before,
+            "the candidate must keep every compiler-supplied value");
+    }
+
+    [Fact]
+    public async Task blocks_selected_call_passed_to_a_caller_argument_expression_parameter()
+    {
+        var forward = Forward
+            .Replace("_ = forwarded;", "_ = Expr(System.IO.File.ReadAllText(path));", StringComparison.Ordinal)
+            .Replace("    internal Consumer(bool flag)",
+                "    private static string Expr(string value,\n" +
+                "        [System.Runtime.CompilerServices.CallerArgumentExpression(\"value\")] string expr = \"\") => expr;\n" +
+                "    internal Consumer(bool flag)", StringComparison.Ordinal);
+        forward.ShouldContain("_ = Expr(System.IO.File.ReadAllText(path));");
+        using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Forward.cs"] = forward
+        });
+        var original = fixture.Solution;
+        await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        (await CompilerSuppliedValuesAsync(original)).ShouldContain(
+            ("Consumer.Forward.cs", "expr", (object?)"System.IO.File.ReadAllText(path)"));
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked,
+            "mapping the call would change the text the compiler passes as the caller argument expression");
+        ShouldBlockWith(plan.Sites, ["introduction.compiler-arguments", "introduction.compiler-defaults"],
+            "CallerArgumentExpression of a selected call");
+        plan.Documents.ShouldBeEmpty();
+        plan.Changes.HasChanges.ShouldBeFalse();
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
+    public async Task blocks_forwarding_initializer_that_names_the_consumer_type()
+    {
+        var forward = Forward.Replace("this(flag ? \"yes\" : \"no\")", "this(flag ? nameof(Consumer) : \"no\")",
+            StringComparison.Ordinal);
+        forward.ShouldNotBe(Forward);
+        using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Forward.cs"] = forward
+        });
+        var original = fixture.Solution;
+        await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        var before = await ConstructorAsync(original, "Consumer.Forward.cs", UncalledId);
+        var nameOf = before.Syntax.Initializer.ShouldNotBeNull().DescendantNodes()
+            .OfType<InvocationExpressionSyntax>().ShouldHaveSingleItem();
+        before.Model.GetOperation(nameOf).ShouldBeAssignableTo<INameOfOperation>()!
+            .ConstantValue.Value.ShouldBe("Consumer");
+        var typeName = nameOf.ArgumentList.Arguments.ShouldHaveSingleItem().Expression;
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+
+        // The this(...) keyword is the only admitted type reference in an initializer; a nameof
+        // of the consumer type is refused like any other type use outside known creations.
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked);
+        ShouldBlockWith(plan.Sites, ["introduction.type-use"], "nameof(Consumer) in a this(...) initializer");
+        plan.Sites.ShouldContain(site => site.Code ==
+            $"introduction.type-use:{fixture.PathFor("Consumer.Forward.cs")}:{typeName.SpanStart}");
+        plan.Documents.ShouldBeEmpty();
+        plan.Changes.HasChanges.ShouldBeFalse();
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
+    public async Task rejects_rebound_params_element_types_around_selected_call()
+    {
+        var cases = new[]
+        {
+            (Name: "params array", Original: "string[]", Rebound: "object[]", Version: LanguageVersion.CSharp12,
+                Kind: ArgumentKind.ParamArray),
+            (Name: "params collection", Original: "System.ReadOnlySpan<string>",
+                Rebound: "System.ReadOnlySpan<object>", Version: LanguageVersion.CSharp13,
+                Kind: ArgumentKind.ParamCollection)
+        };
+        foreach (var (name, originalType, reboundType, version, kind) in cases)
+        {
+            var root = Root.Replace("_initial = FileAlias.ReadAllText(path: path + \"-root\");",
+                "_initial = Join(FileAlias.ReadAllText(path: path + \"-root\"));\n" +
+                $"        static string Join(params {originalType} values) => values.Length.ToString();",
+                StringComparison.Ordinal);
+            root.ShouldNotBe(Root, name);
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Consumer.cs"] = root
+            }, languageVersion: version);
+            var original = fixture.Solution;
+            var constructor = await ConstructorAsync(original, "Consumer.cs", RootId);
+            var join = constructor.Syntax.Body.ShouldNotBeNull().DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.Expression.ToString() == "Join");
+            constructor.Model.GetOperation(join).ShouldBeAssignableTo<IInvocationOperation>()!
+                .Arguments.ShouldHaveSingleItem().ArgumentKind.ShouldBe(kind, name);
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
+            var (closure, mapped) = await MappedClosureAsync(fixture, plan.Changes.ChangedSolution.ShouldNotBeNull());
+
+            var document = StaticDependencyReuseFixture.Document(mapped, "Consumer.cs");
+            var documentRoot = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var parameter = documentRoot.DescendantNodes().OfType<LocalFunctionStatementSyntax>().ShouldHaveSingleItem()
+                .ParameterList.Parameters.ShouldHaveSingleItem();
+            var corrupted = mapped.WithDocumentSyntaxRoot(document.Id, documentRoot.ReplaceNode(parameter.Type!,
+                SyntaxFactory.ParseTypeName(reboundType).WithTriviaFrom(parameter.Type!)));
+            await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+
+            var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+            ShouldBlockWith(result.Blockers, ["introduction.compiler-arguments"],
+                "rebinding the " + name + " element type around the selected call must block");
+            result.Changes.ShouldBeEmpty(name);
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    [Fact]
+    public async Task rejects_dynamic_calls_whose_type_arguments_or_argument_types_rebind()
+    {
+        var cases = new[]
+        {
+            (Name: "type argument", Call: ".Trim<Tag>()"),
+            (Name: "argument type", Call: ".Trim(default(Tag))")
+        };
+        foreach (var (name, call) in cases)
+        {
+            var root = "using Tag = Fixture.LeftTag;\n" + Root.Replace(
+                    "_initial = FileAlias.ReadAllText(path: path + \"-root\");",
+                    "_initial = ((dynamic)FileAlias.ReadAllText(path: path + \"-root\"))" + call + ";",
+                    StringComparison.Ordinal)
+                + "\ninternal sealed class LeftTag { }\ninternal sealed class RightTag { }\n";
+            root.ShouldContain(call, Case.Sensitive, name);
+            using var fixture = await CreateAsync(overrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Consumer.cs"] = root
+            }, dynamicBinder: true);
+            var original = fixture.Solution;
+            var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
+            plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
+            var (closure, mapped) = await MappedClosureAsync(fixture, plan.Changes.ChangedSolution.ShouldNotBeNull());
+
+            var document = StaticDependencyReuseFixture.Document(mapped, "Consumer.cs");
+            var documentRoot = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var alias = documentRoot.DescendantNodes().OfType<UsingDirectiveSyntax>()
+                .Single(directive => directive.Alias?.Name.Identifier.ValueText == "Tag");
+            var corrupted = mapped.WithDocumentSyntaxRoot(document.Id, documentRoot.ReplaceNode(alias.Name!,
+                SyntaxFactory.ParseName("Fixture.RightTag").WithTriviaFrom(alias.Name!)));
+            await StaticDependencyReuseFixture.AssertCompilesAsync(corrupted);
+            var corruptedRoot = (await StaticDependencyReuseFixture.Document(corrupted, "Consumer.cs")
+                .GetSyntaxRootAsync()).ShouldNotBeNull();
+            corruptedRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .ShouldContain(node => node.ToString().EndsWith(call, StringComparison.Ordinal),
+                    "the dynamic call syntax itself must not change: " + name);
+
+            var result = await closure.VerifyAsync(corrupted, CancellationToken.None);
+
+            ShouldBlockWith(result.Blockers, ["introduction.compiler-arguments"],
+                "a dynamic " + name + " that binds to a different type must block");
+            result.Changes.ShouldBeEmpty(name);
+            await fixture.AssertUntouchedAsync();
+        }
+    }
+
+    // Rebuilds the planner's verified candidate through the closure, with the mapped calls
+    // annotated as the service annotates them, so a test can corrupt it before VerifyAsync.
+    private static async Task<(StaticDependencyIntroductionClosure Closure, Solution Mapped)> MappedClosureAsync(
+        StaticDependencyReuseFixture fixture, Solution prepared)
+    {
+        var original = fixture.Solution;
+        var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(original);
+        var acquired = await StaticDependencyPreparation.AcquireAsync(original, fixture.Request.Selection,
+            fixture.Request.ExpectedSourceFingerprint, CancellationToken.None);
+        acquired.Blockers.ShouldBeEmpty();
+        var receiver = compilation.GetTypeByMetadataName("Fixture.IReader").ShouldNotBeNull();
+        var callerParameters = fixture.Request.Callers.Select(binding =>
+            DocumentationCommentId.GetSymbolsForDeclarationId(binding.MethodDocumentationId, compilation)
+                .OfType<IMethodSymbol>().ShouldHaveSingleItem().Parameters[binding.ParameterOrdinal]).ToArray();
+        var closure = new StaticDependencyIntroductionClosure(acquired.Preparation.ShouldNotBeNull(), fixture.Request,
+            receiver);
+        (await closure.AnalyzeAsync(callerParameters, CancellationToken.None)).ShouldBeEmpty();
+        var mapped = await closure.IntroduceAsync(original, CancellationToken.None);
+        var annotations = new List<SyntaxAnnotation>();
+        foreach (var file in new[] { "Consumer.cs", "Consumer.Forward.cs" })
+        {
+            var document = StaticDependencyReuseFixture.Document(mapped, file);
+            var sourceRoot = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var sourceInvocation = sourceRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.Expression.ToString() is "FileAlias.ReadAllText" or "System.IO.File.ReadAllText");
+            var preparedRoot = (await StaticDependencyReuseFixture.Document(prepared, file).GetSyntaxRootAsync())
+                .ShouldNotBeNull();
+            var mappedInvocation = preparedRoot.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Single(call => call.Expression.ToString() == "this._reader.ReadAllText");
+            var annotation = new SyntaxAnnotation();
+            annotations.Add(annotation);
+            mapped = mapped.WithDocumentSyntaxRoot(document.Id, sourceRoot.ReplaceNode(sourceInvocation,
+                mappedInvocation.WithTriviaFrom(sourceInvocation).WithAdditionalAnnotations(annotation)));
+        }
+        closure.RecordSelectedCalls(annotations);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(mapped);
+        (await closure.VerifyAsync(mapped, CancellationToken.None)).Blockers
+            .ShouldBeEmpty("the clean mapped control must verify before any corruption");
+        return (closure, mapped);
+    }
+
+    // Compiler-supplied caller information in Callers.cs and Consumer.Forward.cs, in document
+    // order: omitted default arguments by parameter name, then each using declaration's
+    // Dispose line, which the compiler supplies from the declaration's own line.
+    private static async Task<(string File, string Name, object? Value)[]> CompilerSuppliedValuesAsync(
+        Solution solution)
+    {
+        var values = new List<(string File, string Name, object? Value)>();
+        foreach (var file in new[] { "Callers.cs", "Consumer.Forward.cs" })
+        {
+            var document = StaticDependencyReuseFixture.Document(solution, file);
+            var root = (await document.GetSyntaxRootAsync()).ShouldNotBeNull();
+            var model = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
+            values.AddRange(root.DescendantNodes()
+                .Select(node => model.GetOperation(node))
+                .Where(operation => operation is { Parent: null }).Distinct()
+                .SelectMany(operation => operation!.DescendantsAndSelf())
+                .OfType<IArgumentOperation>()
+                .Where(argument => argument.ArgumentKind == ArgumentKind.DefaultValue)
+                .Select(argument => (file, argument.Parameter!.Name, argument.Value.ConstantValue.Value)));
+            values.AddRange(root.DescendantNodes().OfType<LocalDeclarationStatementSyntax>()
+                .Where(declaration => declaration.UsingKeyword != default)
+                .Select(declaration => (file, "Dispose",
+                    (object?)(declaration.GetLocation().GetLineSpan().StartLinePosition.Line + 1))));
+        }
+        return values.ToArray();
+    }
+
+    private static (string Path, int SpanStart, string? OriginalId, string CandidateId)[] ClosureRecords(
+        StaticDependencyIntroductionPlan plan, StaticDependencyClosureChangeKind kind) => Ordered(plan.Closure
+        .Where(change => change.Kind == kind)
+        .Select(change => (change.Path, change.SpanStart, change.OriginalSymbolDocumentationId,
+            change.CandidateSymbolDocumentationId)));
+
+    private static (string Path, int SpanStart, string? OriginalId, string CandidateId)[] Ordered(
+        IEnumerable<(string Path, int SpanStart, string? OriginalId, string CandidateId)> records) => records
+        .OrderBy(record => record.Path, StringComparer.Ordinal)
+        .ThenBy(record => record.SpanStart)
+        .ToArray();
+
+    // Pins the exact set of refusal reasons, so a test cannot pass on an unrelated blocker.
+    private static void ShouldBlockWith(IEnumerable<StaticDependencySite> sites, string[] kinds, string because) =>
+        BlockerKinds(sites).ShouldBe(kinds.Order(StringComparer.Ordinal).ToArray(), because);
 
     private static async Task<StaticDependencyReuseFixture> CreateAsync(
         IReadOnlyDictionary<string, string>? overrides = null, LanguageVersion languageVersion = LanguageVersion.CSharp12,

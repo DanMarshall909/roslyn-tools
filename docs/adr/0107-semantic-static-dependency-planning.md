@@ -57,8 +57,9 @@ with one or more authored partial declarations in the selected project (requirin
 `partial` on all declarations when split across multiple declarations) and either
 one ordinary unchained, non-partial instance constructor or a single-rooted
 acyclic `: this(...)` chain of ordinary block-bodied, non-partial instance
-constructors (each without `: base()`, activation attributes, varargs,
-expression bodies, or optional/`params`/`ref` parameters). Every declaration
+constructors (each without `: base()`, activation attributes, `__arglist`
+varargs, expression bodies, or optional, `params`, `ref`, `in` or `out`
+parameters), and no static constructor. Every declaration
 must be authored with an unambiguous absolute Roslyn path in the selected
 project (no source-generated, linked/shared cross-project, primary-constructor,
 or base-list declarations), and it has no custom base type, interfaces or
@@ -71,14 +72,17 @@ partial and caller documents. Selected calls inside constructor initializers
 refuse atomically (`introduction.context`), while selected calls in ordinary
 forwarding constructor bodies rewrite alongside instance methods. Cyclic
 constructor chains (for example `CS0768`) render workspace completeness `Partial`
-and block atomically before closure mutation without a candidate. The private
+and block atomically as `introduction.acquisition` before closure mutation
+without a candidate. The private
 readonly field and first-statement assignment are introduced only into the root
 constructor's owning declaration; every constructor appends the dependency
 parameter, every forwarding `: this(...)` initializer forwards that parameter
 without duplicating the field assignment in its body, every explicit caller is
 rewired to its exact target overload, `SymbolFinder.FindReferencesAsync` admits
-consumer type hits only at admitted creations and admitted forwarding
-`this` initializers, and `VerifyAsync` emits `ConstructorForwarding` closure
+consumer type hits only at admitted creations and the `this` keyword of
+admitted forwarding initializers (so `nameof(Consumer)` or `typeof(Consumer)`,
+even inside an initializer, refuses as `introduction.type-use`), and
+`VerifyAsync` emits `ConstructorForwarding` closure
 records anchored at each `ConstructorInitializerSyntax` while rejecting
 corrupted forwarding arguments, reader forwarding, duplicate assignments,
 parameter mismatches, or wrong caller overloads. Appended reader parameters
@@ -98,7 +102,12 @@ initializers, invocations, and object creations throughout each changed
 document. The comparison walks operation roots and inspects omitted default
 arguments, without treating unrelated implicit operations such as delegate
 creation as changed arguments. A changed value blocks the entire candidate;
-ordinary `nameof` and unchanged implicit defaults remain admissible. Contextual
+ordinary `nameof` and unchanged implicit defaults remain admissible. Caller
+information the introduction does not move (a line in another document, a
+constructor's `CallerMemberName`, a `CallerArgumentExpression` of unchanged
+text) stays admissible. A selected call passed to a `CallerArgumentExpression`
+parameter refuses, because mapping it changes the expression text the compiler
+supplies. Contextual
 keyword reader names are escaped as expressions without changing their bound
 parameter identity.
 Control-flow graphs supply the bound compiler-generated invocations and their
@@ -118,15 +127,16 @@ Implicit arguments that wrap user-written syntax (`ArgumentKind.ParamArray`,
 extension call) preserve parameter ordinal, kind, conversions, and value types
 while allowing only an aligned annotated selected invocation replacement inside
 their value; compiler-supplied `ArgumentKind.DefaultValue` arguments still
-require full value-binding equality. Collection expressions are a conservative
-exception: IOperation does not expose the construction or `Add` calls they
-lower to, so their caller-information values cannot be compared. Any collection
-expression in a changed document whose construction method, or whose in-scope
-`Add` candidates including extensions, declares a `CallerLineNumber`,
+require full value-binding equality. Collection expressions need one
+conservative exception. IOperation exposes a collection expression's constructor
+arguments, so the default-value comparison checks their caller information
+exactly, but it hides the `Add` call each element lowers to. Any collection
+expression in a changed document whose in-scope `Add` candidates, including
+extensions, or whose static builder method declares a `CallerLineNumber`,
 `CallerFilePath`, `CallerMemberName`, or `CallerArgumentExpression` parameter
 blocks the candidate atomically, even when its values would not move. Arrays,
-spans, interfaces, builders without caller information, and ordinary `Add`
-methods remain admissible.
+spans, interfaces, builders without caller information, ordinary `Add` methods,
+and caller-information constructors whose values do not move remain admissible.
 Each compiler-value blocker has its own code and points at the first differing
 site in the original document: `compiler-arguments` for constructor bodies,
 `compiler-defaults` for omitted defaults, `compiler-invocations` for

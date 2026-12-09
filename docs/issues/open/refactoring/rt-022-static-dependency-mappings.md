@@ -569,6 +569,41 @@ this native checkpoint.
     Array and ordinary `Add` controls stay Prepared.
   - Document checks now emit `compiler-defaults` and `compiler-invocations`,
     each anchored at the first differing original site.
+  - Merged with main as `e9d902fe`; the full Release gate passed (323 MCP and
+    4,683 core/CLI tests, 10 existing skips; formatting clean).
+- A follow-up test-strengthening pass covers review items 5-8:
+  - Every refusal and verification-corruption test in the chain class now pins
+    the exact set of blocker kinds (atomic-refusal echoes excluded) instead of
+    "some site is Blocked" or "at least one blocker". The kinds were recorded
+    from the current planner, and each was checked against the refusal the test
+    names. The refusal table now also covers static constructors and `in`, `out`
+    and `__arglist` parameters. The former `state-machine-capture` row is
+    renamed `iterator-local-function-capture` (it refuses as
+    `implicit-instance-capture`), and a new iterator-method row reaches
+    `state-machine-capture`. The cycle row expects `introduction.acquisition`,
+    because `CS0768` refuses during acquisition.
+  - New admitted control: `CallerLineNumber`, `CallerMemberName`,
+    `CallerArgumentExpression` and generated-`Dispose` values that the
+    introduction does not move stay Prepared, and the candidate keeps each value.
+    A selected call passed to a `CallerArgumentExpression` parameter refuses.
+  - New refusals through `VerifyAsync`: a rebound `params` array or collection
+    element type around the selected call, and a dynamic call whose type
+    argument or argument type rebinds through an alias while its syntax is
+    unchanged. `nameof(Consumer)` in a `this(...)` initializer is pinned as a
+    `type-use` refusal.
+  - Closure records are checked by content: original and candidate identities
+    and anchors for every parameter, assignment, forwarding, construction
+    argument, field and mapped-call record.
+  - A probe showed that Roslyn 5.3 exposes a collection expression's constructor
+    arguments, including caller-information defaults, so the default comparison
+    already judges them exactly. `compiler-collection` now refuses only `Add`
+    candidates and static builders with caller information; a
+    caller-information constructor whose line does not move is Prepared.
+  - Planted faults confirm the new assertions bite: disabling the forwarding
+    storage checks fails three tests, and disabling the dynamic type-argument,
+    dynamic argument-type, or non-default implicit-argument comparison, or
+    restoring the broad constructor refusal, fails its new test.
+  - 33 of 33 chain tests and 265 of 265 static-dependency tests pass.
 - Final exact-head full Release verification and renewed independent completion review remain
   required before merging or publishing the constructor-chain slice. Mutation testing remains
   disabled by repository policy.

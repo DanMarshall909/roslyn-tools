@@ -575,7 +575,7 @@ internal sealed class StaticDependencyIntroductionClosure
                     "Candidate document must preserve bound compiler-generated invocations and their arguments."));
             foreach (var collection in await CallerInformationCollectionsAsync(originalDocument, cancellationToken))
                 blockers.Add(BlockAt("compiler-collection", originalDocument, collection,
-                    "Candidate document cannot prove unchanged caller information for a collection expression whose construction or Add method takes it: Roslyn does not expose those compiler-supplied values."));
+                    "Candidate document cannot prove unchanged caller information for a collection expression whose Add or builder method takes it: Roslyn does not expose those compiler-supplied values."));
         }
         if (blockers.Count != 0)
             return ([], blockers);
@@ -830,9 +830,10 @@ internal sealed class StaticDependencyIntroductionClosure
         }
     }
 
-    // IOperation hides the construction and Add calls a collection expression lowers to, so the
-    // caller information the compiler passes them cannot be compared. Refuse every collection
-    // expression in a changed document whose construction method or Add candidates take any.
+    // IOperation exposes a collection expression's constructor arguments, so the default-value
+    // check compares their caller information. It hides the Add call each element lowers to, so
+    // refuse every collection expression in a changed document whose Add candidates take caller
+    // information, and any whose static builder method does.
     private static async Task<int[]> CallerInformationCollectionsAsync(Document document,
         CancellationToken cancellationToken)
     {
@@ -846,7 +847,8 @@ internal sealed class StaticDependencyIntroductionClosure
             .ToArray();
 
         static bool TakesCallerInformation(ICollectionExpressionOperation collection, SemanticModel model) =>
-            collection.ConstructMethod is { } construct && HasCallerInformation(construct)
+            collection.ConstructMethod is { MethodKind: not MethodKind.Constructor } construct
+                && HasCallerInformation(construct)
             || collection.Type is INamedTypeSymbol { TypeKind: not TypeKind.Interface } type
                 && collection.ConstructMethod is not { IsStatic: true }
                 && model.LookupSymbols(collection.Syntax.SpanStart, type, "Add", includeReducedExtensionMethods: true)
