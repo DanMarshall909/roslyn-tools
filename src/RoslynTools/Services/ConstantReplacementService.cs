@@ -1,159 +1,325 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Editing;
-using Microsoft.CodeAnalysis.Formatting;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Editing;
+using Microsoft.CodeAnalysis.Formatting;
 using Microsoft.CodeAnalysis.Simplification;
 using RoslynTools.Core;
 
 namespace RoslynTools.Services;
 
-/// <summary>A string literal that reads the constant's value, as the review lists it.</summary>
+/// <summary>A string literal that reads the constant's value and is replaced, as the review lists it.</summary>
+/// <param name="Id">Stable across line moves: the file, the member and the literal's place among the
+/// member's literals of this value. Pass it to <c>--include</c> or <c>--exclude</c>.</param>
+/// <param name="FullyQualified">True when adding a <c>using</c> would have broken the file, so the site
+/// names the constant in full instead.</param>
 internal sealed record ConstantReplacementSite(
+    string Id,
     string File,
     int Line,
     string? TypeName,
     string? MemberName,
-    string Text);
+    string Text,
+    bool FullyQualified = false);
 
 /// <summary>A literal with the constant's value that the command leaves alone, and why.</summary>
 internal sealed record ConstantReplacementSkip(
+    string Id,
     string File,
     int Line,
-    string Reason);
+    string Reason,
+    string Text);
 
 internal sealed record PreparedConstantReplacement(
     Solution Solution,
     string Constant,
     string Value,
+    string ReviewToken,
     IReadOnlyList<ConstantReplacementSite> Replaced,
     IReadOnlyList<ConstantReplacementSkip> Skipped);
 
+/// <summary>What to replace: the paths to search, and the reviewer's choices among the candidates.</summary>
+internal sealed record ConstantReplacementScope(
+    IReadOnlyList<string> Paths,
+    IReadOnlyList<string> Includes,
+    IReadOnlyList<string> Excludes);
+
 /// <summary>
 /// Replaces string literals across a solution with an existing <c>const string</c> of the same value.
-/// A literal with the same text does not always mean the same thing, so every site is reported for
-/// review and any of them can be excluded by file and line.
+/// A literal with the same text does not always mean the same thing, so every candidate is listed with a
+/// stable id for review, and the reviewer includes or excludes candidates by id. The review token is a
+/// hash of the candidates, so an apply can refuse when the code changed after the review.
 /// </summary>
 [SuppressMessage("Performance", "CA1822:Mark members as static",
     Justification = "Resolved from dependency injection like the other IRtService services.")]
 internal sealed class ConstantReplacementService : IRtService
 {
     internal const string ExcludedReason = "excluded";
+    internal const string NotIncludedReason = "not included";
     internal const string ConstDeclarationReason = "inside a const string declaration";
+    internal const string StaticReadonlyReason = "initializes a static readonly field";
+    internal const string InterpolatedReason = "part of an interpolated string";
     internal const string InaccessibleReason = "the constant is not accessible here";
+    internal const string UnreferencedProjectReason = "the file is also compiled by a project that cannot see the constant";
+    internal const string DoesNotCompileReason = "the replacement does not compile here";
+
+    private const string CommandName = "replace-with-constant";
+    private const int ReviewTokenLength = 16;
+    private const char IdOrdinalSeparator = '#';
 
     internal async Task<PreparedConstantReplacement> PrepareAsync(
         Solution solution,
         string constant,
-        IReadOnlyList<string> paths,
-        IReadOnlyList<string> excludes,
+        ConstantReplacementScope scope,
         CancellationToken cancellationToken = default)
     {
         var (field, owner) = await FindConstantAsync(solution, constant, cancellationToken);
         var value = (string)field.ConstantValue!;
         var fieldId = field.GetDocumentationCommentId()!;
         var qualifiedName = field.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + field.Name;
-        var exclusions = excludes.Select(SiteFilter.Parse).ToList();
         var rtIgnore = RtIgnore.ForSolution(solution);
-
-        var replaced = new List<ConstantReplacementSite>();
-        var skipped = new List<ConstantReplacementSkip>();
+        var solutionDirectory = Path.GetDirectoryName(solution.FilePath);
         var dependents = solution.GetProjectDependencyGraph()
             .GetProjectsThatTransitivelyDependOnThisProject(owner.Id)
             .Append(owner.Id)
             .ToHashSet();
+
+        var files = solution.Projects
+            .Where(p => p.Language == LanguageNames.CSharp)
+            .SelectMany(p => p.Documents)
+            .Where(d => d.FilePath is not null)
+            .GroupBy(d => d.FilePath!, PathComparer)
+            .Where(g => g.Any(d => dependents.Contains(d.Project.Id)));
+
+        var candidates = new List<Candidate>();
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = file.Key;
+            if (FilePathFilters.IsGeneratedOrIntermediate(path)
+                || rtIgnore.IsIgnored(path, CommandName)
+                || (scope.Paths.Count > 0 && !scope.Paths.Any(p => PathFilter.IsUnder(path, p))))
+            {
+                continue;
+            }
+
+            var document = file.First(d => dependents.Contains(d.Project.Id));
+            var root = await document.GetSyntaxRootAsync(cancellationToken);
+            if (root is null)
+            {
+                continue;
+            }
+
+            var found = FindLiterals(root, value).Where(n => !IsDeclarationOf(field, n)).ToList();
+            if (found.Count == 0)
+            {
+                continue;
+            }
+
+            var model = await document.GetSemanticModelAsync(cancellationToken)
+                ?? throw new InvalidOperationException($"Cannot read the semantic model for '{path}'.");
+            var resolved = DocumentationCommentId.GetFirstSymbolForDeclarationId(fieldId, model.Compilation);
+            var sharedWithOthers = file.Any(d => !dependents.Contains(d.Project.Id));
+            var displayPath = DisplayPath(path, solutionDirectory);
+            var ordinals = new Dictionary<string, int>(StringComparer.Ordinal);
+
+            foreach (var node in found)
+            {
+                var typeName = node.Ancestors().OfType<BaseTypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text;
+                var memberName = MemberName(node);
+                var memberKey = string.Join('.', new[] { typeName, memberName }.Where(n => n is not null));
+                var ordinal = ordinals[memberKey] = ordinals.GetValueOrDefault(memberKey) + 1;
+                var rule = node is InterpolatedStringTextSyntax ? InterpolatedReason
+                    : IsInConstStringDeclaration(node) ? ConstDeclarationReason
+                    : IsInStaticReadonlyInitializer(node) ? StaticReadonlyReason
+                    : resolved is null || !model.IsAccessible(node.SpanStart, resolved) ? InaccessibleReason
+                    : sharedWithOthers ? UnreferencedProjectReason
+                    : null;
+
+                candidates.Add(new Candidate(
+                    $"{displayPath}:{(memberKey.Length == 0 ? "<file>" : memberKey)}{IdOrdinalSeparator}{ordinal}",
+                    path,
+                    document,
+                    node,
+                    typeName,
+                    memberName,
+                    node.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
+                    LineText(node),
+                    rule));
+            }
+        }
+
+        var reviewToken = ReviewToken(constant, value, candidates);
+        var chosen = Choose(candidates, scope);
+        var replaced = new List<ConstantReplacementSite>();
+        var skipped = chosen.Where(c => c.Reason is not null).Select(c => c.Candidate.ToSkip(c.Reason!)).ToList();
         var updated = solution;
 
-        foreach (var project in solution.Projects.Where(p => dependents.Contains(p.Id) && p.Language == LanguageNames.CSharp))
+        foreach (var group in chosen.Where(c => c.Reason is null).Select(c => c.Candidate).GroupBy(c => c.Path, PathComparer))
         {
-            foreach (var document in project.Documents)
+            cancellationToken.ThrowIfCancellationRequested();
+            var targets = group.ToList();
+            var document = targets[0].Document;
+            var sameFile = solution.Projects.SelectMany(p => p.Documents)
+                .Where(d => PathComparer.Equals(d.FilePath, group.Key))
+                .ToList();
+
+            var rewrite = await RewriteAsync(document, sameFile, targets, qualifiedName, addImports: true, cancellationToken);
+            var fullyQualified = false;
+            if (rewrite is null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var path = document.FilePath ?? document.Name;
-                if (FilePathFilters.IsGeneratedOrIntermediate(document.FilePath)
-                    || rtIgnore.IsIgnored(document.FilePath, "replace-with-constant")
-                    || (paths.Count > 0 && !paths.Any(p => SiteFilter.IsUnder(path, p))))
-                {
-                    continue;
-                }
-
-                var root = await document.GetSyntaxRootAsync(cancellationToken);
-                if (root is null)
-                {
-                    continue;
-                }
-
-                var literals = root.DescendantNodes()
-                    .OfType<LiteralExpressionSyntax>()
-                    .Where(l => l.IsKind(SyntaxKind.StringLiteralExpression) && l.Token.ValueText == value)
-                    .ToList();
-                if (literals.Count == 0)
-                {
-                    continue;
-                }
-
-                var model = await document.GetSemanticModelAsync(cancellationToken)
-                    ?? throw new InvalidOperationException($"Cannot read the semantic model for '{path}'.");
-                var resolved = DocumentationCommentId.GetFirstSymbolForDeclarationId(fieldId, model.Compilation);
-                var targets = new List<LiteralExpressionSyntax>();
-
-                foreach (var literal in literals)
-                {
-                    if (IsDeclarationOf(field, literal))
-                    {
-                        continue;
-                    }
-
-                    var line = literal.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
-                    var reason = exclusions.Any(e => e.Matches(path, line)) ? ExcludedReason
-                        : IsInConstStringDeclaration(literal) ? ConstDeclarationReason
-                        : resolved is null || !model.IsAccessible(literal.SpanStart, resolved) ? InaccessibleReason
-                        : null;
-
-                    if (reason is not null)
-                    {
-                        skipped.Add(new ConstantReplacementSkip(path, line, reason));
-                        continue;
-                    }
-
-                    targets.Add(literal);
-                    replaced.Add(new ConstantReplacementSite(
-                        path,
-                        line,
-                        literal.Ancestors().OfType<BaseTypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text,
-                        MemberName(literal),
-                        LineText(literal)));
-                }
-
-                if (targets.Count == 0)
-                {
-                    continue;
-                }
-
-                var rewritten = root.ReplaceNodes(
-                    targets,
-                    (original, _) => SyntaxFactory.ParseExpression(qualifiedName)
-                        .WithTriviaFrom(original)
-                        .WithAdditionalAnnotations(Simplifier.Annotation, Simplifier.AddImportsAnnotation));
-                var withImports = await ImportAdder.AddImportsAsync(
-                    document.WithSyntaxRoot(rewritten),
-                    Simplifier.AddImportsAnnotation,
-                    cancellationToken: cancellationToken);
-                var reduced = await Simplifier.ReduceAsync(withImports, cancellationToken: cancellationToken);
-                var formatted = await Formatter.FormatAsync(reduced, Formatter.Annotation, cancellationToken: cancellationToken);
-                updated = updated.WithDocumentSyntaxRoot(
-                    document.Id,
-                    (await formatted.GetSyntaxRootAsync(cancellationToken))!);
+                rewrite = await RewriteAsync(document, sameFile, targets, qualifiedName, addImports: false, cancellationToken);
+                fullyQualified = true;
             }
+
+            if (rewrite is null)
+            {
+                skipped.AddRange(targets.Select(t => t.ToSkip(DoesNotCompileReason)));
+                continue;
+            }
+
+            // One file on disk: change it through one document, or the change set sees the path twice.
+            updated = updated.WithDocumentText(document.Id, rewrite);
+            replaced.AddRange(targets.Select(t => t.ToSite(fullyQualified)));
         }
 
         return new PreparedConstantReplacement(
             updated,
             field.ContainingType.ToDisplayString() + "." + field.Name,
             value,
+            reviewToken,
             replaced,
-            skipped);
+            skipped.OrderBy(s => s.File, StringComparer.Ordinal).ThenBy(s => s.Line).ToList());
+    }
+
+    private static StringComparer PathComparer =>
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    /// <summary>
+    /// The new text of one file with its literals replaced, or <see langword="null"/> when the edit adds a
+    /// compiler error in any project that compiles the file. Adding a <c>using</c> can make a name elsewhere
+    /// in the file ambiguous, so the caller retries without imports, naming the constant in full.
+    /// </summary>
+    private static async Task<Microsoft.CodeAnalysis.Text.SourceText?> RewriteAsync(
+        Document document,
+        IReadOnlyList<Document> sameFile,
+        IReadOnlyList<Candidate> targets,
+        string qualifiedName,
+        bool addImports,
+        CancellationToken cancellationToken)
+    {
+        var root = (await document.GetSyntaxRootAsync(cancellationToken))!;
+        var nodes = targets.Select(t => t.Node).ToHashSet();
+        var rewritten = root.ReplaceNodes(
+            nodes,
+            (original, _) => SyntaxFactory.ParseExpression(qualifiedName)
+                .WithTriviaFrom(original)
+                .WithAdditionalAnnotations(addImports
+                    ? [Simplifier.Annotation, Simplifier.AddImportsAnnotation]
+                    : [Simplifier.Annotation]));
+        var edited = document.WithSyntaxRoot(rewritten);
+        if (addImports)
+        {
+            edited = await ImportAdder.AddImportsAsync(edited, Simplifier.AddImportsAnnotation, cancellationToken: cancellationToken);
+        }
+
+        var reduced = await Simplifier.ReduceAsync(edited, cancellationToken: cancellationToken);
+        var formatted = await Formatter.FormatAsync(reduced, Formatter.Annotation, cancellationToken: cancellationToken);
+        var text = await formatted.GetTextAsync(cancellationToken);
+
+        foreach (var sibling in sameFile)
+        {
+            var before = await ErrorsAsync(sibling, cancellationToken);
+            var after = await ErrorsAsync(sibling.WithText(text), cancellationToken);
+            foreach (var (key, count) in after)
+            {
+                if (count > before.GetValueOrDefault(key))
+                {
+                    return null;
+                }
+            }
+        }
+
+        return text;
+    }
+
+    private static async Task<Dictionary<string, int>> ErrorsAsync(Document document, CancellationToken cancellationToken)
+    {
+        var model = await document.GetSemanticModelAsync(cancellationToken);
+        return (model?.GetDiagnostics(cancellationToken: cancellationToken) ?? [])
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .GroupBy(d => d.Id + " " + d.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+    }
+
+    private static List<(Candidate Candidate, string? Reason)> Choose(
+        IReadOnlyList<Candidate> candidates,
+        ConstantReplacementScope scope)
+    {
+        var ids = candidates.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var unknown = scope.Includes.Concat(scope.Excludes.Where(IsCandidateId))
+            .Where(id => !ids.Contains(id))
+            .ToList();
+        if (unknown.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "No candidate has the id " + string.Join(", ", unknown.Select(id => $"'{id}'"))
+                + ". Take the ids from a dry run of the same command.");
+        }
+
+        var includes = scope.Includes.ToHashSet(StringComparer.Ordinal);
+        var excludedIds = scope.Excludes.Where(IsCandidateId).ToHashSet(StringComparer.Ordinal);
+        var excludedPaths = scope.Excludes.Where(e => !IsCandidateId(e)).ToList();
+
+        return candidates
+            .Select(c => (c, c.Rule
+                ?? (excludedIds.Contains(c.Id) || excludedPaths.Any(p => PathFilter.IsUnder(c.Path, p)) ? ExcludedReason
+                    : includes.Count > 0 && !includes.Contains(c.Id) ? NotIncludedReason
+                    : null)))
+            .ToList();
+    }
+
+    private static bool IsCandidateId(string text) => text.Contains(IdOrdinalSeparator, StringComparison.Ordinal);
+
+    /// <summary>
+    /// A short hash of every candidate's id and line text, taken before the reviewer's choices, so the
+    /// same token serves any include or exclude list and changes when the code under review changes.
+    /// </summary>
+    private static string ReviewToken(string constant, string value, IEnumerable<Candidate> candidates)
+    {
+        var builder = new StringBuilder().Append(constant).Append('\n').Append(value).Append('\n');
+        foreach (var candidate in candidates.OrderBy(c => c.Id, StringComparer.Ordinal))
+        {
+            builder.Append(candidate.Id).Append('\t').Append(candidate.Text).Append('\n');
+        }
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())))[..ReviewTokenLength]
+            .ToLowerInvariant();
+    }
+
+    private static IEnumerable<SyntaxNode> FindLiterals(SyntaxNode root, string value) =>
+        root.DescendantNodes().Where(n => n switch
+        {
+            LiteralExpressionSyntax literal => literal.IsKind(SyntaxKind.StringLiteralExpression) && literal.Token.ValueText == value,
+            InterpolatedStringTextSyntax text => text.TextToken.ValueText == value,
+            _ => false
+        });
+
+    private static string DisplayPath(string path, string? solutionDirectory)
+    {
+        if (solutionDirectory is not null)
+        {
+            var relative = Path.GetRelativePath(solutionDirectory, path);
+            if (!relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative))
+            {
+                path = relative;
+            }
+        }
+
+        return path.Replace('\\', '/');
     }
 
     private static async Task<(IFieldSymbol Field, Project Owner)> FindConstantAsync(
@@ -214,6 +380,11 @@ internal sealed class ConstantReplacementService : IRtService
             (a is FieldDeclarationSyntax field && field.Modifiers.Any(SyntaxKind.ConstKeyword))
             || (a is LocalDeclarationStatementSyntax local && local.IsConst));
 
+    private static bool IsInStaticReadonlyInitializer(SyntaxNode node) =>
+        node.Ancestors().OfType<FieldDeclarationSyntax>().FirstOrDefault() is { } field
+        && field.Modifiers.Any(SyntaxKind.StaticKeyword)
+        && field.Modifiers.Any(SyntaxKind.ReadOnlyKeyword);
+
     private static string LineText(SyntaxNode node)
     {
         var text = node.SyntaxTree.GetText();
@@ -241,19 +412,26 @@ internal sealed class ConstantReplacementService : IRtService
         return null;
     }
 
-    /// <summary>A <c>file:line</c> or path filter. A relative path matches the end of a document's path.</summary>
-    private sealed record SiteFilter(string Path, int? Line)
+    private sealed record Candidate(
+        string Id,
+        string Path,
+        Document Document,
+        SyntaxNode Node,
+        string? TypeName,
+        string? MemberName,
+        int Line,
+        string Text,
+        string? Rule)
     {
-        public static SiteFilter Parse(string text)
-        {
-            var colon = text.LastIndexOf(':');
-            return colon > 1 && int.TryParse(text[(colon + 1)..], out var line)
-                ? new SiteFilter(text[..colon], line)
-                : new SiteFilter(text, null);
-        }
+        public ConstantReplacementSite ToSite(bool fullyQualified) =>
+            new(Id, Path, Line, TypeName, MemberName, Text, fullyQualified);
 
-        public bool Matches(string file, int line) => (Line is null || Line == line) && IsUnder(file, Path);
+        public ConstantReplacementSkip ToSkip(string reason) => new(Id, Path, Line, reason, Text);
+    }
 
+    /// <summary>A file or folder filter. A relative path matches the end of a document's path.</summary>
+    private static class PathFilter
+    {
         public static bool IsUnder(string file, string path)
         {
             var normalizedFile = Normalize(file);
