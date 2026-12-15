@@ -100,8 +100,13 @@ and published text that does not parse back to the verified tree refuse the
 candidate. So does any collection, spread element, or list or slice pattern in a
 changed document whose hidden calls take caller information, even when the
 values would not move, because Roslyn does not expose them. Source-visible
-reflection that could reach a constructor refuses too; activation inside
-referenced libraries is outside this check (see ADR-0107).
+reflection that could reach a constructor refuses too, including late-bound
+`dynamic` members and `Expression` factories that bind members by name;
+activation inside referenced libraries is outside this check (see ADR-0107).
+Inactive `#if` text that this configuration does not compile refuses when it is
+in a consumer document or names the consumer, and so does any changed document
+with an `#if` directive. Source methods whose calls the compiler can omit
+(`[Conditional]` or partial without an implementation) are never mapped.
 It rejects a selected class's own destructor/finalizer before candidate
 construction because runtime finalization cannot be confined to the declared
 dependency lifetime; it makes no general finalizer or runtime lifetime proof.

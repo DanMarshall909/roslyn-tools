@@ -1,8 +1,11 @@
 using System.Collections.Immutable;
+using System.Reflection;
+using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 using RoslynTools.Core;
 using RoslynTools.Services;
 using RoslynTools.Tests.Infrastructure;
@@ -2902,20 +2905,21 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
     [Fact]
     public async Task refuses_candidates_whose_published_text_does_not_parse_back()
     {
-        // Each list ends in a disabled region. The appended parameter or argument lands before
-        // that directive trivia, so the published text would put the directive mid-line.
+        // Each list ends in a directive. The appended parameter or argument lands before that
+        // directive trivia, so the published text would put the directive mid-line. Conditional
+        // directives are refused earlier, so these lists end in a pragma.
         var cases = new[]
         {
             (Name: "root constructor parameter list", File: "Consumer.cs", Default: Root,
                 Source: Root.Replace("internal Consumer(int code, string path)",
-                    "internal Consumer(int code, string path\n#if NEVER\n        , int legacy\n#endif\n        )",
+                    "internal Consumer(int code, string path\n#pragma warning disable CS0168\n        )",
                     StringComparison.Ordinal)),
             (Name: "forwarding initializer argument list", File: "Consumer.Forward.cs", Default: Forward,
-                Source: Forward.Replace(": this(7, path)", ": this(7, path\n#if NEVER\n        , 0\n#endif\n        )",
+                Source: Forward.Replace(": this(7, path)", ": this(7, path\n#pragma warning disable CS0168\n        )",
                     StringComparison.Ordinal)),
             (Name: "caller creation argument list", File: "Callers.cs", Default: Callers,
                 Source: Callers.Replace("new Consumer(code, path: path);",
-                    "new Consumer(code, path: path\n#if NEVER\n            , 0\n#endif\n            );", StringComparison.Ordinal))
+                    "new Consumer(code, path: path\n#pragma warning disable CS0168\n            );", StringComparison.Ordinal))
         };
         foreach (var (name, file, defaultSource, source) in cases)
         {
@@ -3181,6 +3185,25 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         plan.Documents.Select(change => Path.GetFileName(change.Path)).ShouldContain("Consumer.Forward.cs");
         (await CompilerSuppliedValuesAsync(candidate)).ShouldBe(before,
             "the candidate must keep every compiler-supplied value");
+        // The root constructor reads a file named after the forwarded line, so a moved line fails the run.
+        await AssertSameRunAsync(original, Published(original, plan), "compiler-supplied values must not change at run time",
+            CallersProbe.Replace("return Callers.First(", "return Callers.Stamped() + \"|\" + Callers.First(", StringComparison.Ordinal),
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["data"] = "D",
+                ["data-root"] = "R",
+                [$"data{LineOf(forward, "this(7, AtLine(path))")}-root"] = "L"
+            });
+    }
+
+    // The candidate as a host would write it: the original with each published document's text.
+    internal static Solution Published(Solution original, StaticDependencyIntroductionPlan plan)
+    {
+        var published = original;
+        foreach (var change in plan.Documents)
+            published = published.WithDocumentText(
+                StaticDependencyReuseFixture.Document(published, Path.GetFileName(change.Path)).Id, SourceText.From(change.After));
+        return published;
     }
 
     [Fact]
@@ -3424,6 +3447,77 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         .ThenBy(record => record.SpanStart)
         .ToArray();
 
+    // Calls the bound callers, which reach every constructor the introduction changes. %DATA% names
+    // a folder holding the files those constructors read.
+    internal const string CallersProbe = """
+        namespace Fixture;
+        internal static class RunProbe
+        {
+            internal static string Run()
+            {
+                var path = System.IO.Path.Combine(@"%DATA%", "data");
+                IReader reader = new BclReader();
+                return Callers.First(3, reader, path) + "|" + Callers.Second(reader, path);
+            }
+        }
+        """;
+
+    private static readonly Dictionary<string, string> CallersProbeFiles = new(StringComparer.Ordinal)
+    {
+        ["data"] = "D",
+        ["data-root"] = "R",
+        ["settings.json"] = "S"
+    };
+
+    // Runs a probe against the original and the published program and requires the same result,
+    // so an admitted candidate is shown to behave as the original rather than merely to compile.
+    // The probe is added only to the programs it runs, never to the solution the planner sees.
+    internal static async Task AssertSameRunAsync(Solution original, Solution published, string because,
+        string probe = CallersProbe, IReadOnlyDictionary<string, string>? files = null)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "rt153-run-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            foreach (var (name, text) in files ?? CallersProbeFiles)
+                await File.WriteAllTextAsync(Path.Combine(folder, name), text);
+            var source = probe.Replace("%DATA%", folder, StringComparison.Ordinal);
+            var before = await RunProbeAsync(WithProbe(original, source), "Fixture.RunProbe");
+            var after = await RunProbeAsync(WithProbe(published, source), "Fixture.RunProbe");
+            before.ShouldNotBeNull(because);
+            after.ShouldBe(before, because);
+        }
+        finally
+        {
+            TestDirectories.DeleteRecursive(folder);
+        }
+
+        static Solution WithProbe(Solution solution, string source) => solution.AddDocument(
+            DocumentId.CreateNewId(solution.Projects.Single(project => project.Name == ProjectName).Id),
+            "RunProbe.cs", SourceText.From(source));
+    }
+
+    // Emits the project into a collectible context and returns what the probe's static Run returns.
+    internal static async Task<object?> RunProbeAsync(Solution solution, string probeType = "Fixture.Probe")
+    {
+        var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(solution);
+        using var image = new MemoryStream();
+        var emitted = compilation.Emit(image);
+        emitted.Success.ShouldBeTrue(string.Join("; ", emitted.Diagnostics));
+        image.Position = 0;
+        var context = new AssemblyLoadContext("static-dependency-probe", isCollectible: true);
+        try
+        {
+            return context.LoadFromStream(image).GetType(probeType, throwOnError: true).ShouldNotBeNull()
+                .GetMethod("Run", BindingFlags.Static | BindingFlags.NonPublic).ShouldNotBeNull()
+                .Invoke(null, null);
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
     // Pins the exact set of refusal reasons, so a test cannot pass on an unrelated blocker.
     internal static void ShouldBlockWith(IEnumerable<StaticDependencySite> sites, string[] kinds, string because) =>
         BlockerKinds(sites).ShouldBe(kinds.Order(StringComparer.Ordinal).ToArray(), because);
@@ -3433,7 +3527,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         bool requireComplete = true, bool requireCompilation = true,
         IReadOnlyDictionary<string, string>? sources = null, bool aliasedReferences = false,
         bool allowUnsafe = false, bool dynamicBinder = false,
-        IEnumerable<KeyValuePair<string, string>>? features = null)
+        IEnumerable<KeyValuePair<string, string>>? features = null, string sourceId = SourceId, string targetId = TargetId)
     {
         var sourceFiles = sources is null ? new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -3513,12 +3607,12 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
             await ExplicitWorkspaceAcquisition.AttachAsync(solution, [ProjectName]);
             if (requireComplete)
                 await StaticDependencyReuseFixture.AssertCompleteAsync(solution);
-            var source = DocumentationCommentId.GetSymbolsForDeclarationId(SourceId, compilation).ShouldHaveSingleItem();
-            var target = DocumentationCommentId.GetSymbolsForDeclarationId(TargetId, compilation).ShouldHaveSingleItem();
+            var source = DocumentationCommentId.GetSymbolsForDeclarationId(sourceId, compilation).ShouldHaveSingleItem();
+            var target = DocumentationCommentId.GetSymbolsForDeclarationId(targetId, compilation).ShouldHaveSingleItem();
             var mapping = new StaticDependencyIntroductionMapping("rt.static-dependency.mapping.v1",
-                new StaticDependencySymbol(SourceId, source.ContainingAssembly.Identity.ToString()),
+                new StaticDependencySymbol(sourceId, source.ContainingAssembly.Identity.ToString()),
                 new StaticDependencySymbol("T:Fixture.IReader", target.ContainingAssembly.Identity.ToString()),
-                new StaticDependencySymbol(TargetId, target.ContainingAssembly.Identity.ToString()),
+                new StaticDependencySymbol(targetId, target.ContainingAssembly.Identity.ToString()),
                 new StaticDependencyPreconditions(
                     "Assign the caller reader before the root constructor body executes.",
                     "Callers guarantee reader lifetime covers the constructed instance.",

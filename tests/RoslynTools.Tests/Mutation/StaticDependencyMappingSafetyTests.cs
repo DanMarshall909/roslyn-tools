@@ -264,6 +264,25 @@ public sealed class StaticDependencyMappingSafetyTests
         await AssertWorkspaceUnchangedAsync(fixture);
     }
 
+    // The compiler drops these calls and their arguments; an instance call would run both.
+    [Theory]
+    [InlineData("conditional method", "public void Read(string path) => Log.Note(path);", "M:Fixture.Log.Note(System.String)")]
+    [InlineData("partial method without an implementation",
+        "static partial void Note(string text); public void Read(string path) => Note(path);", "M:Fixture.Consumer.Note(System.String)")]
+    public async Task source_calls_the_compiler_omits_are_not_mapped(string name, string members, string sourceId)
+    {
+        const string declarations = "public interface IReader { string ReadAllText(string path); void Note(string text); } "
+            + "public static class Log { [System.Diagnostics.Conditional(\"NEVER\")] public static void Note(string text) { } }";
+        using var fixture = await CreateAsync(members, declarations, sourceId: sourceId,
+            targetId: "M:Fixture.IReader.Note(System.String)");
+        var method = ResolveMethod(fixture.Compilation, sourceId);
+        (method.GetAttributes().Any(attribute => attribute.AttributeClass?.Name == "ConditionalAttribute")
+            || method.IsPartialDefinition && method.PartialImplementationPart is null).ShouldBeTrue(name);
+
+        await AssertBlockedAsync(fixture.Solution, fixture.Request, "omit");
+        await AssertWorkspaceUnchangedAsync(fixture);
+    }
+
     [Theory]
     [InlineData("project")]
     [InlineData("type")]

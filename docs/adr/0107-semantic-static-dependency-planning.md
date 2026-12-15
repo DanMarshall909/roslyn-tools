@@ -25,7 +25,11 @@ the source fingerprint, and caller-declared behavioral preconditions with
 contract evidence. No third-party adapter or host framework enters Core.
 
 The initial grammar maps ordinary static method invocations to ordinary
-instance methods, retaining the original ordered arguments. Verify the actual
+instance methods, retaining the original ordered arguments. A source method whose
+calls the compiler can omit, a `[Conditional]` method or a partial method without
+an implementation, refuses in both existing-field reuse and introduction: the
+compiler drops such a call together with its argument evaluation, while an
+instance call always runs. Verify the actual
 receiver, target, parameter associations, conversions and nested argument
 bindings in the candidate. Unsupported contexts or declarations block the whole
 selection; callers may explicitly narrow site selection. Report every inventoried
@@ -82,9 +86,10 @@ constructor's owning declaration; every constructor appends the dependency
 parameter, every forwarding `: this(...)` initializer forwards that parameter
 without duplicating the field assignment in its body, every explicit caller is
 rewired to its exact target overload, `SymbolFinder.FindReferencesAsync` admits
-consumer type hits only at admitted creations and the `this` keyword of
-admitted forwarding initializers (so `nameof(Consumer)` or `typeof(Consumer)`,
-even inside an initializer, refuses as `introduction.type-use`), and
+consumer type hits only at admitted creations, the `var` keyword of an admitted
+creation's confined local, and the `this` keyword of admitted forwarding
+initializers (so `nameof(Consumer)` or `typeof(Consumer)`, even inside an
+initializer, refuses as `introduction.type-use`), and
 `VerifyAsync` emits `ConstructorForwarding` closure
 records anchored at each `ConstructorInitializerSyntax` while rejecting
 corrupted forwarding arguments, reader forwarding, duplicate assignments,
@@ -184,16 +189,30 @@ proof is attempted. An unrelated nested type's finalizer does not make the
 selected class finalizable.
 Every construction must belong to a known ordinary synchronous caller, receive
 an explicitly selected existing parameter of the exact dependency type, and use
-the consumer as a confined local. Unsupported type uses, generated/shared contexts,
+the consumer as a confined local. A confined local is the only variable of a
+`var` declaration (an explicitly typed local refuses as `introduction.type-use`)
+without `using` or `await`, initialized by the creation, and every use of it is
+the receiver of a direct call to a non-static, non-virtual, non-generic consumer
+method that returns neither by reference nor the consumer type, outside lambdas,
+local functions and query clauses. Unsupported type uses, generated/shared contexts,
 source-visible reflection or runtime activation, and escaped values refuse
 introduction. The reflection guard scans every name in the solution's source. It
 refuses the methods of `Activator`, `Type`, `FormatterServices`,
-`RuntimeHelpers`, `ActivatorUtilities` and any `System.Reflection` type;
-`Expression.New`; `AppDomain.CreateInstance*`; and `UnsafeAccessorType`. It also
-refuses any method, property, field, parameter or local whose type is or
-contains a `System.Reflection` object, such as `Type.Assembly`, because other
-code can scan that object, and any other non-descriptive property of `Type` or a
-reflection type. Applying a reflection attribute (including the assembly
+`RuntimeHelpers`, `ActivatorUtilities`, the runtime binder's `Binder` and any
+`System.Reflection` type; `Expression.New` and every `Expression` factory that
+binds a member by name, such as `Property(expression, "Assembly")` or
+`Call(expression, "CreateInstance", ...)`; `AppDomain.CreateInstance*`; and
+`UnsafeAccessorType`. It also refuses any method, property, field, parameter or
+local whose type is or contains a `System.Reflection` object, such as
+`Type.Assembly`, because other code can scan that object, any other
+non-descriptive property of `Type` or a reflection type, and any event of a
+reflection type. A member of a `dynamic` receiver binds at run time to whatever
+the receiver holds, so it refuses when any instance member that the guard
+refuses carries its name, for example `type.Assembly` on a `dynamic` value that
+holds a `Type`. Names that only `object` declares, such as a late-bound
+`ToString` or `GetType`, stay admissible. This name match also refuses some
+harmless late-bound members, such as `Value` or `Invoke`, which reflection types
+also declare. Applying a reflection attribute (including the assembly
 attributes the SDK generates) and reading descriptive data such as `Type.Name`,
 `Type.IsValueType` or a `BindingFlags` value stay admissible, because they
 cannot reach a constructor.
@@ -201,7 +220,19 @@ This guard is a source scan, not a proof that no activation exists. It cannot se
 activation inside a referenced library: a container that scans an assembly it
 finds through a type argument, or a serializer given a type name as a string,
 can still construct the class. Review such use separately before applying a
-plan. An authored `InterceptsLocation` attribute anywhere in the
+plan.
+Text in an inactive `#if` branch is not compiled, so none of these checks see
+what another configuration constructs or which caller lines it records. Any
+disabled text in a document that declares the consumer refuses as
+`introduction.conditional-compilation`, anchored at the start of that text, and
+so does disabled text elsewhere whose identifiers name the consumer or whose
+string literals contain its name (an active alias of the consumer already refuses
+as `introduction.type-use`). Verification also refuses
+every changed document that contains an `#if` directive, anchored at the
+directive, because another configuration compiles different text: it can run
+caller information the edit moves, or drop an inserted member with its region.
+Inactive reflection that never names the consumer, in an unchanged document that
+does not declare it, remains outside the scan. An authored `InterceptsLocation` attribute anywhere in the
 solution refuses as `introduction.interceptor`, because it names a source
 position the introduction can move. A generated interceptor whose location moves
 changes the generator's output, which the generator-output drift check refuses. Name collisions refuse rather than invent names or
@@ -287,3 +318,14 @@ policy does not implement that extension.
 Existing recipe consolidation and shared host exposure must pass admission
 policy; MCP remains plan-only. This contract introduces no durable apply or
 recovery mechanism.
+
+The introduction closure refuses some safe programs. A documentation-comment
+`cref` to the consumer or one of its constructors, and an explicitly typed
+`Consumer consumer = new Consumer(...)` local, refuse as `introduction.type-use`
+even though neither can construct or retain the consumer. Changed documents with
+any `#if` directive, and late-bound members that share a name with a reflection
+member, also refuse conservatively. Hosts that later admit these planners
+should not parse blocker codes for location: a located code embeds the absolute
+document path and offset (`introduction.<kind>:<path>:<offset>`), while each
+blocked site reports the selected project's file as its `Path` and `0` as its
+`SpanStart`.

@@ -143,6 +143,8 @@ internal sealed class StaticDependencyIntroductionClosure
             return [Block("names", "Use unused field and constructor-parameter identifiers; existing receiver reuse is outside this slice.")];
 
         var blockers = new List<StaticDependencySite>();
+        var disabled = new List<(Document Document, SyntaxTrivia Trivia)>();
+        var lateBound = new Dictionary<ProjectId, HashSet<string>>();
         // Inventory both explicit and target-typed constructions, including generated and
         // other-project contexts. Unsupported uses block rather than disappearing from closure.
         foreach (var project in _preparation.Original.Projects.OrderBy(project => project.FilePath, StringComparer.Ordinal))
@@ -155,9 +157,24 @@ internal sealed class StaticDependencyIntroductionClosure
                 foreach (var name in root.DescendantNodes().OfType<SimpleNameSyntax>())
                 {
                     if (model.GetSymbolInfo(name, cancellationToken).Symbol is { } symbol && IsReflectionBoundary(symbol)
-                        || model.GetMemberGroup(name, cancellationToken).Any(IsReflectionBoundary))
+                        || model.GetMemberGroup(name, cancellationToken).Any(IsReflectionBoundary)
+                        || IsLateBoundReflection(name, model, lateBound, project.Id, cancellationToken))
                         blockers.Add(Block("reflection:" + document.FilePath + ":" + name.SpanStart,
                             "Reflection or runtime activation prevents a complete static constructor closure."));
+                }
+                // Inactive #if text is not compiled here, so no check above sees what another
+                // configuration constructs or which caller lines it records. Text in a document
+                // that declares the consumer is refused; elsewhere, text that names it.
+                var declaresConsumer = type.DeclaringSyntaxReferences.Any(reference =>
+                    string.Equals(reference.SyntaxTree.FilePath, document.FilePath, StringComparison.Ordinal));
+                foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true)
+                             .Where(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia)))
+                {
+                    if (declaresConsumer)
+                        blockers.Add(BlockAt("conditional-compilation", document, trivia.SpanStart,
+                            "Inactive conditional text in a consumer document can record caller information that the inserted field moves."));
+                    else
+                        disabled.Add((document, trivia));
                 }
                 // An authored interceptor names a source position, which the inserted field and
                 // assignment can move. A generated interceptor whose location moves changes generator
@@ -208,6 +225,13 @@ internal sealed class StaticDependencyIntroductionClosure
                     _creations.Add(new Creation(document, explicitCreation, operation, bindings[0], new SyntaxAnnotation()));
                 }
             }
+        }
+
+        foreach (var (document, trivia) in disabled)
+        {
+            if (NamesConsumer(trivia, type.Name))
+                blockers.Add(BlockAt("conditional-compilation", document, trivia.SpanStart,
+                    "Inactive conditional text names the consumer; another configuration can construct or activate it outside the closure."));
         }
 
         // Type references account for contexts that are not object-creation operations:
@@ -583,6 +607,13 @@ internal sealed class StaticDependencyIntroductionClosure
         {
             var originalDocument = _preparation.Original.GetDocument(id)!;
             var candidateDocument = candidate.GetDocument(id)!;
+            // Another configuration compiles different text of a changed document: it can run
+            // caller information that the edit moves, or drop an inserted member with its region.
+            var originalRoot = (await originalDocument.GetSyntaxRootAsync(cancellationToken))!;
+            foreach (var directive in originalRoot.DescendantTrivia(descendIntoTrivia: true)
+                         .Where(trivia => trivia.IsKind(SyntaxKind.IfDirectiveTrivia)))
+                blockers.Add(BlockAt("conditional-compilation", originalDocument, directive.SpanStart,
+                    "A changed document compiles differently under other preprocessor symbols, which this configuration cannot verify."));
             if (!await RendersAsVerifiedAsync(candidateDocument, cancellationToken))
                 blockers.Add(BlockAt("rendering", originalDocument, 0,
                     "Candidate document text must parse back to the verified syntax tree; a directive beside an edited list can move."));
@@ -1016,11 +1047,79 @@ internal sealed class StaticDependencyIntroductionClosure
     {
         "System.Activator" or "System.Type" or "System.Runtime.Serialization.FormatterServices"
             or "System.Runtime.CompilerServices.RuntimeHelpers"
-            or "Microsoft.Extensions.DependencyInjection.ActivatorUtilities" => true,
-        "System.Linq.Expressions.Expression" => method.Name == "New",
+            or "Microsoft.Extensions.DependencyInjection.ActivatorUtilities"
+            // The runtime binder builds call sites that bind members by name when they run.
+            or "Microsoft.CSharp.RuntimeBinder.Binder" => true,
+        // Factories such as Property(expression, "Assembly") bind a member by name when the tree
+        // is built, so a compiled tree can reach anything reflection reaches.
+        "System.Linq.Expressions.Expression" => method.Name == "New" || method.Parameters.Any(parameter =>
+            parameter.Type.SpecialType == SpecialType.System_String
+            && parameter.Name.EndsWith("Name", StringComparison.Ordinal)),
         "System.AppDomain" => method.Name.StartsWith("CreateInstance", StringComparison.Ordinal),
         _ => false
     };
+
+    // A member of a dynamic receiver binds at run time to whatever the receiver holds, so it is
+    // refused when any instance member that is a reflection boundary carries its name. Object's
+    // own members are left out: a late-bound ToString or GetType reaches nothing by itself.
+    private static bool IsLateBoundReflection(SimpleNameSyntax name, SemanticModel model,
+        Dictionary<ProjectId, HashSet<string>> known, ProjectId project, CancellationToken cancellationToken)
+    {
+        ExpressionSyntax? member = name.Parent switch
+        {
+            MemberAccessExpressionSyntax access when access.Name == name => access,
+            MemberBindingExpressionSyntax binding when binding.Name == name => binding,
+            _ => null
+        };
+        if (member is null || model.GetOperation(member, cancellationToken) is not IDynamicMemberReferenceOperation
+            {
+                Instance.Type.TypeKind: TypeKind.Dynamic
+            })
+            return false;
+        if (!known.TryGetValue(project, out var names))
+            known[project] = names = ReflectionMemberNames(model.Compilation, cancellationToken);
+        return names.Contains(name.Identifier.ValueText);
+    }
+
+    private static HashSet<string> ReflectionMemberNames(Compilation compilation, CancellationToken cancellationToken)
+    {
+        var excluded = compilation.GetSpecialType(SpecialType.System_Object).GetMembers()
+            .Select(member => member.Name).ToHashSet(StringComparer.Ordinal);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var namespaces = new Stack<INamespaceSymbol>([compilation.GlobalNamespace]);
+        var types = new Stack<INamedTypeSymbol>();
+        while (namespaces.TryPop(out var current))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var nested in current.GetNamespaceMembers())
+                namespaces.Push(nested);
+            foreach (var type in current.GetTypeMembers())
+                types.Push(type);
+        }
+        while (types.TryPop(out var type))
+        {
+            foreach (var nested in type.GetTypeMembers())
+                types.Push(nested);
+            foreach (var member in type.GetMembers())
+            {
+                if (!member.IsStatic && !excluded.Contains(member.Name) && IsReflectionBoundary(member))
+                    names.Add(member.Name);
+            }
+        }
+        return names;
+    }
+
+    // Disabled text is not parsed, so it is lexed here. An identifier that names the consumer counts,
+    // and so does a string that contains its name, as a by-name activation would. An active alias
+    // of the consumer is already a refused type use.
+    private static bool NamesConsumer(SyntaxTrivia trivia, string name) =>
+        SyntaxFactory.ParseTokens(trivia.ToString()).Any(token => token.IsKind(SyntaxKind.IdentifierToken)
+            ? token.ValueText == name
+            : token.Kind() is SyntaxKind.StringLiteralToken or SyntaxKind.Utf8StringLiteralToken
+                or SyntaxKind.SingleLineRawStringLiteralToken or SyntaxKind.MultiLineRawStringLiteralToken
+                or SyntaxKind.Utf8SingleLineRawStringLiteralToken or SyntaxKind.Utf8MultiLineRawStringLiteralToken
+                or SyntaxKind.InterpolatedStringToken or SyntaxKind.InterpolatedStringTextToken
+            && token.Text.Contains(name, StringComparison.Ordinal));
 
     private static bool IsReflectionType(INamedTypeSymbol? type) => type is not null
         && type.ContainingNamespace.ToDisplayString().StartsWith("System.Reflection", StringComparison.Ordinal);

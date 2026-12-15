@@ -685,8 +685,10 @@ this native checkpoint.
     own message, and the ADR, architecture overview and this log describe the
     pattern, spread and extension-`Add` refusals correctly.
   - Requested reserved-keyword field or parameter names now refuse as
-    `introduction.names`; they were refused later under `receiver` because
-    the generated declarations were never escaped.
+    `introduction.names`. Before, they were refused later because the generated
+    declarations were never escaped: a reserved field name under `receiver`, and
+    a reserved parameter name such as `class` under `compilation`, `rendering`
+    and `wiring`.
   - Tests T1-T10: activation helpers, both halves of the rendering check,
     interceptors in another project and generated ones, generator drift, every
     caller-information attribute on a hidden `Add`, array and span exemptions,
@@ -700,6 +702,45 @@ this native checkpoint.
     compile remove a whole fix, which the RED run already covers.
   - 333 of 333 static-dependency tests pass, and the full Release gate passed (323
     MCP and 4,756 core/CLI tests, 10 existing skips; formatting clean).
+- Fourth independent completion review of `d25323a7` (after merging `main`):
+  not ready. The planner reviewer's 46 probes found three defects (r1-r3), one
+  group of needless refusals (r5) and three invalid probes (r4). The tests and
+  documentation reviewer found that admitted tests never ran the published
+  program, and four documentation errors. Fixed test-first by hand on
+  2026-12-15. RED: 15 new refusal tests failed with `Prepared`; every premise
+  check (the program really behaves differently) passed.
+  - r3: a `[Conditional]` source method, or a partial method without an
+    implementation, was mapped to an instance call, which always runs and
+    evaluates arguments the compiler dropped (before `0|`, after `1|1`). The
+    shared method validation now refuses both, so `introduction.mapping` and the
+    existing-field mapping (`selection.mapping`) refuse them.
+  - r2: inactive `#if` text was never analysed, so another configuration could
+    record a caller line the inserted field moved (18 became 20) or call a
+    constructor that no longer exists (CS1729). Disabled text in a document that
+    declares the consumer, or that names it in an identifier or a string, now
+    refuses as `introduction.conditional-compilation`;
+    verification also refuses any changed document with an `#if` directive.
+  - r1: `dynamic` receivers and by-name `Expression` factories reached
+    activation (before `Fixture.Consumer`, after `MissingMethodException`). A
+    `dynamic` member now refuses when an instance reflection member carries its
+    name (except `object`'s own members), and `Expression` factories with a
+    `...Name` string parameter and the runtime `Binder` refuse as activators.
+  - r5 (`cref` to the consumer or its constructor, an explicitly typed consumer
+    local) and the blocker-location contract remain unchanged; ADR-0107 now
+    documents both.
+  - Admitted tests now emit, load and run the published program beside the
+    original and require the same result: wide blocks, `__arglist` (Windows
+    only, because CoreCLR implements varargs only there), patterns and spreads,
+    collections beside a caller-information `Add`, admitted reflection, and the
+    compiler-supplied values test, whose root reads a file named after the
+    forwarded line.
+  - Documentation: the reserved-name note above, events of reflection types, the
+    `var` keyword of a confined local in the type-hit rule, and the confined-local
+    rule itself.
+  - The rendering test now ends each list in a `#pragma` directive, since `#if`
+    is refused earlier.
+  - 354 of 354 static-dependency tests pass, and the full Release gate passed (324
+    MCP and 4,778 core/CLI tests, 10 existing skips; formatting clean).
 - Final exact-head full Release verification and a further independent completion review
   remain required before merging or publishing the constructor-chain slice. Mutation testing
   remains disabled by repository policy.

@@ -45,6 +45,12 @@ internal static class StaticDependencyMappingSemantics
             yield return "Source mapping must identify an ordinary non-generic static method.";
         if (target.IsStatic || target.MethodKind != MethodKind.Ordinary || target.IsGenericMethod)
             yield return "Target mapping must identify an ordinary non-generic instance method.";
+        // The compiler drops these calls with their arguments in some or all builds; an instance
+        // call would always run, and would evaluate arguments the original never evaluated.
+        if (source.GetAttributes().Any(attribute =>
+                attribute.AttributeClass?.ToDisplayString() == "System.Diagnostics.ConditionalAttribute")
+            || source.IsPartialDefinition && source.PartialImplementationPart is null)
+            yield return "Source calls the compiler can omit ([Conditional] methods or partial methods without an implementation) are unsupported; an instance call would run them and evaluate their arguments.";
         if (source.ReturnsByRef || source.ReturnsByRefReadonly || target.ReturnsByRef || target.ReturnsByRefReadonly)
             yield return "Ref return mapping is unsupported.";
         if (!SymbolEqualityComparer.Default.Equals(source.ReturnType, target.ReturnType))
