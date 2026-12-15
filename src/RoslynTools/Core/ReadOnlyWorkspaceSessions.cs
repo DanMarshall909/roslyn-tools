@@ -279,6 +279,14 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         "VSTestTaskAssemblyFile"
     ];
 
+    /// <summary>
+    ///     Environment variables whose presence, in any letter case, makes every snapshot
+    ///     non-reusable. Test assemblies remove inherited copies so reuse assertions do not
+    ///     depend on the shell that started the run.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> NonReusableEnvironmentOverrideNames =
+        Array.AsReadOnly(NonReusableEnvironmentOverrides);
+
     private static readonly string[] EnvironmentVariables =
     [
         "Configuration",
