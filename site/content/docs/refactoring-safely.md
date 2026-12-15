@@ -48,11 +48,17 @@ Prefer the operation that expresses the intended change—`rename`, `move`, `ext
 
 ## Review what a shared literal means
 
-Two literals with the same text do not always mean the same thing. `replace-with-constant` swaps the literals that repeat an existing `const string` for the constant, across every project that can see it, and its preview lists each site with its file, line, member and source line:
+Two literals with the same text do not always mean the same thing. `replace-with-constant` swaps the literals that repeat an existing `const string` for the constant, across every project that can see it. Its preview lists each candidate with an id, its file, line, member and source line, and gives a review token:
 
 ```powershell
 rt refactor replace-with-constant --constant MyApp.WordXml.ParagraphProperties --solution MyApp.slnx
-rt refactor replace-with-constant --constant MyApp.WordXml.ParagraphProperties --exclude src/Legacy/Reader.cs:42 --dry-run false --solution MyApp.slnx
+rt refactor replace-with-constant --constant MyApp.WordXml.ParagraphProperties --exclude "src/Legacy/Reader.cs:Reader.Read#1" --reviewed 3f9c0a1b2c3d4e5f --dry-run false --solution MyApp.slnx
 ```
 
-Read the list before applying. Leave out any site whose text only happens to match with `--exclude file:line` (or a whole file or folder), and narrow the run with `--path`. Sites the constant cannot reach, and literals inside other `const` declarations, are reported as skipped with the reason.
+Read the list before applying.
+
+- Leave out a candidate whose text only happens to match with `--exclude <id>` (or a whole file or folder), or keep only the right ones with `--include <id>`. An id names the file, the member and the literal's place in it, so it survives lines moving.
+- Apply with `--reviewed <token>`. The token is a hash of the candidates, so the apply refuses if the code changed after the review.
+- Where adding a `using` would make another name in the file ambiguous, the site names the constant in full instead (`FullyQualified` in the result). The edit is compiled before and after, and a file it would break is skipped.
+- If part of the workspace did not load, its files were not searched: the result lists the failures, and the apply refuses unless you pass `--allow-partial`.
+- Literals inside other `const` declarations, `static readonly` initializers and interpolated strings, sites the constant cannot reach, and files also compiled by a project that cannot see the constant are reported as skipped, with the reason.

@@ -30,22 +30,35 @@ internal sealed class ReplaceWithConstantCommand : IRtCommand, IRefactorCommand
             "The const string to use, e.g. Namespace.Type.Name (a unique trailing part is enough)");
         var pathOpt = new Option<string[]>("--path")
         {
-            Description = "Only replace literals in files under this path; repeat for several",
+            Description = "Only search files under this path; repeat for several",
+            AllowMultipleArgumentsPerToken = true
+        };
+        var includeOpt = new Option<string[]>("--include")
+        {
+            Description = "Replace only these candidates, by the ids a dry run lists; repeat for several",
             AllowMultipleArgumentsPerToken = true
         };
         var excludeOpt = new Option<string[]>("--exclude")
         {
-            Description = "Leave a site alone: file:line, or a file or folder; repeat for several",
+            Description = "Leave these alone: candidate ids from a dry run, or a file or folder; repeat for several",
             AllowMultipleArgumentsPerToken = true
+        };
+        var reviewedOpt = new Option<string?>("--reviewed")
+        {
+            Description = "The review token from the dry run; required to apply, and refused if the candidates changed since"
+        };
+        var allowPartialOpt = new Option<bool>("--allow-partial")
+        {
+            Description = "Apply even though part of the workspace did not load (its files were not searched)"
         };
         var solutionOpt = CommandOptionFactory.CreateSolutionOption();
         var dryRunOpt = CommandOptionFactory.CreateDryRunOption();
 
         var cmd = new Command(
             "replace-with-constant",
-            "Replace string literals with an existing const string of the same value, listing every site for review");
+            "Replace string literals with an existing const string of the same value, listing every candidate for review");
         cmd.Aliases.Add("rwc");
-        cmd.AddAll(constantOpt, pathOpt, excludeOpt, solutionOpt, dryRunOpt);
+        cmd.AddAll(constantOpt, pathOpt, includeOpt, excludeOpt, reviewedOpt, allowPartialOpt, solutionOpt, dryRunOpt);
 
         cmd.SetHandler(async context =>
         {
@@ -53,7 +66,10 @@ internal sealed class ReplaceWithConstantCommand : IRtCommand, IRefactorCommand
                 context.ParseResult.GetValue(constantOpt)!,
                 context.ParseResult.GetValue(solutionOpt),
                 context.ParseResult.GetValue(pathOpt) ?? [],
+                context.ParseResult.GetValue(includeOpt) ?? [],
                 context.ParseResult.GetValue(excludeOpt) ?? [],
+                context.ParseResult.GetValue(reviewedOpt),
+                context.ParseResult.GetValue(allowPartialOpt),
                 context.ParseResult.GetValue(dryRunOpt));
             await DaemonCommandExecutor.ExecuteAsync(_daemon, _operation, request, context);
         });
