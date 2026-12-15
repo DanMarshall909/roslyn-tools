@@ -84,7 +84,8 @@ introduced by replacement are separate proof obligations; deferred captures and
 unsupported state-machine execution refuse the whole selection. For new-field
 introduction, the service supports one internal sealed, nongeneric class across
 authored declarations in the selected project (no primary constructors, base
-lists, source-generated parts, or cross-project shared paths) with ordinary
+lists, class attributes, source-generated parts, cross-project shared paths, or
+`InternalsVisibleTo` on the assembly) with ordinary
 block-bodied, non-partial constructors (single unchained root or acyclic
 `: this(...)` forwarding chain; refusing `: base()`, cycles, initializer calls,
 static constructors including the implicit one a static field initializer
@@ -94,9 +95,13 @@ declarations in deterministic `(FilePath, SpanStart)` order and checking name
 collisions and escapes across every part and constructor, while forwarding the
 appended dependency parameter through each `: this(...)` initializer and
 introducing the field and assignment solely on the root constructor.
-Changed compiler-supplied values (caller information, generated invocations, and
-the hidden `Add` calls of collections and `params` collections) and published
-text that does not parse back to the verified tree refuse the candidate.
+Changed compiler-supplied values (caller information and generated invocations)
+and published text that does not parse back to the verified tree refuse the
+candidate. So does any collection, spread element, or list or slice pattern in a
+changed document whose hidden calls take caller information, even when the
+values would not move, because Roslyn does not expose them. Source-visible
+reflection that could reach a constructor refuses too; activation inside
+referenced libraries is outside this check (see ADR-0107).
 It rejects a selected class's own destructor/finalizer before candidate
 construction because runtime finalization cannot be confined to the declared
 dependency lifetime; it makes no general finalizer or runtime lifetime proof.

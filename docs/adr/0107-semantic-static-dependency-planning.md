@@ -64,7 +64,9 @@ field initializer creates. Every declaration
 must be authored with an unambiguous absolute Roslyn path in the selected
 project (no source-generated, linked/shared cross-project, primary-constructor,
 or base-list declarations), and it has no custom base type, interfaces or
-activation attributes.
+attributes of any kind. An assembly with `InternalsVisibleTo` refuses as
+`introduction.type-shape`, because a friend assembly outside the solution could
+construct the class.
 Declaration scanning and escape analysis evaluate all authored declarations in
 deterministic `(FilePath, SpanStart)` order, checking field-name collisions
 across every part and constructor-parameter name collisions across every
@@ -110,7 +112,7 @@ text) stays admissible. A selected call passed to a `CallerArgumentExpression`
 parameter refuses, because mapping it changes the expression text the compiler
 supplies. Contextual
 keyword reader names are escaped as expressions without changing their bound
-parameter identity.
+parameter identity; reserved keywords refuse as `introduction.names`.
 Control-flow graphs supply the bound compiler-generated invocations and their
 arguments from method, constructor, accessor, and initializer operation roots,
 including nested local and anonymous functions. Candidate verification compares
@@ -129,7 +131,9 @@ Implicit arguments that wrap user-written syntax (`ArgumentKind.ParamArray`,
 extension call) preserve parameter ordinal, kind, conversions, and value types
 while allowing only an aligned annotated selected invocation replacement inside
 their value; compiler-supplied `ArgumentKind.DefaultValue` arguments still
-require full value-binding equality. Collections need one conservative
+require full value-binding equality. An `__arglist(...)` argument list has no
+bound operation of its own, so its arguments are compared by syntax and type.
+Collections and list patterns need a conservative
 exception. IOperation exposes the arguments of a collection's constructor or
 static builder method, so the default-value comparison checks their caller
 information exactly, but it hides the `Add` call each element lowers to. The
@@ -143,16 +147,24 @@ its values would not move. Arrays, spans and interface targets (which the
 compiler builds itself), collections with a static builder (which replaces
 `Add`), ordinary `Add` methods, collections in unchanged documents, and
 caller-information constructors or builders whose values do not move remain
-admissible.
+admissible. Two more constructs hide calls in the same way and refuse on the same
+terms. A spread element hides its enumeration, so it refuses when an in-scope
+`GetEnumerator` candidate, or the `Dispose` method of the enumerator it returns,
+takes caller information; this applies to every target type, including arrays. A
+list or slice pattern hides its indexer's arguments, so it refuses when the
+indexer it binds takes caller information.
 Each compiler-value blocker has its own code and points at the first differing
 site in the original document: `compiler-arguments` for constructor bodies (or
 the original body, when the candidate only adds calls), `compiler-defaults` for
-omitted defaults, `compiler-invocations` for compiler-generated invocations, and
-`compiler-collection` for each refused collection. Blocker identifiers are
-therefore unique within a plan.
+omitted defaults, `compiler-invocations` for compiler-generated invocations,
+`compiler-collection` for each refused collection or spread element, and
+`compiler-pattern` for each refused list or slice pattern. A site that analysis
+reaches more than once, such as an aliased type reference, is reported once, so
+blocker identifiers are unique within a plan.
 Hosts publish document text, not the verified syntax tree. Every changed
-document's text must parse back, without syntax errors, to a tree equivalent to
-the verified one; otherwise the candidate refuses as `introduction.rendering`
+document's text must parse back, without syntax errors, to the same sequence of
+nodes, tokens and directives, by kind and position, as the verified tree;
+otherwise the candidate refuses as `introduction.rendering`
 anchored at the document. For example, an appended parameter or argument lands
 before directive trivia that ends the list, so the text would put the directive
 mid-line.
@@ -173,11 +185,23 @@ selected class finalizable.
 Every construction must belong to a known ordinary synchronous caller, receive
 an explicitly selected existing parameter of the exact dependency type, and use
 the consumer as a confined local. Unsupported type uses, generated/shared contexts,
-reflection/runtime activation and escaped values refuse introduction. The
-reflection guard covers any member of a `System.Reflection` type, including
-properties such as `Assembly.DefinedTypes`, and the methods of `Activator`,
-`Type`, `FormatterServices`, `RuntimeHelpers`, `ActivatorUtilities`, and
-`Expression.New`. An authored `InterceptsLocation` attribute anywhere in the
+source-visible reflection or runtime activation, and escaped values refuse
+introduction. The reflection guard scans every name in the solution's source. It
+refuses the methods of `Activator`, `Type`, `FormatterServices`,
+`RuntimeHelpers`, `ActivatorUtilities` and any `System.Reflection` type;
+`Expression.New`; `AppDomain.CreateInstance*`; and `UnsafeAccessorType`. It also
+refuses any method, property, field, parameter or local whose type is or
+contains a `System.Reflection` object, such as `Type.Assembly`, because other
+code can scan that object, and any other non-descriptive property of `Type` or a
+reflection type. Applying a reflection attribute (including the assembly
+attributes the SDK generates) and reading descriptive data such as `Type.Name`,
+`Type.IsValueType` or a `BindingFlags` value stay admissible, because they
+cannot reach a constructor.
+This guard is a source scan, not a proof that no activation exists. It cannot see
+activation inside a referenced library: a container that scans an assembly it
+finds through a type argument, or a serializer given a type name as a string,
+can still construct the class. Review such use separately before applying a
+plan. An authored `InterceptsLocation` attribute anywhere in the
 solution refuses as `introduction.interceptor`, because it names a source
 position the introduction can move. A generated interceptor whose location moves
 changes the generator's output, which the generator-output drift check refuses. Name collisions refuse rather than invent names or

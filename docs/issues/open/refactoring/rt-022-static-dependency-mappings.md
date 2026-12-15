@@ -635,8 +635,8 @@ this native checkpoint.
   - Collection refusal narrowed and pinned. A static builder replaces `Add`, and
     its caller-information defaults are compared exactly, so builders are
     admitted unless their values move (`compiler-defaults`). New rows pin the
-    extension `Add`, span, interface, builder-with-`Add` and unchanged-document
-    exemptions.
+    extension `Add` refusal and the span, interface, builder-with-`Add` and
+    unchanged-document exemptions.
   - The `__makeref` and ref-local escape tests replace the call-free second
     statement, so they pin `[forwarding, reader-use]` alone. The `Interlocked`
     escape keeps `compiler-arguments`, because passing by ref needs a call; its
@@ -650,6 +650,56 @@ this native checkpoint.
     guard, body-argument anchor, and forwarding storage checks. One redundant
     constraint walk, which no plant could catch, was removed.
   - 269 of 269 static-dependency tests pass.
+- Third independent completion review of `db270815`: not ready (six planner
+  defects P1-P6, ten test gaps T1-T10, four documentation errors D1-D4). The
+  reviewers ran before and after code from each Prepared plan and showed 16
+  failing probes; 24 planted faults went unnoticed by the suite. On 2026-12-15,
+  after merging `main` (`d8e5af6e`), all were fixed test-first by hand. RED: 32
+  failures across the new `StaticDependencyMappingIntroductionAdmissionTests`
+  class and the tightened wiring table; two were spread probes that did not
+  compile and were rewritten.
+  - P1: list and slice patterns hide their indexer's arguments, so an indexer
+    with caller information moved its `CallerLineNumber` value. Such patterns now
+    refuse as `introduction.compiler-pattern`. A spread element hides its
+    enumeration in the same way (found by reasoning, then confirmed at run time
+    for an extension `GetEnumerator` and a ref struct enumerator's `Dispose`); it
+    refuses as `compiler-collection`.
+  - P2: the reflection guard missed `Type.Assembly` handed to other code,
+    `AssemblyLoadContext.Assemblies`, `AppDomain.CreateInstance*`,
+    `UnsafeAccessorType` and reflection objects held in parameters, locals, arrays
+    and generic arguments. P4: it refused harmless code, including the assembly
+    attributes the SDK generates and `Type.Name`. The guard now refuses runtime
+    activators, any name whose type holds a reflection object, and
+    non-descriptive members of `Type` and reflection types, while admitting
+    reflection attributes and descriptive data. ADR-0107 states that activation
+    inside referenced libraries is outside this source scan.
+  - P3: the rendering check used `IsEquivalentTo`, which refused a rewritten block
+    whose only statement is wide. It now compares the kind and span of every
+    node, token and directive, and still refuses text with syntax errors. A first
+    version dropped the directive comparison; a new test caught it.
+  - P5: an aliased type reference produced two blockers with one identifier;
+    `AnalyzeAsync` now reports each site once. P6: `__arglist(...)` in a
+    forwarding body was refused because it has no bound operation; its arguments
+    are now compared by syntax and type.
+  - D1-D4: the type-shape message says "attributes", `InternalsVisibleTo` has its
+    own message, and the ADR, architecture overview and this log describe the
+    pattern, spread and extension-`Add` refusals correctly.
+  - Requested reserved-keyword field or parameter names now refuse as
+    `introduction.names`; they were refused later under `receiver` because
+    the generated declarations were never escaped.
+  - Tests T1-T10: activation helpers, both halves of the rendering check,
+    interceptors in another project and generated ones, generator drift, every
+    caller-information attribute on a hidden `Add`, array and span exemptions,
+    one blocker per collection, anchors, property-initializer and rebound
+    generated calls, class shapes, and exact blocker kinds for all 24 wiring
+    refusals and the public consumer.
+  - 51 hand-planted single faults, one at a time: 49 compiled, and 48 of those
+    fail a test (two needed stronger tests first). The remaining one exposed a
+    field rule that no framework type reaches (checked against the runtime's 710
+    public reflection fields), so the rule was removed. The two that do not
+    compile remove a whole fix, which the RED run already covers.
+  - 333 of 333 static-dependency tests pass, and the full Release gate passed (323
+    MCP and 4,756 core/CLI tests, 10 existing skips; formatting clean).
 - Final exact-head full Release verification and a further independent completion review
   remain required before merging or publishing the constructor-chain slice. Mutation testing
   remains disabled by repository policy.

@@ -1,9 +1,11 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 
 namespace RoslynTools.Core;
 
@@ -59,10 +61,11 @@ internal sealed class StaticDependencyIntroductionClosure
         var type = _preparation.Type;
         if (type.DeclaredAccessibility != Accessibility.Internal || !type.IsSealed || type.Arity != 0
             || type.ContainingType is not null || type.BaseType?.SpecialType != SpecialType.System_Object
-            || type.Interfaces.Length != 0 || type.DeclaringSyntaxReferences.Length == 0 || type.GetAttributes().Length != 0
-            || type.ContainingAssembly.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString()
+            || type.Interfaces.Length != 0 || type.DeclaringSyntaxReferences.Length == 0 || type.GetAttributes().Length != 0)
+            return [Block("type-shape", "Only an internal sealed, nongeneric, top-level class without base types, interfaces or attributes is supported.")];
+        if (type.ContainingAssembly.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString()
                 == "System.Runtime.CompilerServices.InternalsVisibleToAttribute"))
-            return [Block("type-shape", "Only an internal sealed, nongeneric, top-level class without base types, interfaces or activation attributes is supported.")];
+            return [Block("type-shape", "InternalsVisibleTo lets another assembly construct the class, so its callers cannot all be known.")];
         if (type.GetMembers().OfType<IMethodSymbol>().Any(method => method.MethodKind == MethodKind.Destructor))
             return [Block("finalizer", "Select a consumer without a finalizer; runtime finalization cannot be confined to the declared dependency lifetime.")];
         var declarations = new List<(ClassDeclarationSyntax Syntax, Document Document)>();
@@ -131,7 +134,7 @@ internal sealed class StaticDependencyIntroductionClosure
         _type = rootOwner.Syntax;
         _document = rootOwner.Document;
         if (_request.ExistingReceiverFieldDocumentationId is not null
-            || !SyntaxFacts.IsValidIdentifier(FieldName) || !SyntaxFacts.IsValidIdentifier(_request.PreferredParameterName)
+            || !IsUsableName(FieldName) || !IsUsableName(_request.PreferredParameterName)
             || FieldName == _request.PreferredParameterName || type.GetMembers(FieldName).Length != 0
             || declarations.Any(part => part.Syntax.DescendantTokens().Any(token =>
                 token.IsKind(SyntaxKind.IdentifierToken) && token.ValueText == FieldName))
@@ -295,7 +298,9 @@ internal sealed class StaticDependencyIntroductionClosure
                         "Inherited instance calls can expose runtime identity or clone the consumer and are unsupported."));
             }
         }
-        return blockers;
+        // One site can be found more than once: an aliased type reference, or a file linked into
+        // several projects. The identifier names the site, so report it once.
+        return blockers.DistinctBy(blocker => blocker.Id, StringComparer.Ordinal).ToArray();
     }
 
     private bool IsConsumerInstance(IOperation? operation, SemanticModel model,
@@ -589,9 +594,10 @@ internal sealed class StaticDependencyIntroductionClosure
                 is { } changedInvocation)
                 blockers.Add(BlockAt("compiler-invocations", originalDocument, changedInvocation,
                     "Candidate document must preserve bound compiler-generated invocations and their arguments."));
-            foreach (var collection in await CallerInformationCollectionsAsync(originalDocument, cancellationToken))
-                blockers.Add(BlockAt("compiler-collection", originalDocument, collection,
-                    "Candidate document cannot prove unchanged caller information for a collection whose Add method takes it: Roslyn does not expose those compiler-supplied values."));
+            foreach (var (code, start) in await HiddenCallerInformationAsync(originalDocument, cancellationToken))
+                blockers.Add(BlockAt(code, originalDocument, start, code == "compiler-pattern"
+                    ? "Candidate document cannot prove unchanged caller information for a list or slice pattern whose indexer takes it: Roslyn does not expose those compiler-supplied values."
+                    : "Candidate document cannot prove unchanged caller information for a collection whose Add or spread enumeration methods take it: Roslyn does not expose those compiler-supplied values."));
         }
         if (blockers.Count != 0)
             return ([], blockers);
@@ -683,6 +689,13 @@ internal sealed class StaticDependencyIntroductionClosure
                         arguments.First.Kind == arguments.Second.Kind
                         && StaticDependencyMappingSemantics.TypeIdentity(arguments.First.Type)
                             == StaticDependencyMappingSemantics.TypeIdentity(arguments.Second.Type));
+            // __arglist(...) parses as an invocation but only packs arguments for the enclosing
+            // call, so it has no bound operation and no compiler-supplied value of its own.
+            if (first.Expression.IsKind(SyntaxKind.ArgListExpression) && second.Expression.IsKind(SyntaxKind.ArgListExpression))
+                return SameOuterArgumentShape(first, second, originalModel, candidateModel, cancellationToken)
+                    && first.ArgumentList.Arguments.Zip(second.ArgumentList.Arguments).All(pair =>
+                        StaticDependencyMappingSemantics.TypeIdentity(originalModel.GetTypeInfo(pair.First.Expression, cancellationToken).Type)
+                            == StaticDependencyMappingSemantics.TypeIdentity(candidateModel.GetTypeInfo(pair.Second.Expression, cancellationToken).Type));
             if (originalCall is null || candidateCall is null)
                 return false;
             var originalArguments = originalCall.Arguments.Where(argument => argument.IsImplicit).ToArray();
@@ -852,8 +865,9 @@ internal sealed class StaticDependencyIntroductionClosure
     // element lowers to, including in an implicit params collection, so refuse every collection in
     // a changed document whose Add candidates take caller information. The compiler builds arrays,
     // spans and interface targets itself; it calls Add on any other target. Lookup on a type
-    // parameter searches its constraints.
-    private static async Task<int[]> CallerInformationCollectionsAsync(Document document,
+    // parameter searches its constraints. A spread element hides its enumeration in the same way,
+    // and a list or slice pattern names its indexer but hides the indexer's arguments.
+    private static async Task<(string Code, int SpanStart)[]> HiddenCallerInformationAsync(Document document,
         CancellationToken cancellationToken)
     {
         var root = (await document.GetSyntaxRootAsync(cancellationToken))!;
@@ -862,16 +876,36 @@ internal sealed class StaticDependencyIntroductionClosure
             .Select(node => model.GetOperation(node, cancellationToken))
             .Where(operation => operation is { Parent: null }).Distinct()
             .SelectMany(operation => operation!.DescendantsAndSelf())
-            .OfType<ICollectionExpressionOperation>()
-            .Where(collection => TakesCallerInformation(collection, model))
-            .Select(collection => collection.Syntax.SpanStart)
-            .Distinct().Order().ToArray();
+            .Select(operation => (Code: HiddenCallCode(operation, model), operation.Syntax.SpanStart))
+            .Where(site => site.Code is not null)
+            .Select(site => (Code: site.Code!, site.SpanStart))
+            .Distinct().OrderBy(site => site.SpanStart).ToArray();
 
-        static bool TakesCallerInformation(ICollectionExpressionOperation collection, SemanticModel model) =>
+        static string? HiddenCallCode(IOperation operation, SemanticModel model) => operation switch
+        {
+            ICollectionExpressionOperation collection when AddsWithCallerInformation(collection, model) => "compiler-collection",
+            ISpreadOperation spread when EnumeratesWithCallerInformation(spread, model) => "compiler-collection",
+            IListPatternOperation { IndexerSymbol: IPropertySymbol indexer } when HasCallerInformation(indexer.Parameters) => "compiler-pattern",
+            ISlicePatternOperation { SliceSymbol: IPropertySymbol indexer } when HasCallerInformation(indexer.Parameters) => "compiler-pattern",
+            _ => null
+        };
+
+        static bool AddsWithCallerInformation(ICollectionExpressionOperation collection, SemanticModel model) =>
             collection.ConstructMethod is not { IsStatic: true }
             && collection.Type is { } type && CallsAdd(type)
-            && model.LookupSymbols(collection.Syntax.SpanStart, type, "Add", includeReducedExtensionMethods: true)
-                .OfType<IMethodSymbol>().Any(HasCallerInformation);
+            && TakesCallerInformation(model, collection, type, "Add");
+
+        // C# allows optional parameters only on an extension GetEnumerator and on the Dispose
+        // method of a ref struct enumerator.
+        static bool EnumeratesWithCallerInformation(ISpreadOperation spread, SemanticModel model) =>
+            spread.Operand.Type is { } source
+            && (TakesCallerInformation(model, spread, source, "GetEnumerator")
+                || model.LookupSymbols(spread.Syntax.SpanStart, source, "GetEnumerator", includeReducedExtensionMethods: true)
+                    .OfType<IMethodSymbol>().Any(method => TakesCallerInformation(model, spread, method.ReturnType, "Dispose")));
+
+        static bool TakesCallerInformation(SemanticModel model, IOperation operation, ITypeSymbol type, string method) =>
+            model.LookupSymbols(operation.Syntax.SpanStart, type, method, includeReducedExtensionMethods: true)
+                .OfType<IMethodSymbol>().Any(candidate => HasCallerInformation(candidate.Parameters));
 
         static bool CallsAdd(ITypeSymbol type) => type switch
         {
@@ -882,7 +916,7 @@ internal sealed class StaticDependencyIntroductionClosure
             _ => false
         };
 
-        static bool HasCallerInformation(IMethodSymbol method) => method.Parameters.Any(parameter =>
+        static bool HasCallerInformation(ImmutableArray<IParameterSymbol> parameters) => parameters.Any(parameter =>
             parameter.GetAttributes().Any(attribute => attribute.AttributeClass is
             {
                 Name: "CallerLineNumberAttribute" or "CallerFilePathAttribute" or "CallerMemberNameAttribute"
@@ -898,9 +932,15 @@ internal sealed class StaticDependencyIntroductionClosure
         var text = await document.GetTextAsync(cancellationToken);
         var reparsed = CSharpSyntaxTree.ParseText(text, (CSharpParseOptions)tree.Options, tree.FilePath,
             cancellationToken);
+        // SyntaxNode.IsEquivalentTo also compares how a list is stored, which differs between the
+        // parser and a rewritten tree for the same one-statement block. Both trees print the same
+        // text, so each node's, token's and directive's kind and span identify it.
         return !reparsed.GetDiagnostics(cancellationToken).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            && reparsed.GetRoot(cancellationToken).IsEquivalentTo(await tree.GetRootAsync(cancellationToken),
-                topLevel: false);
+            && Shape(await reparsed.GetRootAsync(cancellationToken)).SequenceEqual(Shape(await tree.GetRootAsync(cancellationToken)));
+
+        static IEnumerable<(int Kind, TextSpan Span)> Shape(SyntaxNode root) =>
+            root.DescendantNodesAndTokensAndSelf().Select(item => (item.RawKind, item.Span))
+                .Concat(root.DescendantTrivia().Where(trivia => trivia.IsDirective).Select(trivia => (trivia.RawKind, trivia.Span)));
     }
 
     // Anchors at the first differing original item, then at the first unmatched one, else at the
@@ -949,16 +989,51 @@ internal sealed class StaticDependencyIntroductionClosure
     private static string Escape(string name) => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None
         || SyntaxFacts.GetContextualKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
 
-    // Any member of a System.Reflection type, including properties such as Assembly.DefinedTypes,
-    // and the runtime activators can reach a constructor without a source creation to rewire.
-    private static bool IsReflectionBoundary(ISymbol symbol) =>
-        symbol is IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol
-        && symbol.ContainingType is { } type
-        && (type.ContainingNamespace.ToDisplayString().StartsWith("System.Reflection", StringComparison.Ordinal)
-            || symbol is IMethodSymbol && (type.ToDisplayString() is "System.Activator" or "System.Type"
-                    or "System.Runtime.Serialization.FormatterServices" or "System.Runtime.CompilerServices.RuntimeHelpers"
-                    or "Microsoft.Extensions.DependencyInjection.ActivatorUtilities"
-                || symbol.Name == "New" && type.ToDisplayString() == "System.Linq.Expressions.Expression"));
+    private static bool IsUsableName(string name) =>
+        SyntaxFacts.IsValidIdentifier(name) && SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None;
+
+    // Reflection can reach a constructor without a source creation to rewire. A boundary is a
+    // runtime activator, any name that denotes a System.Reflection object (such as Type.Assembly,
+    // which other code can scan), or a reflection member that yields more than descriptive data.
+    // Applying a reflection attribute, or reading a type's name, reaches nothing.
+    private static bool IsReflectionBoundary(ISymbol symbol) => symbol switch
+    {
+        IMethodSymbol { MethodKind: MethodKind.Constructor } constructor =>
+            constructor.ContainingType.ToDisplayString() == "System.Runtime.CompilerServices.UnsafeAccessorTypeAttribute",
+        IMethodSymbol method => IsReflectionType(method.ContainingType) || IsRuntimeActivator(method)
+            || YieldsReflection(method.ReturnType),
+        IPropertySymbol property => YieldsReflection(property.Type) || !IsDescriptive(property.Type)
+            && (IsReflectionType(property.ContainingType) || property.ContainingType.ToDisplayString() == "System.Type"),
+        // No framework reflection type has a public field of another non-descriptive type.
+        IFieldSymbol field => YieldsReflection(field.Type),
+        IEventSymbol member => IsReflectionType(member.ContainingType),
+        ILocalSymbol local => YieldsReflection(local.Type),
+        IParameterSymbol parameter => YieldsReflection(parameter.Type),
+        _ => false
+    };
+
+    private static bool IsRuntimeActivator(IMethodSymbol method) => method.ContainingType?.ToDisplayString() switch
+    {
+        "System.Activator" or "System.Type" or "System.Runtime.Serialization.FormatterServices"
+            or "System.Runtime.CompilerServices.RuntimeHelpers"
+            or "Microsoft.Extensions.DependencyInjection.ActivatorUtilities" => true,
+        "System.Linq.Expressions.Expression" => method.Name == "New",
+        "System.AppDomain" => method.Name.StartsWith("CreateInstance", StringComparison.Ordinal),
+        _ => false
+    };
+
+    private static bool IsReflectionType(INamedTypeSymbol? type) => type is not null
+        && type.ContainingNamespace.ToDisplayString().StartsWith("System.Reflection", StringComparison.Ordinal);
+
+    private static bool YieldsReflection(ITypeSymbol type) => type switch
+    {
+        IArrayTypeSymbol array => YieldsReflection(array.ElementType),
+        INamedTypeSymbol named => !IsDescriptive(named) && IsReflectionType(named) || named.TypeArguments.Any(YieldsReflection),
+        _ => false
+    };
+
+    private static bool IsDescriptive(ITypeSymbol type) => type.TypeKind == TypeKind.Enum
+        || type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_String;
 
     private sealed record Creation(Document Document, ObjectCreationExpressionSyntax Node,
         IObjectCreationOperation Operation, IParameterSymbol Parameter, SyntaxAnnotation Annotation);

@@ -893,7 +893,43 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
         var plan = await new StaticDependencyIntroductionService().PrepareAsync(original, fixture.Request);
 
         AssertBlockedWithoutCandidate(plan, original);
+        StaticDependencyMappingIntroductionConstructorChainTests.ShouldBlockWith(plan.Sites,
+            ["introduction.type-shape"], "another assembly can construct a public class");
         await AssertAtomicSiteDispositionsAsync(fixture, plan, selectedCalls);
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
+    public async Task prepares_beside_a_generated_interceptor_whose_location_does_not_move()
+    {
+        var generator = new AdhocProjectBuilder.ProjectDef(ProjectName).AddGeneratedSource(GeneratedPart, """
+            namespace System.Runtime.CompilerServices { internal sealed class InterceptsLocationAttribute : System.Attribute { public InterceptsLocationAttribute(string filePath, int line, int character) { } } }
+            namespace Peer { [System.Runtime.CompilerServices.InterceptsLocation("x", 1, 1)] internal sealed class Marked { } }
+            """);
+        using var fixture = await CreateAsync(generator: generator);
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(fixture.Solution, fixture.Request);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,
+            "only generator output that changes refuses: " + string.Join("; ", plan.Sites.Select(site => site.Code)));
+        await fixture.AssertUntouchedAsync();
+    }
+
+    [Fact]
+    public async Task refuses_introduction_that_changes_generator_output()
+    {
+        // The generator reads the introduced receiver call, so its output differs only in the candidate.
+        var generator = new AdhocProjectBuilder.ProjectDef(ProjectName).AddGeneratedSource(GeneratedPart,
+            "this._reader.ReadAllText",
+            "namespace Fixture; internal static class State { internal const int Phase = 1; }",
+            "namespace Fixture; internal static class State { internal const int Phase = 2; }");
+        using var fixture = await CreateAsync(generator: generator);
+
+        var plan = await new StaticDependencyIntroductionService().PrepareAsync(fixture.Solution, fixture.Request);
+
+        AssertBlockedWithoutCandidate(plan, fixture.Solution);
+        StaticDependencyMappingIntroductionConstructorChainTests.ShouldBlockWith(plan.Sites,
+            ["mapping.generated-drift"], "the candidate changes generated source");
         await fixture.AssertUntouchedAsync();
     }
 
@@ -1877,30 +1913,31 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
     }
 
     [Theory]
-    [InlineData("missing-caller-binding")]
-    [InlineData("multiple-constructors")]
-    [InlineData("public-consumer")]
-    [InlineData("escaping-consumer")]
-    [InlineData("missing-acquisition")]
-    [InlineData("stale-acquisition")]
-    [InlineData("stale-fingerprint")]
-    [InlineData("optional-constructor")]
-    [InlineData("implicit-constructor")]
-    [InlineData("field-collision")]
-    [InlineData("parameter-collision")]
-    [InlineData("invalid-field-name")]
-    [InlineData("duplicate-caller")]
-    [InlineData("unknown-caller")]
-    [InlineData("invalid-caller-ordinal")]
-    [InlineData("wrong-caller-type")]
-    [InlineData("outside-caller-project")]
-    [InlineData("wrong-source-assembly")]
-    [InlineData("unknown-target")]
-    [InlineData("wrong-receiver-type")]
-    [InlineData("missing-precondition")]
-    [InlineData("unknown-schema")]
-    [InlineData("existing-receiver")]
-    public async Task refuses_unproven_wiring_without_a_partial_candidate(string refusal)
+    [InlineData("missing-caller-binding", "introduction.consumer", "introduction.type-use")]
+    [InlineData("multiple-constructors", "introduction.constructors")]
+    [InlineData("public-consumer", "introduction.type-shape")]
+    [InlineData("escaping-consumer", "introduction.caller-binding", "introduction.consumer", "introduction.type-use")]
+    [InlineData("missing-acquisition", "introduction.acquisition")]
+    [InlineData("stale-acquisition", "introduction.acquisition")]
+    [InlineData("stale-fingerprint", "introduction.fingerprint")]
+    [InlineData("optional-constructor", "introduction.constructor-shape")]
+    [InlineData("implicit-constructor", "introduction.constructors")]
+    [InlineData("field-collision", "introduction.names")]
+    [InlineData("parameter-collision", "introduction.names")]
+    [InlineData("invalid-field-name", "introduction.names")]
+    [InlineData("invalid-parameter-name", "introduction.names")]
+    [InlineData("duplicate-caller", "introduction.caller-duplicates")]
+    [InlineData("unknown-caller", "introduction.caller")]
+    [InlineData("invalid-caller-ordinal", "introduction.caller")]
+    [InlineData("wrong-caller-type", "introduction.caller-type")]
+    [InlineData("outside-caller-project", "introduction.caller")]
+    [InlineData("wrong-source-assembly", "introduction.mapping")]
+    [InlineData("unknown-target", "introduction.mapping")]
+    [InlineData("wrong-receiver-type", "introduction.mapping")]
+    [InlineData("missing-precondition", "introduction.mapping")]
+    [InlineData("unknown-schema", "introduction.mapping")]
+    [InlineData("existing-receiver", "introduction.receiver")]
+    public async Task refuses_unproven_wiring_without_a_partial_candidate(string refusal, params string[] kinds)
     {
         using var fixture = await CreateAsync(refusal);
         var original = fixture.Solution;
@@ -1918,6 +1955,7 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
             "field-collision" => request with { PreferredFieldName = "_code" },
             "parameter-collision" => request with { PreferredParameterName = "path" },
             "invalid-field-name" => request with { PreferredFieldName = "class" },
+            "invalid-parameter-name" => request with { PreferredParameterName = "class" },
             "duplicate-caller" => request with { Callers = request.Callers.Append(request.Callers[0]).ToArray() },
             "unknown-caller" => request with
             {
@@ -1982,13 +2020,9 @@ public sealed class StaticDependencyMappingIntroductionSimpleConstructorTests
         plan.Changes.ChangedSolution.ShouldBeSameAs(input);
         AssertNoFileEffects(plan.Changes);
         plan.Sites.ShouldNotContain(site => site.Disposition == StaticDependencySiteDisposition.ConvertedInCandidate);
-        var blockers = plan.Sites.Where(site => site.Disposition == StaticDependencySiteDisposition.Blocked).ToArray();
-        blockers.ShouldNotBeEmpty();
-        foreach (var blocker in blockers)
-        {
-            blocker.Code.ShouldNotBeNullOrWhiteSpace();
-            blocker.Message.ShouldNotBeNullOrWhiteSpace();
-        }
+        StaticDependencyMappingIntroductionConstructorChainTests.ShouldBlockWith(plan.Sites, kinds, refusal);
+        plan.Sites.Where(site => site.Disposition == StaticDependencySiteDisposition.Blocked)
+            .ShouldAllBe(site => !string.IsNullOrWhiteSpace(site.Message));
         await fixture.AssertUntouchedAsync();
     }
 

@@ -75,7 +75,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         ("wrong-caller-overload", ["introduction.caller-binding"])
     ];
 
-    private const string Root = """
+    internal const string Root = """
         using FileAlias = System.IO.File;
         namespace Fixture;
         internal sealed partial class Consumer
@@ -90,7 +90,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         }
         """;
 
-    private const string Forward = """
+    internal const string Forward = """
         namespace Fixture;
         internal sealed partial class Consumer
         {
@@ -121,7 +121,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         }
         """;
 
-    private const string Entry = """
+    internal const string Entry = """
         namespace Fixture;
         internal sealed partial class Consumer
         {
@@ -132,7 +132,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         }
         """;
 
-    private const string Callers = """
+    internal const string Callers = """
         namespace Fixture;
         internal static class Callers
         {
@@ -3122,7 +3122,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
     // Blocker kinds name why a plan or verification refused, without paths or offsets. An
     // atomic refusal only repeats another blocker on each selected site, so it is left out.
-    private static string[] BlockerKinds(IEnumerable<StaticDependencySite> sites) => sites
+    internal static string[] BlockerKinds(IEnumerable<StaticDependencySite> sites) => sites
         .Where(site => site.Disposition == StaticDependencySiteDisposition.Blocked
             && site.Code != "introduction.atomic-refusal")
         .Select(site => site.Code.Split(':')[0])
@@ -3346,7 +3346,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
 
     // Rebuilds the planner's verified candidate through the closure, with the mapped calls
     // annotated as the service annotates them, so a test can corrupt it before VerifyAsync.
-    private static async Task<(StaticDependencyIntroductionClosure Closure, Solution Mapped)> MappedClosureAsync(
+    internal static async Task<(StaticDependencyIntroductionClosure Closure, Solution Mapped)> MappedClosureAsync(
         StaticDependencyReuseFixture fixture, Solution prepared)
     {
         var original = fixture.Solution;
@@ -3425,10 +3425,10 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         .ToArray();
 
     // Pins the exact set of refusal reasons, so a test cannot pass on an unrelated blocker.
-    private static void ShouldBlockWith(IEnumerable<StaticDependencySite> sites, string[] kinds, string because) =>
+    internal static void ShouldBlockWith(IEnumerable<StaticDependencySite> sites, string[] kinds, string because) =>
         BlockerKinds(sites).ShouldBe(kinds.Order(StringComparer.Ordinal).ToArray(), because);
 
-    private static async Task<StaticDependencyReuseFixture> CreateAsync(
+    internal static async Task<StaticDependencyReuseFixture> CreateAsync(
         IReadOnlyDictionary<string, string>? overrides = null, LanguageVersion languageVersion = LanguageVersion.CSharp12,
         bool requireComplete = true, bool requireCompilation = true,
         IReadOnlyDictionary<string, string>? sources = null, bool aliasedReferences = false,
@@ -3544,7 +3544,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         catch
         {
             workspace.Dispose();
-            Directory.Delete(root, recursive: true);
+            TestDirectories.DeleteRecursive(root);
             throw;
         }
     }
