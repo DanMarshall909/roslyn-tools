@@ -1349,6 +1349,7 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
     [InlineData("PublicSign")]
     [InlineData("CoreCompileDependsOn")]
     [InlineData("GIT_DIR")]
+    [InlineData("GIT_CEILING_DIRECTORIES")]
     public async Task environment_path_override_is_not_claimed_reusable(string variable)
     {
         using var root = new TemporaryDirectory();

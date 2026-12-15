@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Text;
 using System.Text.Json;
 
@@ -125,6 +126,47 @@ public sealed class ReadOnlyWorkspaceReuseTests
         second.isError.ShouldBeFalse();
         fixture.OpenCount.ShouldBe(2);
         Revision(second).ShouldNotBe(Revision(first));
+    }
+
+    [Fact]
+    public async Task non_reusable_environment_override_reopens_the_solution_on_every_call()
+    {
+        using var fixture = SemanticFixture.Create("OverrideApp");
+        using var daemon = DaemonRuntime.UseExperimentOverride(false);
+        using var open = fixture.OverrideSolutionOpen();
+        // Inject the override through the fingerprint's environment seam; the test process's
+        // own environment is isolated from inherited overrides (WorkspaceEnvironmentIsolation).
+        var environment = Environment.GetEnvironmentVariables()
+            .Cast<DictionaryEntry>()
+            .ToDictionary(
+                entry => (string)entry.Key,
+                entry => entry.Value?.ToString(),
+                StringComparer.Ordinal);
+        environment["GIT_CEILING_DIRECTORIES"] = fixture.Root;
+        using var provider = McpTestHost.CreateProvider(
+            new McpHostOptions(fixture.Root),
+            services => services.AddSingleton<IWorkspaceInputFingerprint>(sp => new WorkspaceInputFingerprint(
+                sp.GetRequiredService<IWorkspaceEnvironmentIdentity>(),
+                sp.GetRequiredService<IWorkspaceLoadConfiguration>(),
+                environment.GetValueOrDefault,
+                () => MsBuildBootstrap.GetRegisteredSdkIdentity()?.MSBuildPath,
+                () => environment)));
+        var tools = provider.GetRequiredService<ToolRegistry>();
+
+        var first = await InvokeAsync(tools, "search_symbols", new
+        {
+            query = "Widget",
+            solution = fixture.SolutionPath
+        });
+        var second = await InvokeAsync(tools, "search_symbols", new
+        {
+            query = "Widget",
+            solution = fixture.SolutionPath
+        });
+
+        first.isError.ShouldBeFalse();
+        second.isError.ShouldBeFalse();
+        fixture.OpenCount.ShouldBe(2);
     }
 
     [Fact]
