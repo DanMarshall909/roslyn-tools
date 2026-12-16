@@ -1,11 +1,8 @@
-using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FindSymbols;
-using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
-using Microsoft.CodeAnalysis.Text;
 
 namespace RoslynTools.Core;
 
@@ -36,19 +33,27 @@ internal sealed class StaticDependencyIntroductionClosure
     internal void RecordSelectedCalls(IEnumerable<SyntaxAnnotation> annotations) =>
         _selectedCallAnnotations.AddRange(annotations);
 
-    internal static string? SelectedReceiverUnsupportedReason(IInvocationOperation call, SemanticModel model,
-        CancellationToken cancellationToken)
+    // The rewrite introduces this even when the original static call has no
+    // consumer receiver. Follow operations so implicit query functions count,
+    // while eagerly evaluated query sources remain outside those functions.
+    internal static string? DeferredReceiverUnsupportedReason(IInvocationOperation call)
     {
-        // The rewrite introduces this even when the original static call has no
-        // consumer receiver. Follow operations so implicit query functions count,
-        // while eagerly evaluated query sources remain outside those functions.
-        IOperation body = call;
         for (var parent = call.Parent; parent is not null; parent = parent.Parent)
         {
             if (parent is IAnonymousFunctionOperation or ILocalFunctionOperation)
                 return "The selected replacement would capture the consumer instance in a deferred function; move the selected call outside deferred functions.";
-            body = parent;
         }
+        return null;
+    }
+
+    internal static string? SelectedReceiverUnsupportedReason(IInvocationOperation call, SemanticModel model,
+        CancellationToken cancellationToken)
+    {
+        if (DeferredReceiverUnsupportedReason(call) is { } deferred)
+            return deferred;
+        IOperation body = call;
+        while (body.Parent is { } parent)
+            body = parent;
         if (model.GetEnclosingSymbol(call.Syntax.SpanStart, cancellationToken) is IMethodSymbol method
             && (method.IsAsync || IsIterator(body, method, model, cancellationToken)))
             return "The selected replacement would retain the consumer instance in an async or iterator state machine; move the selected call to an ordinary synchronous member.";
@@ -163,19 +168,9 @@ internal sealed class StaticDependencyIntroductionClosure
                             "Reflection or runtime activation prevents a complete static constructor closure."));
                 }
                 // Inactive #if text is not compiled here, so no check above sees what another
-                // configuration constructs or which caller lines it records. Text in a document
-                // that declares the consumer is refused; elsewhere, text that names it.
-                var declaresConsumer = type.DeclaringSyntaxReferences.Any(reference =>
-                    string.Equals(reference.SyntaxTree.FilePath, document.FilePath, StringComparison.Ordinal));
-                foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true)
-                             .Where(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia)))
-                {
-                    if (declaresConsumer)
-                        blockers.Add(BlockAt("conditional-compilation", document, trivia.SpanStart,
-                            "Inactive conditional text in a consumer document can record caller information that the inserted field moves."));
-                    else
-                        disabled.Add((document, trivia));
-                }
+                // configuration constructs, or whom it lets construct the consumer.
+                disabled.AddRange(root.DescendantTrivia(descendIntoTrivia: true)
+                    .Where(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia)).Select(trivia => (document, trivia)));
                 // An authored interceptor names a source position, which the inserted field and
                 // assignment can move. A generated interceptor whose location moves changes generator
                 // output, which the generated-drift check refuses.
@@ -229,9 +224,13 @@ internal sealed class StaticDependencyIntroductionClosure
 
         foreach (var (document, trivia) in disabled)
         {
-            if (NamesConsumer(trivia, type.Name))
-                blockers.Add(BlockAt("conditional-compilation", document, trivia.SpanStart,
+            if (Names(trivia, type.Name))
+                blockers.Add(BlockAt(StaticDependencyConditionalCompilation.Kind, document, trivia.SpanStart,
                     "Inactive conditional text names the consumer; another configuration can construct or activate it outside the closure."));
+            else if (Names(trivia, "InterceptsLocation", "InterceptsLocationAttribute")
+                || document.Project.Id == _preparation.Project.Id && Names(trivia, "InternalsVisibleTo", "InternalsVisibleToAttribute"))
+                blockers.Add(BlockAt(StaticDependencyConditionalCompilation.Kind, document, trivia.SpanStart,
+                    "Inactive conditional text names InternalsVisibleTo or InterceptsLocation; another configuration can let a friend assembly construct the consumer, or intercept a call at a position that moves."));
         }
 
         // Type references account for contexts that are not object-creation operations:
@@ -602,34 +601,8 @@ internal sealed class StaticDependencyIntroductionClosure
                         "Candidate reader field may only be assigned by the root's first statement or receive the exact mapped target call at a selected site."));
             }
         }
-        foreach (var id in candidate.GetChanges(_preparation.Original).GetProjectChanges()
-                     .SelectMany(change => change.GetChangedDocuments()))
-        {
-            var originalDocument = _preparation.Original.GetDocument(id)!;
-            var candidateDocument = candidate.GetDocument(id)!;
-            // Another configuration compiles different text of a changed document: it can run
-            // caller information that the edit moves, or drop an inserted member with its region.
-            var originalRoot = (await originalDocument.GetSyntaxRootAsync(cancellationToken))!;
-            foreach (var directive in originalRoot.DescendantTrivia(descendIntoTrivia: true)
-                         .Where(trivia => trivia.IsKind(SyntaxKind.IfDirectiveTrivia)))
-                blockers.Add(BlockAt("conditional-compilation", originalDocument, directive.SpanStart,
-                    "A changed document compiles differently under other preprocessor symbols, which this configuration cannot verify."));
-            if (!await RendersAsVerifiedAsync(candidateDocument, cancellationToken))
-                blockers.Add(BlockAt("rendering", originalDocument, 0,
-                    "Candidate document text must parse back to the verified syntax tree; a directive beside an edited list can move."));
-            if (await FirstChangedDefaultAsync(originalDocument, candidateDocument, cancellationToken)
-                is { } changedDefault)
-                blockers.Add(BlockAt("compiler-defaults", originalDocument, changedDefault,
-                    "Candidate document must preserve compiler-supplied invocation and object-creation argument values."));
-            if (await FirstChangedGeneratedInvocationAsync(originalDocument, candidateDocument, cancellationToken)
-                is { } changedInvocation)
-                blockers.Add(BlockAt("compiler-invocations", originalDocument, changedInvocation,
-                    "Candidate document must preserve bound compiler-generated invocations and their arguments."));
-            foreach (var (code, start) in await HiddenCallerInformationAsync(originalDocument, cancellationToken))
-                blockers.Add(BlockAt(code, originalDocument, start, code == "compiler-pattern"
-                    ? "Candidate document cannot prove unchanged caller information for a list or slice pattern whose indexer takes it: Roslyn does not expose those compiler-supplied values."
-                    : "Candidate document cannot prove unchanged caller information for a collection whose Add or spread enumeration methods take it: Roslyn does not expose those compiler-supplied values."));
-        }
+        foreach (var finding in await StaticDependencyChangedDocuments.FindAsync(_preparation.Original, candidate, cancellationToken))
+            blockers.Add(Block(finding.Code, finding.Message));
         if (blockers.Count != 0)
             return ([], blockers);
         foreach (var creation in _creations)
@@ -675,7 +648,7 @@ internal sealed class StaticDependencyIntroductionClosure
         var before = original.DescendantNodes().OfType<InvocationExpressionSyntax>().ToArray();
         var after = candidate.Statements.Skip(addedFirstStatement ? 1 : 0)
             .SelectMany(statement => statement.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()).ToArray();
-        return FirstDifference(before, after, (first, second) =>
+        return StaticDependencyChangedDocuments.FirstDifference(before, after, (first, second) =>
         {
             var originalOperation = originalModel.GetOperation(first, cancellationToken);
             var candidateOperation = candidateModel.GetOperation(second, cancellationToken);
@@ -794,200 +767,6 @@ internal sealed class StaticDependencyIntroductionClosure
                 ? SameOuterExpression(pair.First.AsNode()!, pair.Second.AsNode()!, originalModel,
                     candidateModel, cancellationToken)
                 : pair.First.AsToken().ToFullString() == pair.Second.AsToken().ToFullString()));
-    }
-
-    // Returns the original-document offset of the first compiler-supplied default argument whose
-    // bound value differs in the candidate, or null when every one is preserved.
-    private static async Task<int?> FirstChangedDefaultAsync(Document original, Document candidate,
-        CancellationToken cancellationToken)
-    {
-        var originalRoot = (await original.GetSyntaxRootAsync(cancellationToken))!;
-        var candidateRoot = (await candidate.GetSyntaxRootAsync(cancellationToken))!;
-        var originalModel = (await original.GetSemanticModelAsync(cancellationToken))!;
-        var candidateModel = (await candidate.GetSemanticModelAsync(cancellationToken))!;
-        var before = OmittedDefaults(originalRoot, originalModel, cancellationToken);
-        var after = OmittedDefaults(candidateRoot, candidateModel, cancellationToken);
-        return FirstDifference(before, after,
-            (first, second) => StaticDependencyMappingSemantics.SameArgumentBinding(first, second, compareSyntax: false),
-            argument => (argument.Parent ?? argument).Syntax.SpanStart);
-
-        static IArgumentOperation[] OmittedDefaults(SyntaxNode root, SemanticModel model,
-            CancellationToken cancellationToken) => root.DescendantNodesAndSelf()
-            .Select(node => model.GetOperation(node, cancellationToken))
-            .Where(operation => operation is { Parent: null }).Distinct()
-            .SelectMany(operation => operation!.DescendantsAndSelf())
-            .OfType<IArgumentOperation>()
-            .Where(argument => argument.IsImplicit && argument.ArgumentKind == ArgumentKind.DefaultValue)
-            .ToArray();
-    }
-
-    // Returns the original-document offset of the first compiler-generated invocation (such as a
-    // using declaration's Dispose) whose target or default arguments differ in the candidate.
-    private static async Task<int?> FirstChangedGeneratedInvocationAsync(Document original, Document candidate,
-        CancellationToken cancellationToken)
-    {
-        var originalRoot = (await original.GetSyntaxRootAsync(cancellationToken))!;
-        var candidateRoot = (await candidate.GetSyntaxRootAsync(cancellationToken))!;
-        var originalModel = (await original.GetSemanticModelAsync(cancellationToken))!;
-        var candidateModel = (await candidate.GetSemanticModelAsync(cancellationToken))!;
-        var before = BoundImplicitInvocations(originalRoot, originalModel, cancellationToken);
-        var after = BoundImplicitInvocations(candidateRoot, candidateModel, cancellationToken);
-        return FirstDifference(before, after, (first, second) =>
-                SameSymbol(first.TargetMethod, second.TargetMethod)
-                && first.Arguments.Length == second.Arguments.Length
-                && SameGeneratedDefaultArguments(first, second),
-            invocation => invocation.Syntax.SpanStart);
-
-        static bool SameGeneratedDefaultArguments(IInvocationOperation original, IInvocationOperation candidate)
-        {
-            var beforeDefaults = original.Arguments.Where(argument => argument.IsImplicit
-                && argument.ArgumentKind == ArgumentKind.DefaultValue).ToArray();
-            var afterDefaults = candidate.Arguments.Where(argument => argument.IsImplicit
-                && argument.ArgumentKind == ArgumentKind.DefaultValue).ToArray();
-            return beforeDefaults.Length == afterDefaults.Length
-                && beforeDefaults.Zip(afterDefaults).All(pair =>
-                    StaticDependencyMappingSemantics.SameArgumentBinding(pair.First, pair.Second,
-                        compareSyntax: false));
-        }
-
-        static IInvocationOperation[] BoundImplicitInvocations(SyntaxNode root, SemanticModel model,
-            CancellationToken cancellationToken)
-        {
-            var invocations = new List<IInvocationOperation>();
-            foreach (var operation in root.DescendantNodesAndSelf()
-                         .Select(node => model.GetOperation(node, cancellationToken))
-                         .Where(operation => operation is { Parent: null }).Distinct()
-                         .Where(operation => operation is IBlockOperation or IConstructorBodyOperation
-                             or IMethodBodyOperation or IFieldInitializerOperation or IPropertyInitializerOperation
-                             or IParameterInitializerOperation or IAttributeOperation))
-            {
-                VisitGraph(ControlFlowGraph.Create(operation!.Syntax, model, cancellationToken)!);
-            }
-            return invocations.ToArray();
-
-            void VisitGraph(ControlFlowGraph graph)
-            {
-                foreach (var block in graph.Blocks)
-                {
-                    foreach (var operation in block.Operations)
-                        VisitOperation(graph, operation);
-                    if (block.BranchValue is { } branch)
-                        VisitOperation(graph, branch);
-                }
-                foreach (var localFunction in graph.LocalFunctions)
-                    VisitGraph(graph.GetLocalFunctionControlFlowGraph(localFunction, cancellationToken));
-            }
-
-            void VisitOperation(ControlFlowGraph graph, IOperation operation)
-            {
-                foreach (var nested in operation.DescendantsAndSelf())
-                {
-                    if (nested is IInvocationOperation { IsImplicit: true } invocation)
-                        invocations.Add(invocation);
-                    if (nested is IFlowAnonymousFunctionOperation anonymous)
-                        VisitGraph(graph.GetAnonymousFunctionControlFlowGraph(anonymous, cancellationToken));
-                }
-            }
-        }
-    }
-
-    // IOperation exposes the arguments of a collection expression's constructor or static builder,
-    // so the default-value check compares their caller information. It hides the Add call each
-    // element lowers to, including in an implicit params collection, so refuse every collection in
-    // a changed document whose Add candidates take caller information. The compiler builds arrays,
-    // spans and interface targets itself; it calls Add on any other target. Lookup on a type
-    // parameter searches its constraints. A spread element hides its enumeration in the same way,
-    // and a list or slice pattern names its indexer but hides the indexer's arguments.
-    private static async Task<(string Code, int SpanStart)[]> HiddenCallerInformationAsync(Document document,
-        CancellationToken cancellationToken)
-    {
-        var root = (await document.GetSyntaxRootAsync(cancellationToken))!;
-        var model = (await document.GetSemanticModelAsync(cancellationToken))!;
-        return root.DescendantNodesAndSelf()
-            .Select(node => model.GetOperation(node, cancellationToken))
-            .Where(operation => operation is { Parent: null }).Distinct()
-            .SelectMany(operation => operation!.DescendantsAndSelf())
-            .Select(operation => (Code: HiddenCallCode(operation, model), operation.Syntax.SpanStart))
-            .Where(site => site.Code is not null)
-            .Select(site => (Code: site.Code!, site.SpanStart))
-            .Distinct().OrderBy(site => site.SpanStart).ToArray();
-
-        static string? HiddenCallCode(IOperation operation, SemanticModel model) => operation switch
-        {
-            ICollectionExpressionOperation collection when AddsWithCallerInformation(collection, model) => "compiler-collection",
-            ISpreadOperation spread when EnumeratesWithCallerInformation(spread, model) => "compiler-collection",
-            IListPatternOperation { IndexerSymbol: IPropertySymbol indexer } when HasCallerInformation(indexer.Parameters) => "compiler-pattern",
-            ISlicePatternOperation { SliceSymbol: IPropertySymbol indexer } when HasCallerInformation(indexer.Parameters) => "compiler-pattern",
-            _ => null
-        };
-
-        static bool AddsWithCallerInformation(ICollectionExpressionOperation collection, SemanticModel model) =>
-            collection.ConstructMethod is not { IsStatic: true }
-            && collection.Type is { } type && CallsAdd(type)
-            && TakesCallerInformation(model, collection, type, "Add");
-
-        // C# allows optional parameters only on an extension GetEnumerator and on the Dispose
-        // method of a ref struct enumerator.
-        static bool EnumeratesWithCallerInformation(ISpreadOperation spread, SemanticModel model) =>
-            spread.Operand.Type is { } source
-            && (TakesCallerInformation(model, spread, source, "GetEnumerator")
-                || model.LookupSymbols(spread.Syntax.SpanStart, source, "GetEnumerator", includeReducedExtensionMethods: true)
-                    .OfType<IMethodSymbol>().Any(method => TakesCallerInformation(model, spread, method.ReturnType, "Dispose")));
-
-        static bool TakesCallerInformation(SemanticModel model, IOperation operation, ITypeSymbol type, string method) =>
-            model.LookupSymbols(operation.Syntax.SpanStart, type, method, includeReducedExtensionMethods: true)
-                .OfType<IMethodSymbol>().Any(candidate => HasCallerInformation(candidate.Parameters));
-
-        static bool CallsAdd(ITypeSymbol type) => type switch
-        {
-            ITypeParameterSymbol => true,
-            INamedTypeSymbol { TypeKind: TypeKind.Interface } => false,
-            INamedTypeSymbol named => named.OriginalDefinition.ToDisplayString() is not ("System.Span<T>"
-                or "System.ReadOnlySpan<T>"),
-            _ => false
-        };
-
-        static bool HasCallerInformation(ImmutableArray<IParameterSymbol> parameters) => parameters.Any(parameter =>
-            parameter.GetAttributes().Any(attribute => attribute.AttributeClass is
-            {
-                Name: "CallerLineNumberAttribute" or "CallerFilePathAttribute" or "CallerMemberNameAttribute"
-                    or "CallerArgumentExpressionAttribute"
-            } attributeClass
-                && attributeClass.ContainingNamespace.ToDisplayString() == "System.Runtime.CompilerServices"));
-    }
-
-    // Hosts publish document text, not the verified tree, so the text must parse back to that tree.
-    private static async Task<bool> RendersAsVerifiedAsync(Document document, CancellationToken cancellationToken)
-    {
-        var tree = (await document.GetSyntaxTreeAsync(cancellationToken))!;
-        var text = await document.GetTextAsync(cancellationToken);
-        var reparsed = CSharpSyntaxTree.ParseText(text, (CSharpParseOptions)tree.Options, tree.FilePath,
-            cancellationToken);
-        // SyntaxNode.IsEquivalentTo also compares how a list is stored, which differs between the
-        // parser and a rewritten tree for the same one-statement block. Both trees print the same
-        // text, so each node's, token's and directive's kind and span identify it.
-        return !reparsed.GetDiagnostics(cancellationToken).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            && Shape(await reparsed.GetRootAsync(cancellationToken)).SequenceEqual(Shape(await tree.GetRootAsync(cancellationToken)));
-
-        static IEnumerable<(int Kind, TextSpan Span)> Shape(SyntaxNode root) =>
-            root.DescendantNodesAndTokensAndSelf().Select(item => (item.RawKind, item.Span))
-                .Concat(root.DescendantTrivia().Where(trivia => trivia.IsDirective).Select(trivia => (trivia.RawKind, trivia.Span)));
-    }
-
-    // Anchors at the first differing original item, then at the first unmatched one, else at the
-    // given offset when the candidate only adds items.
-    private static int? FirstDifference<T>(IReadOnlyList<T> before, IReadOnlyList<T> after, Func<T, T, bool> same,
-        Func<T, int> anchor, int added = 0)
-    {
-        var shared = Math.Min(before.Count, after.Count);
-        for (var index = 0; index < shared; index++)
-        {
-            if (!same(before[index], after[index]))
-                return anchor(before[index]);
-        }
-        if (before.Count == after.Count)
-            return null;
-        return before.Count > shared ? anchor(before[shared]) : added;
     }
 
     private bool HasUniquePath(Document document) => document.FilePath is { } path && Path.IsPathFullyQualified(path)
@@ -1109,20 +888,24 @@ internal sealed class StaticDependencyIntroductionClosure
         return names;
     }
 
-    // Disabled text is not parsed, so it is lexed here. An identifier that names the consumer counts,
-    // and so does a string that contains its name, as a by-name activation would. An active alias
-    // of the consumer is already a refused type use.
-    private static bool NamesConsumer(SyntaxTrivia trivia, string name) =>
-        SyntaxFactory.ParseTokens(trivia.ToString()).Any(token => token.IsKind(SyntaxKind.IdentifierToken)
-            ? token.ValueText == name
+    // An identifier that is the name counts, and so does a string that contains it, as a by-name
+    // activation would. An active alias of the consumer is already a refused type use.
+    private static bool Names(SyntaxTrivia disabled, params string[] names) =>
+        StaticDependencyConditionalCompilation.DisabledTokens(disabled).Any(token => token.IsKind(SyntaxKind.IdentifierToken)
+            ? names.Contains(token.ValueText)
             : token.Kind() is SyntaxKind.StringLiteralToken or SyntaxKind.Utf8StringLiteralToken
                 or SyntaxKind.SingleLineRawStringLiteralToken or SyntaxKind.MultiLineRawStringLiteralToken
                 or SyntaxKind.Utf8SingleLineRawStringLiteralToken or SyntaxKind.Utf8MultiLineRawStringLiteralToken
                 or SyntaxKind.InterpolatedStringToken or SyntaxKind.InterpolatedStringTextToken
-            && token.Text.Contains(name, StringComparison.Ordinal));
+            && names.Any(name => token.ValueText.Contains(name, StringComparison.Ordinal) || token.Text.Contains(name, StringComparison.Ordinal)));
 
-    private static bool IsReflectionType(INamedTypeSymbol? type) => type is not null
-        && type.ContainingNamespace.ToDisplayString().StartsWith("System.Reflection", StringComparison.Ordinal);
+    // System.Reflection.Metadata and System.Reflection.PortableExecutable read assembly files as
+    // data. They construct nothing, and their members share names such as Parent and ToArray with
+    // ordinary types, which would refuse ordinary late-bound calls.
+    private static bool IsReflectionType(INamedTypeSymbol? type) => type?.ContainingNamespace.ToDisplayString() is { } space
+        && (space + ".").StartsWith("System.Reflection.", StringComparison.Ordinal)
+        && !(space + ".").StartsWith("System.Reflection.Metadata.", StringComparison.Ordinal)
+        && !(space + ".").StartsWith("System.Reflection.PortableExecutable.", StringComparison.Ordinal);
 
     private static bool YieldsReflection(ITypeSymbol type) => type switch
     {

@@ -130,6 +130,15 @@ internal sealed class StaticDependencyIntroductionService : IRtService
                 ? StaticDependencyPlanStatus.Blocked : StaticDependencyPlanStatus.NoOp);
         }
 
+        void FindingBlocks(IEnumerable<StaticDependencyFinding> findings)
+        {
+            foreach (var finding in findings.DistinctBy(finding => finding.Code))
+                Block(finding.Code, finding.Message);
+        }
+
+        var conditional = await StaticDependencyConditionalCompilation.FindAsync(preparation.Project, preparation.Type, source!, target!,
+            receiverType, selected, cancellationToken);
+
         var introduced = solution;
         IReadOnlyList<StaticDependencyReference> moved = selected;
         StaticDependencyIntroductionClosure? closure = null;
@@ -159,6 +168,7 @@ internal sealed class StaticDependencyIntroductionService : IRtService
             if (sites.Any(site => site.Disposition == StaticDependencySiteDisposition.Blocked))
                 return Empty(StaticDependencyPlanStatus.Blocked);
             closure = new StaticDependencyIntroductionClosure(preparation, request, receiverType!);
+            FindingBlocks(conditional);
             sites.AddRange(await closure.AnalyzeAsync(callers, cancellationToken));
             if (sites.Any(site => site.Disposition == StaticDependencySiteDisposition.Blocked))
                 return Empty(StaticDependencyPlanStatus.Blocked);
@@ -184,6 +194,11 @@ internal sealed class StaticDependencyIntroductionService : IRtService
             }
             moved = movedEntries;
         }
+        else if (conditional.Count != 0)
+        {
+            FindingBlocks(conditional);
+            return Empty(StaticDependencyPlanStatus.Blocked);
+        }
         var candidateCompilation = (await introduced.GetProject(preparation.Project.Id)!.GetCompilationAsync(cancellationToken))!;
         var fields = DocumentationCommentId.GetSymbolsForDeclarationId(mapping.ReceiverFieldDocumentationId, candidateCompilation)
             .OfType<IFieldSymbol>().ToArray();
@@ -203,6 +218,10 @@ internal sealed class StaticDependencyIntroductionService : IRtService
             var (closureChanges, closureBlockers) = await closure.VerifyAsync(candidate, cancellationToken);
             finalClosure.AddRange(closureChanges);
             sites.AddRange(closureBlockers);
+        }
+        else
+        {
+            FindingBlocks(await StaticDependencyChangedDocuments.FindAsync(solution, candidate, cancellationToken));
         }
         sites.AddRange(await preparation.VerifyAsync(candidate, cancellationToken));
         if (sites.Any(site => site.Disposition == StaticDependencySiteDisposition.Blocked))

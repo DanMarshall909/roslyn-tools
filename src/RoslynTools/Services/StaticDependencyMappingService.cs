@@ -126,7 +126,8 @@ internal sealed class StaticDependencyMappingService : IRtService
             }
 
             var reason = problems.Count > 0 ? string.Join("; ", problems)
-                : StaticDependencyMappingInventory.UnsupportedReason(entry);
+                : StaticDependencyMappingInventory.UnsupportedReason(entry)
+                    ?? StaticDependencyIntroductionClosure.DeferredReceiverUnsupportedReason(entry.Operation!);
             if (reason is null && entry.Reference.DescendantNodes().Any(selectedNodes.Contains))
                 reason = "Nested selected invocations require an argument rewrite, which is unsupported; select independent invocation sites.";
             var path = entry.Document.FilePath;
@@ -149,6 +150,20 @@ internal sealed class StaticDependencyMappingService : IRtService
         if (selected.Length == 0)
             return Empty(StaticDependencyPlanStatus.NoOp);
 
+        void FindingBlocks(IEnumerable<StaticDependencyFinding> findings)
+        {
+            foreach (var finding in findings.DistinctBy(finding => finding.Code))
+                SelectionBlock(finding.Code, finding.Message);
+        }
+
+        FindingBlocks(await StaticDependencyConditionalCompilation.FindAsync(project, types[0], source, target!,
+            receiver!.Type, selected, cancellationToken));
+        if (sites.Any(site => site.Disposition == StaticDependencySiteDisposition.Blocked))
+        {
+            RefuseEligible(sites, selectedIds);
+            return Empty(StaticDependencyPlanStatus.Blocked);
+        }
+
         var (candidate, bindingBlockers) = await RewriteAsync(solution, selected, mapping, receiver!, target!, cancellationToken);
         foreach (var blocker in bindingBlockers)
             sites[sites.FindIndex(site => site.Id == blocker.Id)] = blocker;
@@ -166,6 +181,7 @@ internal sealed class StaticDependencyMappingService : IRtService
                 SelectionBlock("compilation:" + candidateProject.FilePath,
                     $"Candidate compilation failed for '{candidateProject.FilePath}': " + (errors is null ? "no compilation" : string.Join("; ", errors)));
         }
+        FindingBlocks(await StaticDependencyChangedDocuments.FindAsync(solution, candidate, cancellationToken));
         CheckFingerprint(await SolutionRevision.ComputeAsync(solution, cancellationToken), fingerprint);
         if (sites.Any(site => site.Disposition == StaticDependencySiteDisposition.Blocked))
         {

@@ -275,11 +275,19 @@ public sealed class StaticDependencyMappingSafetyTests
             + "public static class Log { [System.Diagnostics.Conditional(\"NEVER\")] public static void Note(string text) { } }";
         using var fixture = await CreateAsync(members, declarations, sourceId: sourceId,
             targetId: "M:Fixture.IReader.Note(System.String)");
-        var method = ResolveMethod(fixture.Compilation, sourceId);
-        (method.GetAttributes().Any(attribute => attribute.AttributeClass?.Name == "ConditionalAttribute")
-            || method.IsPartialDefinition && method.PartialImplementationPart is null).ShouldBeTrue(name);
+        // The refusal is only justified if the compiler really drops the call and its argument.
+        var call = members.Contains("Log.Note", StringComparison.Ordinal) ? "Log.Note" : "Note";
+        var witness = fixture.Solution.WithProjectName(fixture.Solution.ProjectIds.Single(), StaticDependencyReuseFixture.ProjectName).AddDocument(DocumentId.CreateNewId(fixture.Solution.ProjectIds.Single()), "Witness.cs",
+            "namespace Fixture;\ninternal static class Probe { internal static int Run() => Consumer.Witness(); }\n"
+            + "public partial class Consumer\n{\n    private static int s_evaluated;\n"
+            + "    internal static int Witness() { " + call + "(Evaluate()); return s_evaluated; }\n"
+            + "    private static string Evaluate() { s_evaluated++; return \"evaluated\"; }\n}\n");
+        (await StaticDependencyMappingIntroductionConstructorChainTests.RunProbeAsync(witness)).ShouldBe(0, name);
 
-        await AssertBlockedAsync(fixture.Solution, fixture.Request, "omit");
+        var plan = await AssertBlockedAsync(fixture.Solution, fixture.Request, "omit");
+
+        plan.Sites.ShouldContain(site => site.Code == "selection.mapping"
+            && site.Message.Contains("Source calls the compiler can omit", StringComparison.Ordinal), name);
         await AssertWorkspaceUnchangedAsync(fixture);
     }
 

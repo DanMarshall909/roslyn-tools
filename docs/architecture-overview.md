@@ -95,18 +95,24 @@ declarations in deterministic `(FilePath, SpanStart)` order and checking name
 collisions and escapes across every part and constructor, while forwarding the
 appended dependency parameter through each `: this(...)` initializer and
 introducing the field and assignment solely on the root constructor.
-Changed compiler-supplied values (caller information and generated invocations)
+The mapping service, existing-field reuse and introduction share the checks that
+binding the selected calls cannot cover. Changed compiler-supplied values (caller
+information and generated invocations)
 and published text that does not parse back to the verified tree refuse the
 candidate. So does any collection, spread element, or list or slice pattern in a
 changed document whose hidden calls take caller information, even when the
-values would not move, because Roslyn does not expose them. Source-visible
+values would not move, because Roslyn does not expose them. A plan is verified in
+one configuration, so `#if` directives refuse in changed documents, in documents
+that declare the types involved, and wherever they can add a type or global using
+that rebinds a selected call. Source and target methods whose calls the compiler
+can omit (`[Conditional]`, inherited or direct, or partial without an
+implementation) are never mapped, and neither are calls in deferred functions. For
+introduction, source-visible
 reflection that could reach a constructor refuses too, including late-bound
 `dynamic` members and `Expression` factories that bind members by name;
 activation inside referenced libraries is outside this check (see ADR-0107).
-Inactive `#if` text that this configuration does not compile refuses when it is
-in a consumer document or names the consumer, and so does any changed document
-with an `#if` directive. Source methods whose calls the compiler can omit
-(`[Conditional]` or partial without an implementation) are never mapped.
+Inactive `#if` text that names the consumer, a friend assembly or an interceptor
+refuses introduction too.
 It rejects a selected class's own destructor/finalizer before candidate
 construction because runtime finalization cannot be confined to the declared
 dependency lifetime; it makes no general finalizer or runtime lifetime proof.

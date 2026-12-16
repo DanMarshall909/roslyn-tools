@@ -2,13 +2,13 @@ using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.Text;
 using RoslynTools.Core;
 using RoslynTools.Services;
 using RoslynTools.Tests.Infrastructure;
 using Shouldly;
 using static RoslynTools.Tests.Mutation.StaticDependencyMappingIntroductionConstructorChainTests;
+using static RoslynTools.Tests.Mutation.StaticDependencyRuntimeComparison;
 
 namespace RoslynTools.Tests.Mutation;
 
@@ -110,34 +110,103 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
         "internal static void Go(System.Reflection.Assembly source, System.Reflection.ModuleResolveEventHandler handler) { source.ModuleResolve += handler; }", "ModuleResolve +=")]
     // A late-bound member binds at run time to whatever its receiver holds, here a Type.
     [InlineData("assembly reached through a dynamic type",
-        "internal static object Go() { dynamic type = typeof(Scanner); return type.Assembly.CreateInstance(\"Fixture.Consumer\"); }", "Assembly.CreateInstance")]
+        "internal static object Go() { dynamic type = typeof(Scanner); return type.Assembly.CreateInstance(\"Fixture.Consumer\"); }", "Assembly.CreateInstance",
+        "Scanner.Go()", "activation")]
     [InlineData("type reached through dynamic GetType",
-        "internal static object Go(object value) => ((dynamic)value).GetType().Assembly;", "Assembly;")]
+        "internal static object Go(object value) => ((dynamic)value).GetType().Assembly;", "Assembly;",
+        "Scanner.Go(new object())", "assembly")]
     [InlineData("assembly reached through a conditional dynamic access",
-        "internal static object? Go(object value) => ((dynamic)value)?.Assembly;", "Assembly;")]
+        "internal static object? Go(object value) => ((dynamic)value)?.Assembly;", "Assembly;",
+        "Scanner.Go(typeof(RunProbe))", "assembly")]
     [InlineData("method reached through a dynamic delegate",
-        "internal static object Go(System.Func<int> make) => ((dynamic)make).Method;", "Method;")]
+        "internal static object Go(System.Func<int> make) => ((dynamic)make).Method;", "Method;",
+        "Scanner.Go(() => 1)", "method")]
     // Expression trees and the runtime binder bind members by name when the tree or call site runs.
     [InlineData("expression property bound by name",
-        "internal static object Go() => System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(typeof(Scanner)), \"Assembly\");", "Property(")]
+        "internal static object Go() => System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Constant(typeof(Scanner)), \"Assembly\");", "Property(",
+        "Value(Scanner.Go())", "assembly")]
     [InlineData("expression call bound by name",
-        "internal static object Go(System.Linq.Expressions.Expression assembly) => System.Linq.Expressions.Expression.Call(assembly, \"CreateInstance\", null, System.Linq.Expressions.Expression.Constant(\"Fixture.Consumer\"));", "Call(")]
+        "internal static object Go(System.Linq.Expressions.Expression assembly) => System.Linq.Expressions.Expression.Call(assembly, \"CreateInstance\", null, System.Linq.Expressions.Expression.Constant(\"Fixture.Consumer\"));", "Call(",
+        "Value(Scanner.Go(System.Linq.Expressions.Expression.Constant(typeof(RunProbe).Assembly)))", "activation")]
     [InlineData("expression field bound by name",
-        "internal static object Go(System.Linq.Expressions.Expression value) => System.Linq.Expressions.Expression.Field(value, \"Value\");", "Field(")]
+        "internal static object Go(System.Linq.Expressions.Expression value) => System.Linq.Expressions.Expression.Field(value, \"Value\");", "Field(",
+        "Value(Scanner.Go(System.Linq.Expressions.Expression.Constant(new System.Runtime.CompilerServices.StrongBox<System.Type>(typeof(RunProbe)))))", "type")]
     [InlineData("expression member bound by name",
-        "internal static object Go(System.Linq.Expressions.Expression type) => System.Linq.Expressions.Expression.PropertyOrField(type, \"Assembly\");", "PropertyOrField(")]
+        "internal static object Go(System.Linq.Expressions.Expression type) => System.Linq.Expressions.Expression.PropertyOrField(type, \"Assembly\");", "PropertyOrField(",
+        "Value(Scanner.Go(System.Linq.Expressions.Expression.Constant(typeof(RunProbe))))", "assembly")]
     [InlineData("runtime binder constructing a call site",
-        "internal static object Go() => Microsoft.CSharp.RuntimeBinder.Binder.InvokeConstructor(Microsoft.CSharp.RuntimeBinder.CSharpBinderFlags.None, typeof(Scanner), null);", "InvokeConstructor(")]
-    public async Task refuses_source_visible_runtime_activation(string name, string member, string anchor)
+        "internal static System.Runtime.CompilerServices.CallSiteBinder Go(Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo[] arguments) => Microsoft.CSharp.RuntimeBinder.Binder.InvokeConstructor(Microsoft.CSharp.RuntimeBinder.CSharpBinderFlags.None, typeof(Scanner), arguments);", "InvokeConstructor(",
+        "Constructed(Scanner.Go(new[] { Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo.Create(Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfoFlags.IsStaticType | Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfoFlags.UseCompileTimeType, null), Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo.Create(Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfoFlags.UseCompileTimeType, null) }))", "consumer")]
+    public async Task refuses_source_visible_runtime_activation(string name, string member, string anchor,
+        string? reach = null, string? reached = null)
     {
         var source = ScannerHead + "    " + member + "\n}\n";
         using var fixture = await CreateAsync(Override("Scanner.cs", source), dynamicBinder: true);
+        // No symbol shows what a late-bound name reaches, so those rows run it.
+        if (reach is not null)
+            (await OutcomeAsync(fixture.Solution, ReachProbe.Replace("%REACH%", reach, StringComparison.Ordinal))).ShouldBe(reached, name);
 
         var plan = await PrepareAsync(fixture);
 
         await AssertRefusedAsync(fixture, plan, ["introduction.reflection"], name);
         plan.Sites.ShouldContain(site => site.Code ==
             $"introduction.reflection:{fixture.PathFor("Scanner.cs")}:{source.IndexOf(anchor, StringComparison.Ordinal)}", name);
+    }
+
+    // Names what an expression reaches at run time. Activation by name fails here only because the
+    // consumer's constructors are not public; it has then already looked for one.
+    private const string ReachProbe = """
+        namespace Fixture;
+        internal static class RunProbe
+        {
+            internal static string Run()
+            {
+                try
+                {
+                    return %REACH% switch
+                    {
+                        System.Reflection.Assembly => "assembly",
+                        System.Type => "type",
+                        System.Reflection.MethodInfo => "method",
+                        Consumer => "consumer",
+                        var other => "unexpected: " + other
+                    };
+                }
+                catch (System.Exception error) when (error.GetBaseException() is System.MissingMethodException)
+                {
+                    return "activation";
+                }
+            }
+            private static object? Value(object expression) => System.Linq.Expressions.Expression.Lambda(
+                (System.Linq.Expressions.Expression)expression).Compile().DynamicInvoke();
+            private static object? Constructed(System.Runtime.CompilerServices.CallSiteBinder binder)
+            {
+                var site = System.Runtime.CompilerServices.CallSite<System.Func<System.Runtime.CompilerServices.CallSite,
+                    System.Type, string, object>>.Create(binder);
+                return site.Target(site, typeof(Consumer), System.IO.Path.Combine(@"%DATA%", "data"));
+            }
+        }
+        """;
+
+    // The names a late-bound call can reach come from the references of the project that makes it.
+    [Theory]
+    [InlineData("((dynamic)value).Assembly", true)]
+    [InlineData("((dynamic)value).Replace(\"a\", \"b\")", false)]
+    public async Task judges_late_bound_calls_in_every_project(string call, bool refused)
+    {
+        string Scanner(string space, string body) => "namespace " + space
+            + ";\ninternal static class Scanner { internal static object Go(object value) => " + body + "; }\n";
+        var peer = Scanner("Peer", call);
+        using var fixture = await CreateAsync(Override("Other.cs", Scanner("Fixture", "((dynamic)value).Trim()")), dynamicBinder: true);
+
+        var plan = await PrepareWithPeerAsync(fixture, peer);
+
+        plan.Status.ShouldBe(refused ? StaticDependencyPlanStatus.Blocked : StaticDependencyPlanStatus.Prepared,
+            string.Join("; ", plan.Sites.Select(site => site.Code)));
+        ShouldBlockWith(plan.Sites, refused ? ["introduction.reflection"] : [], call);
+        if (refused)
+            plan.Sites.ShouldContain(site => site.Code ==
+                $"introduction.reflection:{fixture.PathFor("Peer.cs")}:{peer.IndexOf("Assembly", StringComparison.Ordinal)}");
     }
 
     // The framework types below are absent from the fixture's references, so the probes declare them.
@@ -291,6 +360,13 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
             $"introduction.type-use:{fixture.PathFor("Other.cs")}:{source.IndexOf("C);", StringComparison.Ordinal)}").ShouldBe(1);
     }
 
+    // Keeps what a variable argument list carried, so a run can compare it. The field has no initializer,
+    // because that would add a static constructor, which the introduction refuses.
+    internal const string RecordingVariable =
+        "    private static string? s_packed;\n    internal string? Packed() => s_packed;\n    private static void Variable(__arglist)\n    {\n"
+            + "        var items = new System.ArgIterator(__arglist);\n        while (items.GetRemainingCount() > 0)\n"
+            + "            s_packed += System.TypedReference.ToObject(items.GetNextArg()) + \";\";\n    }\n";
+
     [Theory]
     [InlineData("__arglist(1, 2)")]
     [InlineData("__arglist()")]
@@ -302,8 +378,7 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
                 (arguments.Contains("ReadAllText", StringComparison.Ordinal) ? ""
                     : "        var forwarded = System.IO.File.ReadAllText(path);\n        _ = forwarded;\n")
                 + "        Variable(" + arguments + ");", StringComparison.Ordinal)
-            .Replace("    internal Consumer(bool flag)", "    private static void Variable(__arglist) { }\n    internal Consumer(bool flag)",
-                StringComparison.Ordinal);
+            .Replace("    internal Consumer(bool flag)", RecordingVariable + "    internal Consumer(bool flag)", StringComparison.Ordinal);
         forward.ShouldContain("Variable(" + arguments + ");");
         using var fixture = await CreateAsync(Override("Consumer.Forward.cs", forward));
 
@@ -513,28 +588,42 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
         const string interceptor = InterceptorAttribute
             + "namespace Peer { [System.Runtime.CompilerServices.InterceptsLocation(\"x\", 1, 1)] internal sealed class Marked { } }";
         using var fixture = await CreateAsync();
-        using var workspace = StaticDependencyReuseFixture.CreateWorkspace(fixture.Root, fixture.Sources);
-        var selected = workspace.CurrentSolution.Projects.Single();
-        var peer = ProjectId.CreateNewId();
-        var peerPath = fixture.PathFor("Peer.csproj");
-        await File.WriteAllTextAsync(peerPath, "<Project />");
-        await File.WriteAllTextAsync(fixture.PathFor("Peer.cs"), interceptor);
-        workspace.AddProject(ProjectInfo.Create(peer, VersionStamp.Create(), "Peer", "Peer", LanguageNames.CSharp,
-            filePath: peerPath, compilationOptions: selected.CompilationOptions, parseOptions: selected.ParseOptions,
-            metadataReferences: selected.MetadataReferences));
-        workspace.AddDocument(DocumentInfo.Create(DocumentId.CreateNewId(peer), "Peer.cs",
-            loader: TextLoader.From(TextAndVersion.Create(SourceText.From(interceptor), VersionStamp.Create())),
-            filePath: fixture.PathFor("Peer.cs")));
-        var solution = workspace.CurrentSolution;
-        await StaticDependencyReuseFixture.AssertCompilesAsync(solution);
-        await ExplicitWorkspaceAcquisition.AttachAsync(solution, [selected.Name, "Peer"]);
 
-        var plan = await new StaticDependencyIntroductionService().PrepareAsync(solution,
-            fixture.Request with { ExpectedSourceFingerprint = await SolutionRevision.ComputeAsync(solution) });
+        var plan = await PrepareWithPeerAsync(fixture, interceptor);
 
         plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked);
         ShouldBlockWith(plan.Sites, ["introduction.interceptor"], "an interceptor anywhere in the solution can name a moved position");
         plan.Changes.HasChanges.ShouldBeFalse();
+    }
+
+    // Plans with a second project, which the selected one references on request.
+    internal static async Task<StaticDependencyIntroductionPlan> PrepareWithPeerAsync(StaticDependencyReuseFixture fixture, string source,
+        bool referenced = false, Func<Solution, Task>? premise = null)
+    {
+        using var workspace = StaticDependencyReuseFixture.CreateWorkspace(fixture.Root, fixture.Sources);
+        workspace.TryApplyChanges(workspace.CurrentSolution.WithProjectMetadataReferences(workspace.CurrentSolution.ProjectIds.Single(),
+            fixture.Solution.Projects.Single().MetadataReferences)).ShouldBeTrue();
+        var selected = workspace.CurrentSolution.Projects.Single();
+        var peer = ProjectId.CreateNewId();
+        var peerPath = fixture.PathFor("Peer.csproj");
+        await File.WriteAllTextAsync(peerPath, "<Project />");
+        await File.WriteAllTextAsync(fixture.PathFor("Peer.cs"), source);
+        workspace.AddProject(ProjectInfo.Create(peer, VersionStamp.Create(), "Peer", "Peer", LanguageNames.CSharp,
+            filePath: peerPath, compilationOptions: selected.CompilationOptions, parseOptions: selected.ParseOptions,
+            metadataReferences: selected.MetadataReferences));
+        workspace.AddDocument(DocumentInfo.Create(DocumentId.CreateNewId(peer), "Peer.cs",
+            loader: TextLoader.From(TextAndVersion.Create(SourceText.From(source), VersionStamp.Create())),
+            filePath: fixture.PathFor("Peer.cs")));
+        if (referenced)
+            workspace.TryApplyChanges(workspace.CurrentSolution.AddProjectReference(selected.Id, new ProjectReference(peer))).ShouldBeTrue();
+        var solution = workspace.CurrentSolution;
+        if (premise is not null)
+            await premise(solution);
+        await StaticDependencyReuseFixture.AssertCompilesAsync(solution);
+        await ExplicitWorkspaceAcquisition.AttachAsync(solution, [selected.Name, "Peer"]);
+
+        return await new StaticDependencyIntroductionService().PrepareAsync(solution,
+            fixture.Request with { ExpectedSourceFingerprint = await SolutionRevision.ComputeAsync(solution) });
     }
 
     // The compiler drops a call to a [Conditional] method whose symbol is undefined, or to a partial
@@ -587,6 +676,103 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
             && site.Message.Contains("omit", StringComparison.Ordinal), name);
     }
 
+    // ADR-0107 lists these as safe programs that introduction refuses, with the codes they get.
+    [Theory]
+    [InlineData("explicitly typed local", "Callers.cs", "introduction.caller-binding introduction.consumer introduction.type-use")]
+    [InlineData("documentation comment", "Other.cs", "introduction.type-use")]
+    [InlineData("symbol document", "Other.cs", "introduction.reflection")]
+    public async Task refuses_documented_safe_programs(string name, string file, string kinds)
+    {
+        var source = name switch
+        {
+            "explicitly typed local" => Callers.Replace("var consumer = new Consumer(path: path)",
+                "Consumer consumer = new Consumer(path: path)", StringComparison.Ordinal),
+            "documentation comment" => "namespace Fixture;\n/// <summary><see cref=\"Consumer\"/></summary>\ninternal static class Other { }\n",
+            _ => ScannerHead + "    internal static object Go() => System.Linq.Expressions.Expression.SymbolDocument(\"a\");\n}\n"
+        };
+        source.ShouldNotBe(Callers);
+        using var fixture = await CreateAsync(Override(file, source), dynamicBinder: true);
+
+        await AssertRefusedAsync(fixture, await PrepareAsync(fixture), kinds.Split(' '), name);
+    }
+
+    // The same creation without a selected call in its arguments is admitted.
+    [Theory]
+    [InlineData("path", false)]
+    [InlineData("System.IO.File.ReadAllText(path)", true)]
+    public async Task refuses_a_selected_call_that_is_an_argument_of_a_consumer_creation(string argument, bool refused)
+    {
+        var entry = Entry.Replace("    internal string Read(", "    internal string Copy(IReader input, string path)\n    {\n"
+            + "        var consumer = new Consumer(" + argument + ");\n        return consumer.Read(path);\n    }\n    internal string Read(",
+            StringComparison.Ordinal);
+        using var created = await CreateAsync(Override("Consumer.Entry.cs", entry));
+        var fixture = created with
+        {
+            Request = created.Request with
+            {
+                Callers = [.. created.Request.Callers, created.Request.Callers[0] with
+                {
+                    MethodDocumentationId = "M:Fixture.Consumer.Copy(Fixture.IReader,System.String)",
+                    ParameterOrdinal = 0
+                }]
+            }
+        };
+
+        if (!refused)
+        {
+            await AssertPreparedAsync(fixture, argument);
+            return;
+        }
+        var plan = await PrepareAsync(fixture);
+        await AssertRefusedAsync(fixture, plan, ["introduction.caller-binding"], argument);
+        // A blocked selected call reports where it is; any other blocker reports the project.
+        plan.Sites.Where(site => site.Code == "introduction.atomic-refusal").Select(site => (site.Path, site.SpanStart))
+            .ShouldContain((fixture.PathFor("Consumer.Entry.cs"), entry.IndexOf("System.IO.File", StringComparison.Ordinal)));
+        var located = plan.Sites.Single(site => site.Code.StartsWith("introduction.caller-binding", StringComparison.Ordinal));
+        (located.Path, located.SpanStart).ShouldBe((fixture.PathFor(StaticDependencyReuseFixture.ProjectName + ".csproj"), 0));
+        located.Code.ShouldEndWith($":{fixture.PathFor("Consumer.Entry.cs")}:{entry.IndexOf("new Consumer(", StringComparison.Ordinal)}");
+    }
+
+    [Fact]
+    public async Task prepares_a_caller_of_an_override_that_the_consumer_declares()
+    {
+        using var fixture = await CreateAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Consumer.Entry.cs"] = Entry.Replace("    internal string Read(",
+                "    public override string ToString() => _initial;\n    internal string Read(", StringComparison.Ordinal),
+            ["Callers.cs"] = Callers.Replace("return consumer.Read(\"zero\")", "return consumer.ToString()", StringComparison.Ordinal)
+        });
+
+        await AssertPreparedAsync(fixture, "override the consumer declares");
+    }
+
+    // A partial method that has an implementation is an ordinary call, which the compiler keeps.
+    [Fact]
+    public async Task prepares_a_partial_source_method_that_has_an_implementation()
+    {
+        const string reader = "    public string ReadAllText(string path) => System.IO.File.ReadAllText(path);\n";
+        var contracts = StaticDependencyReuseFixture.Contracts
+            .Replace("    string ReadAllText(string path);", "    string ReadAllText(string path);\n    void Note(string text);", StringComparison.Ordinal)
+            + "\ninternal static class Log { internal static string Seen = \"\"; }\n";
+        contracts.ShouldContain(reader.Trim());
+        contracts = contracts.Replace(reader.Trim(), reader.Trim() + "\n    public void Note(string text) => Log.Seen += text;", StringComparison.Ordinal);
+        var entry = Entry.Replace("    internal string Read(string path) => _initial + _code + path;",
+            "    static partial void Note(string text);\n    static partial void Note(string text) => Log.Seen += text;\n"
+            + "    internal string Read(string path) { Note(\"noted\"); return _initial + _code + Log.Seen; }", StringComparison.Ordinal);
+        using var fixture = await CreateAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Contracts.cs"] = contracts,
+            ["Consumer.Entry.cs"] = entry
+        }, sourceId: "M:Fixture.Consumer.Note(System.String)", targetId: "M:Fixture.IReader.Note(System.String)");
+
+        // The recording reader stands in for another method, so this compares the bound callers only.
+        var published = await AssertPreparedAsync(fixture, "implemented partial method", run: false);
+
+        (await OpenAsync(published, "Consumer.Entry.cs")).Root.ToString().ShouldContain("this._reader.Note(\"noted\")");
+        (await OutcomeAsync(fixture.Solution, CallersProbe)).ShouldBe("R3noted|R7notednoted");
+        (await OutcomeAsync(published, CallersProbe)).ShouldBe("R3noted|R7notednoted");
+    }
+
     // Text in an inactive #if branch is not compiled here, so the planner cannot see what another
     // configuration does with the lines the introduction moves or the constructors it changes.
     [Fact]
@@ -606,27 +792,35 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
 
         await AssertRefusedAsync(fixture, plan, ["introduction.conditional-compilation"], "inactive caller information");
         plan.Sites.ShouldContain(site => site.Code == "introduction.conditional-compilation:"
-            + $"{fixture.PathFor("Consumer.cs")}:{source.IndexOf("        return Line();", StringComparison.Ordinal)}");
+            + $"{fixture.PathFor("Consumer.cs")}:{source.IndexOf("#if OTHER", StringComparison.Ordinal)}");
     }
 
     // The other configuration creates the consumer through a constructor the introduction changes.
     [Theory]
-    [InlineData("creation", "", "new Consumer(path: \"other\")")]
-    [InlineData("activation by name", "",
-        "System.Activator.CreateInstance(System.Type.GetType(\"Fixture.Consumer\", true)!, \"other\")!")]
-    public async Task refuses_an_inactive_branch_that_names_the_consumer_in_an_unchanged_document(
-        string name, string usings, string make)
+    [InlineData("creation", "new Consumer(path: path)")]
+    [InlineData("name in a string", "\"Fixture.Consumer\"")]
+    [InlineData("name in a verbatim string", "@\"Fixture.Consumer\"")]
+    [InlineData("name in a raw string", "\"\"\"Fixture.Consumer\"\"\"")]
+    [InlineData("name in an interpolated string", "$\"Fixture.Consumer{\"\"}\"")]
+    [InlineData("name in a UTF-8 string", "System.Text.Encoding.UTF8.GetString(\"Fixture.Consumer\"u8)")]
+    [InlineData("name spelled with an escape", "\"Fixture.\\u0043onsumer\"")]
+    public async Task refuses_an_inactive_branch_that_names_the_consumer_in_an_unchanged_document(string name, string make)
     {
-        var elsewhere = usings + "namespace Fixture;\ninternal static class Elsewhere\n{\n#if OTHER\n"
-            + "    internal static object Make() => " + make + ";\n#endif\n}\n";
+        // Activation finds the constructor that takes one string, which the introduction gives a reader.
+        if (!make.StartsWith("new", StringComparison.Ordinal))
+            make = "System.Activator.CreateInstance(System.Type.GetType(" + make + ", true)!, System.Reflection.BindingFlags.Instance"
+                + " | System.Reflection.BindingFlags.NonPublic, null, new object[] { path }, null)!";
+        var elsewhere = "namespace Fixture;\ninternal static class Elsewhere\n{\n#if OTHER\n"
+            + "    internal static object Make(string path) => " + make + ";\n#endif\n}\n";
+        const string probe = "namespace Fixture;\ninternal static class RunProbe\n{\n    internal static string Run()\n    {\n"
+            + "        try { return Elsewhere.Make(System.IO.Path.Combine(@\"%DATA%\", \"data\")).GetType().Name; }\n"
+            + "        catch (System.MissingMethodException) { return \"no such constructor\"; }\n    }\n}\n";
+        using var introduced = await CreateAsync();
+        var converted = await AssertPreparedAsync(introduced, name);
+        (await OutcomeAsync(converted.AddDocument(DocumentId.CreateNewId(converted.ProjectIds.Single()), "Elsewhere.cs",
+            SourceText.From(elsewhere)), probe, "OTHER")).ShouldBe(name == "creation" ? DoesNotCompile + "CS1729" : "no such constructor", name);
         using var fixture = await CreateAsync(Override("Elsewhere.cs", elsewhere));
-        var other = WithSymbols(fixture.Solution, "OTHER");
-        await StaticDependencyReuseFixture.AssertCompilesAsync(other);
-        var (document, root) = await OpenAsync(other, "Elsewhere.cs");
-        var model = (await document.GetSemanticModelAsync()).ShouldNotBeNull();
-        var reached = model.GetOperation(root.DescendantNodes().OfType<ArrowExpressionClauseSyntax>().Single().Expression);
-        (reached is IObjectCreationOperation { Constructor.ContainingType.Name: "Consumer" }
-            || make.Contains("Activator", StringComparison.Ordinal)).ShouldBeTrue(name);
+        (await OutcomeAsync(fixture.Solution, probe, "OTHER")).ShouldBe("Consumer", name);
 
         var plan = await PrepareAsync(fixture);
 
@@ -638,10 +832,18 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
     [Fact]
     public async Task refuses_a_changed_document_that_compiles_differently_in_another_configuration()
     {
-        var callers = Callers.Replace("        var consumer = new Consumer(path: path);",
-            "#if OTHER\n        _ = path.Length;\n#endif\n        var consumer = new Consumer(path: path);", StringComparison.Ordinal);
+        // The edit passes the caller's parameter, which another configuration here renames.
+        const string parameter = "internal static string First(int code, IReader input, string path)";
+        const string conditional = "internal static string First(int code,\n#if OTHER\n        IReader other,\n#else\n        IReader input,\n#endif\n        string path)";
+        var callers = Callers.Replace(parameter, conditional, StringComparison.Ordinal);
         callers.ShouldNotBe(Callers);
+        using var introduced = await CreateAsync();
+        var converted = await AssertPreparedAsync(introduced, "callers without a directive");
+        var (document, root) = await OpenAsync(converted, "Callers.cs");
+        (await OutcomeAsync(converted.WithDocumentText(document.Id, SourceText.From(root.ToFullString()
+            .Replace(parameter, conditional, StringComparison.Ordinal))), CallersProbe, "OTHER")).ShouldBe(DoesNotCompile + "CS0103");
         using var fixture = await CreateAsync(Override("Callers.cs", callers));
+        (await OutcomeAsync(fixture.Solution, CallersProbe, "OTHER")).ShouldNotStartWith(DoesNotCompile);
 
         var plan = await PrepareAsync(fixture);
 
@@ -659,20 +861,20 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
         await AssertPreparedAsync(fixture, "an unrelated inactive branch");
     }
 
-    private static Solution WithSymbols(Solution solution, params string[] symbols)
+    internal static Solution WithSymbols(Solution solution, params string[] symbols)
     {
         var project = solution.Projects.Single();
         return solution.WithProjectParseOptions(project.Id,
             ((CSharpParseOptions)project.ParseOptions.ShouldNotBeNull()).WithPreprocessorSymbols(symbols));
     }
 
-    private static Dictionary<string, string> Override(string file, string source) =>
+    internal static Dictionary<string, string> Override(string file, string source) =>
         new(StringComparer.Ordinal) { [file] = source };
 
-    private static Task<StaticDependencyIntroductionPlan> PrepareAsync(StaticDependencyReuseFixture fixture) =>
+    internal static Task<StaticDependencyIntroductionPlan> PrepareAsync(StaticDependencyReuseFixture fixture) =>
         new StaticDependencyIntroductionService().PrepareAsync(fixture.Solution, fixture.Request);
 
-    private static async Task AssertRefusedAsync(StaticDependencyReuseFixture fixture, StaticDependencyIntroductionPlan plan,
+    internal static async Task AssertRefusedAsync(StaticDependencyReuseFixture fixture, StaticDependencyIntroductionPlan plan,
         string[] kinds, string because)
     {
         plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, because);
@@ -686,7 +888,7 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
     }
 
     // Compiles and runs the published text as a host would write it, not the planner's own tree.
-    private static async Task<Solution> AssertPreparedAsync(StaticDependencyReuseFixture fixture, string because, bool run = true)
+    internal static async Task<Solution> AssertPreparedAsync(StaticDependencyReuseFixture fixture, string because, bool run = true)
     {
         var plan = await PrepareAsync(fixture);
         plan.Status.ShouldBe(StaticDependencyPlanStatus.Prepared,

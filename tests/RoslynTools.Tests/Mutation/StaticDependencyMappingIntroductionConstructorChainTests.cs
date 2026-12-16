@@ -10,6 +10,7 @@ using RoslynTools.Core;
 using RoslynTools.Services;
 using RoslynTools.Tests.Infrastructure;
 using Shouldly;
+using static RoslynTools.Tests.Mutation.StaticDependencyRuntimeComparison;
 
 namespace RoslynTools.Tests.Mutation;
 
@@ -3447,58 +3448,14 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         .ThenBy(record => record.SpanStart)
         .ToArray();
 
-    // Calls the bound callers, which reach every constructor the introduction changes. %DATA% names
-    // a folder holding the files those constructors read.
-    internal const string CallersProbe = """
-        namespace Fixture;
-        internal static class RunProbe
-        {
-            internal static string Run()
-            {
-                var path = System.IO.Path.Combine(@"%DATA%", "data");
-                IReader reader = new BclReader();
-                return Callers.First(3, reader, path) + "|" + Callers.Second(reader, path);
-            }
-        }
-        """;
+    // Returns what the probe's static Run returns.
+    internal static Task<object?> RunProbeAsync(Solution solution, string probeType = "Fixture.Probe") =>
+        RunProgramAsync(solution, program => program.GetType(probeType, throwOnError: true).ShouldNotBeNull()
+            .GetMethod("Run", BindingFlags.Static | BindingFlags.NonPublic).ShouldNotBeNull()
+            .Invoke(null, null));
 
-    private static readonly Dictionary<string, string> CallersProbeFiles = new(StringComparer.Ordinal)
-    {
-        ["data"] = "D",
-        ["data-root"] = "R",
-        ["settings.json"] = "S"
-    };
-
-    // Runs a probe against the original and the published program and requires the same result,
-    // so an admitted candidate is shown to behave as the original rather than merely to compile.
-    // The probe is added only to the programs it runs, never to the solution the planner sees.
-    internal static async Task AssertSameRunAsync(Solution original, Solution published, string because,
-        string probe = CallersProbe, IReadOnlyDictionary<string, string>? files = null)
-    {
-        var folder = Path.Combine(Path.GetTempPath(), "rt153-run-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(folder);
-        try
-        {
-            foreach (var (name, text) in files ?? CallersProbeFiles)
-                await File.WriteAllTextAsync(Path.Combine(folder, name), text);
-            var source = probe.Replace("%DATA%", folder, StringComparison.Ordinal);
-            var before = await RunProbeAsync(WithProbe(original, source), "Fixture.RunProbe");
-            var after = await RunProbeAsync(WithProbe(published, source), "Fixture.RunProbe");
-            before.ShouldNotBeNull(because);
-            after.ShouldBe(before, because);
-        }
-        finally
-        {
-            TestDirectories.DeleteRecursive(folder);
-        }
-
-        static Solution WithProbe(Solution solution, string source) => solution.AddDocument(
-            DocumentId.CreateNewId(solution.Projects.Single(project => project.Name == ProjectName).Id),
-            "RunProbe.cs", SourceText.From(source));
-    }
-
-    // Emits the project into a collectible context and returns what the probe's static Run returns.
-    internal static async Task<object?> RunProbeAsync(Solution solution, string probeType = "Fixture.Probe")
+    // Emits the project into a collectible context and hands the loaded program to the caller.
+    internal static async Task<T> RunProgramAsync<T>(Solution solution, Func<Assembly, T> run)
     {
         var compilation = await StaticDependencyReuseFixture.AssertCompilesAsync(solution);
         using var image = new MemoryStream();
@@ -3508,9 +3465,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         var context = new AssemblyLoadContext("static-dependency-probe", isCollectible: true);
         try
         {
-            return context.LoadFromStream(image).GetType(probeType, throwOnError: true).ShouldNotBeNull()
-                .GetMethod("Run", BindingFlags.Static | BindingFlags.NonPublic).ShouldNotBeNull()
-                .Invoke(null, null);
+            return run(context.LoadFromStream(image));
         }
         finally
         {
@@ -3526,7 +3481,7 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
         IReadOnlyDictionary<string, string>? overrides = null, LanguageVersion languageVersion = LanguageVersion.CSharp12,
         bool requireComplete = true, bool requireCompilation = true,
         IReadOnlyDictionary<string, string>? sources = null, bool aliasedReferences = false,
-        bool allowUnsafe = false, bool dynamicBinder = false,
+        bool allowUnsafe = false, bool dynamicBinder = false, Type[]? referenced = null,
         IEnumerable<KeyValuePair<string, string>>? features = null, string sourceId = SourceId, string targetId = TargetId)
     {
         var sourceFiles = sources is null ? new Dictionary<string, string>(StringComparer.Ordinal)
@@ -3559,6 +3514,12 @@ public sealed class StaticDependencyMappingIntroductionConstructorChainTests
                     .AddMetadataReference(projectId,
                         MetadataReference.CreateFromFile(typeof(System.Linq.Expressions.Expression).Assembly.Location));
                 workspace.TryApplyChanges(solution).ShouldBeTrue();
+                solution = workspace.CurrentSolution;
+            }
+            foreach (var type in referenced ?? [])
+            {
+                workspace.TryApplyChanges(solution.AddMetadataReference(solution.ProjectIds.Single(),
+                    MetadataReference.CreateFromFile(type.Assembly.Location))).ShouldBeTrue();
                 solution = workspace.CurrentSolution;
             }
             if (aliasedReferences)

@@ -741,6 +741,40 @@ this native checkpoint.
     is refused earlier.
   - 354 of 354 static-dependency tests pass, and the full Release gate passed (324
     MCP and 4,778 core/CLI tests, 10 existing skips; formatting clean).
+- Fifth independent completion review of `4e087d53`: not ready. Seven planner
+  findings, gaps in the runtime and premise checks, and six documentation errors.
+  Fixed test-first by hand on 2026-12-16. RED: 24 of 34 new tests failed, each at
+  the plan status, after its premise check had passed.
+  - A `[Conditional]` target (also through an override) or an unimplemented partial
+    target was accepted, so a call that ran was dropped (`R3x|R7xx` became
+    `R3|R7`). The shared method validation now refuses both directions.
+  - `#if` in an unchanged document could rebind or break the mapped call in another
+    configuration: a conditional global alias or type, a conditional target member,
+    a conditional `[Conditional]` attribute, or inactive `InternalsVisibleTo`. A
+    new check, `StaticDependencyConditionalCompilation`, refuses these in the
+    mapping service, existing-field reuse and introduction.
+  - Existing-field reuse and the mapping service accepted `#if` in the changed
+    document and changed `CallerArgumentExpression` text. The changed-document
+    checks moved to `StaticDependencyChangedDocuments`, which all three now run.
+  - The mapping service rewrote calls inside query clauses, which changes the
+    expression tree a provider reads. It now refuses deferred functions.
+  - The late-bound name rule no longer counts `System.Reflection.Metadata` and
+    `System.Reflection.PortableExecutable` members (1,397 refused names became 639
+    with the .NET 10 reference pack).
+  - The runtime comparison missed 7 of the reviewer's 10 planted faults. It now
+    also calls every consumer constructor and every fixture member against a
+    recording reader, so it compares the reads themselves, and
+    `StaticDependencyRuntimeComparisonTests` requires it to notice ten faults. The
+    fourth-review entry above overstated it: `__arglist` values and the admitted
+    reflection members were emitted but not observed.
+  - Late-bound rows now run the member and show what it reaches; inactive
+    activation rows really create the consumer before and fail after.
+  - ADR-0107: shared checks in one section, blocker locations, `object`'s names,
+    callable overrides, strings in inactive text, and two more safe programs that
+    refuse (a selected call as a creation argument, `Expression.SymbolDocument`).
+  - Known limits, documented in ADR-0107: conditional text that changes an
+    argument's type, or another method that a changed document calls, is not
+    followed.
 - Final exact-head full Release verification and a further independent completion review
   remain required before merging or publishing the constructor-chain slice. Mutation testing
   remains disabled by repository policy.
