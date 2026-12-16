@@ -81,13 +81,9 @@ public sealed class StaticDependencyMappingConfigurationTests
         (await OutcomeAsync(fixture.Solution, ReuseProbe)).ShouldBe("x", name);
         (await OutcomeAsync(WithText(fixture.Solution, "Consumer.cs", consumer.Replace("{ Log.Note(\"x\");", "{ this._existing.Note(\"x\");",
             StringComparison.Ordinal)), ReuseProbe)).ShouldBe("", name);
-        var assembly = fixture.Request.Mapping.Target.AssemblyIdentity;
-        var mapping = new StaticDependencyMethodMapping(fixture.Request.Mapping.SchemaVersion, new StaticDependencySymbol(NoteId, assembly),
-            "F:Fixture.Notes.Consumer._existing", new StaticDependencySymbol("M:Fixture.Notes.Note(System.String)", assembly),
-            fixture.Request.Mapping.Preconditions);
 
-        var plan = await new StaticDependencyMappingService().PrepareAsync(fixture.Solution, new StaticDependencyMappingRequest(mapping,
-            fixture.Request.Selection with { TypeDocumentationId = "T:Fixture.Notes.Consumer" }, fixture.Request.ExpectedSourceFingerprint));
+        var plan = await MapAsync(fixture, new StaticDependencySymbol(NoteId, fixture.Request.Mapping.Target.AssemblyIdentity),
+            "Notes.Consumer", "M:Fixture.Notes.Note(System.String)");
 
         plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
         plan.Sites.ShouldContain(site => site.Code == "selection.mapping"
@@ -266,6 +262,45 @@ public sealed class StaticDependencyMappingConfigurationTests
         sites.ShouldContain(site => site.Code == $"{kind}:{fixture.PathFor(file)}:{conditional.IndexOf("#if", StringComparison.Ordinal)}", name);
     }
 
+    // The mapping service also accepts a target that the field's type inherits and a nested consumer. A
+    // second base interface can make the call ambiguous, and a containing type can hide a name in it.
+    [Theory]
+    [InlineData("interface of the receiver type")]
+    [InlineData("type that contains the consumer")]
+    public async Task mapping_refuses_conditional_text_in_a_type_that_the_call_depends_on(string name)
+    {
+        var nested = name == "type that contains the consumer";
+        var consumer = nested
+            ? Reading("System.IO.File.ReadAllText(path)").Replace("internal sealed partial class Consumer",
+                "internal sealed partial class Outer\n{\ninternal sealed class Consumer", StringComparison.Ordinal) + "}\n"
+            : Reading("System.IO.File.ReadAllText(path)").Replace("IReader _existing", "IBoth _existing", StringComparison.Ordinal)
+                .Replace("= supplied", "= (IBoth)supplied", StringComparison.Ordinal);
+        var contracts = nested ? StaticDependencyReuseFixture.Contracts : StaticDependencyReuseFixture.Contracts.Replace(
+            "class BclReader : IReader", "class BclReader : IBoth", StringComparison.Ordinal) + "\ninternal interface IBoth : IReader, ISecond { }\n";
+        var callers = "namespace Fixture;\ninternal static class Callers { internal static string First(IReader input, string path) => new "
+            + (nested ? "Outer." : "") + "Consumer(input, path).Read(path); }\n" + (nested
+                ? "internal sealed partial class Outer\n{\n#if OTHER\n    private static OtherFile System => new();\n#endif\n}\n"
+                    + "internal sealed class OtherFile { internal OtherFile IO => this; internal OtherFile File => this;"
+                    + " internal string ReadAllText(string path) => \"OTHER\"; }\n"
+                : "internal interface ISecond\n{\n#if OTHER\n    string ReadAllText(string path);\n#endif\n}\n");
+        Task<StaticDependencyPlan> PlanAsync(StaticDependencyReuseFixture fixture) => MapAsync(fixture, fixture.Request.Mapping.Source,
+            nested ? "Outer.Consumer" : "Consumer", StaticDependencyReuseFixture.TargetId);
+        using (var unconditional = await StaticDependencyReuseFixture.CreateAsync(consumer, contracts: contracts,
+                   callers: callers.Replace("#if OTHER", "/*", StringComparison.Ordinal).Replace("#endif", "*/", StringComparison.Ordinal)))
+            (await PlanAsync(unconditional)).Status.ShouldBe(StaticDependencyPlanStatus.Prepared, name);
+        using var fixture = await StaticDependencyReuseFixture.CreateAsync(consumer, contracts: contracts, callers: callers);
+        await AssertDiffersUnderAsync(fixture.Solution, Converted(fixture, consumer), ReuseProbe, "OTHER", name);
+
+        var plan = await PlanAsync(fixture);
+
+        plan.Status.ShouldBe(StaticDependencyPlanStatus.Blocked, name);
+        Kinds(plan.Sites).ShouldBe(["selection.conditional-compilation"], name);
+        plan.Sites.ShouldContain(site => site.Code == "selection.conditional-compilation:"
+            + $"{fixture.PathFor("Callers.cs")}:{callers.IndexOf("#if", StringComparison.Ordinal)}", name);
+        plan.Changes.HasChanges.ShouldBeFalse(name);
+        await fixture.AssertUntouchedAsync();
+    }
+
     [Theory]
     [InlineData("reuse")]
     [InlineData("mapping")]
@@ -411,6 +446,16 @@ public sealed class StaticDependencyMappingConfigurationTests
         var before = await OutcomeAsync(original, probe, symbol);
         before.ShouldNotStartWith(DoesNotCompile, Case.Sensitive, because);
         (await OutcomeAsync(converted, probe, symbol)).ShouldNotBe(before, because);
+    }
+
+    private static Task<StaticDependencyPlan> MapAsync(StaticDependencyReuseFixture fixture, StaticDependencySymbol source,
+        string consumer, string targetId)
+    {
+        var request = fixture.Request;
+        var mapping = new StaticDependencyMethodMapping(request.Mapping.SchemaVersion, source, $"F:Fixture.{consumer}._existing",
+            request.Mapping.Target with { DocumentationId = targetId }, request.Mapping.Preconditions);
+        return new StaticDependencyMappingService().PrepareAsync(fixture.Solution, new StaticDependencyMappingRequest(mapping,
+            request.Selection with { TypeDocumentationId = "T:Fixture." + consumer }, request.ExpectedSourceFingerprint));
     }
 
     private static async Task<(StaticDependencyPlanStatus Status, IReadOnlyList<StaticDependencySite> Sites)> PlanAsync(

@@ -188,15 +188,17 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
         }
         """;
 
-    // The names a late-bound call can reach come from the references of the project that makes it.
+    // The names a late-bound call can reach come from the types of the project that makes it. Only the
+    // peer project has Plugin, which holds an assembly.
     [Theory]
-    [InlineData("((dynamic)value).Assembly", true)]
-    [InlineData("((dynamic)value).Replace(\"a\", \"b\")", false)]
-    public async Task judges_late_bound_calls_in_every_project(string call, bool refused)
+    [InlineData("((dynamic)value).Assembly", "Assembly", true)]
+    [InlineData("((dynamic)value).Plugin", "Plugin", true)]
+    [InlineData("((dynamic)value).Replace(\"a\", \"b\")", "Replace", false)]
+    public async Task judges_late_bound_calls_in_every_project(string call, string member, bool refused)
     {
         string Scanner(string space, string body) => "namespace " + space
             + ";\ninternal static class Scanner { internal static object Go(object value) => " + body + "; }\n";
-        var peer = Scanner("Peer", call);
+        var peer = Scanner("Peer", call) + "public sealed class Holder { public System.Reflection.Assembly? Plugin { get; set; } }\n";
         using var fixture = await CreateAsync(Override("Other.cs", Scanner("Fixture", "((dynamic)value).Trim()")), dynamicBinder: true);
 
         var plan = await PrepareWithPeerAsync(fixture, peer);
@@ -206,7 +208,7 @@ public sealed class StaticDependencyMappingIntroductionAdmissionTests
         ShouldBlockWith(plan.Sites, refused ? ["introduction.reflection"] : [], call);
         if (refused)
             plan.Sites.ShouldContain(site => site.Code ==
-                $"introduction.reflection:{fixture.PathFor("Peer.cs")}:{peer.IndexOf("Assembly", StringComparison.Ordinal)}");
+                $"introduction.reflection:{fixture.PathFor("Peer.cs")}:{peer.IndexOf(member, StringComparison.Ordinal)}");
     }
 
     // The framework types below are absent from the fixture's references, so the probes declare them.
