@@ -380,14 +380,15 @@ public sealed class StaticDependencyMappingConfigurationTests
 
     // Metadata readers share everyday member names but cannot construct a type.
     [Theory]
-    [InlineData("ToArray", "new System.Collections.Generic.List<int> { 1, 2 }).ToArray()", "BlobBuilder")]
-    [InlineData("Parent", "new Node()).Parent", "CustomAttribute")]
+    [InlineData("ToArray", "new System.Collections.Generic.List<int> { 1, 2 }).ToArray()", "Metadata.BlobBuilder")]
+    [InlineData("Parent", "new Node()).Parent", "Metadata.CustomAttribute")]
+    [InlineData("GetContent", "new Node()).GetContent()", "PortableExecutable.PEMemoryBlock")]
     public async Task introduction_prepares_late_bound_names_that_only_metadata_readers_share(string member, string access, string reader)
     {
         using var fixture = await CreateAsync(Override("Other.cs", "namespace Fixture;\ninternal static class Scanner\n{\n"
-            + "    internal static object Go() => ((dynamic)" + access + ";\n}\npublic sealed class Node { public int Parent => 5; }\n"),
+            + "    internal static object Go() => ((dynamic)" + access + ";\n}\npublic sealed class Node { public int Parent => 5; public string GetContent() => \"\"; }\n"),
             dynamicBinder: true, referenced: [typeof(System.Reflection.Metadata.MetadataReader)]);
-        (await StaticDependencyReuseFixture.AssertCompilesAsync(fixture.Solution)).GetTypeByMetadataName("System.Reflection.Metadata." + reader)
+        (await StaticDependencyReuseFixture.AssertCompilesAsync(fixture.Solution)).GetTypeByMetadataName("System.Reflection." + reader)
             .ShouldNotBeNull(member).GetMembers(member).ShouldNotBeEmpty("the name must be one that a metadata reader declares");
 
         await AssertPreparedAsync(fixture, member);

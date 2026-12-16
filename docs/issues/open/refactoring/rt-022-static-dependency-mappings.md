@@ -772,6 +772,10 @@ this native checkpoint.
   - ADR-0107: shared checks in one section, blocker locations, `object`'s names,
     callable overrides, strings in inactive text, and two more safe programs that
     refuse (a selected call as a creation argument, `Expression.SymbolDocument`).
+  - Each refusal rule and exclusion from the fourth and fifth reviews was undone by
+    hand, one at a time: 37 in all. Four had no test that noticed (interfaces and
+    containing types of the types involved, late-bound names judged per project, and
+    the `PortableExecutable` exclusion). Each now has one that fails without it.
   - Known limits, documented in ADR-0107: conditional text that changes an
     argument's type, or another method that a changed document calls, is not
     followed.
