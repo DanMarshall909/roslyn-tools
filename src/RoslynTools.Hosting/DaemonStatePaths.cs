@@ -10,6 +10,9 @@ internal static class DaemonStatePaths
     internal const string StateDirectoryEnvironmentVariable = "RT_STATE_DIR";
     private const int PipeNameHashLength = 16;
 
+    // The shortest limit of any supported system is macOS: 104 bytes with the terminator.
+    private const int MaximumSocketPathBytes = 103;
+
     internal static string Directory
     {
         get
@@ -26,7 +29,21 @@ internal static class DaemonStatePaths
 
     internal static string StartLockFile => Path.Combine(Directory, "daemon-start.lock");
 
-    internal static string PipeName => CreatePipeName(Environment.UserName, Directory);
+    /// <summary>
+    ///     Where the daemon listens: a pipe name on Windows, a socket path elsewhere. A bare name
+    ///     there would depend on <c>TMPDIR</c>, which two terminals of one user need not share.
+    /// </summary>
+    internal static string PipeName => OperatingSystem.IsWindows()
+        ? CreatePipeName(Environment.UserName, Directory)
+        : CreateSocketPath(Environment.UserName, Directory);
+
+    internal static string CreateSocketPath(string userName, string stateDirectory)
+    {
+        var path = Path.Combine(stateDirectory, "daemon.sock");
+        return Encoding.UTF8.GetByteCount(path) <= MaximumSocketPathBytes
+            ? path
+            : $"/tmp/{CreatePipeName(userName, stateDirectory)}.sock";
+    }
 
     internal static string CreatePipeName(string userName, string stateDirectory)
     {
@@ -50,4 +67,16 @@ internal static class DaemonPipes
         NamedPipeServerStream.MaxAllowedServerInstances,
         PipeTransmissionMode.Byte,
         Options);
+
+    /// <summary>
+    ///     Stops new clients from connecting while accepted ones are still served. Outside Windows
+    ///     the accepted connections keep the shared socket listening, so its path must go.
+    /// </summary>
+    internal static void StopListening(string pipeName)
+    {
+        if (!OperatingSystem.IsWindows() && Path.IsPathRooted(pipeName))
+        {
+            File.Delete(pipeName);
+        }
+    }
 }

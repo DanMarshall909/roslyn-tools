@@ -167,6 +167,51 @@ public sealed class DaemonRpcRecoveryCoordinatorTests
     }
 
     [Fact]
+    public async Task A_daemon_of_another_build_is_replaced_before_it_gets_the_request()
+    {
+        var response = CompletedResponse();
+        var rpc = new StubRpcClient(OtherBuild(), Completed(response));
+        var launcher = new StubLauncher(started: true);
+
+        var result = await new DaemonRpcRecoveryCoordinator(rpc, launcher).ExecuteAsync(
+            AddDependencyCommandDefinition.Definition,
+            Arguments);
+
+        result.Response.ShouldBeSameAs(response);
+        launcher.StoppedInstances.ShouldBe([InstanceId]);
+        launcher.CallCount.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(true, "different build")]
+    [InlineData(false, "rt maintainer daemon start")]
+    public async Task Without_auto_start_the_reason_says_what_to_do(bool otherBuild, string expected)
+    {
+        var launcher = new StubLauncher(started: true);
+
+        var result = await new DaemonRpcRecoveryCoordinator(
+            new StubRpcClient(otherBuild ? OtherBuild() : Unavailable()), launcher, autoStart: false).ExecuteAsync(
+            OutlineCommandDefinition.Definition,
+            Arguments);
+
+        result.ShouldFallback.ShouldBeTrue();
+        result.UnavailableReason.ShouldNotBeNull().ShouldContain(expected);
+        launcher.StoppedInstances.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task A_host_without_rt_beside_it_says_so()
+    {
+        var result = await new DaemonRpcRecoveryCoordinator(
+            new StubRpcClient(Unavailable()), new LauncherWithoutRt()).ExecuteAsync(
+            OutlineCommandDefinition.Definition,
+            Arguments);
+
+        result.ShouldFallback.ShouldBeTrue();
+        result.UnavailableReason.ShouldNotBeNull().ShouldContain("the same folder");
+    }
+
+    [Fact]
     public async Task A_daemon_that_never_becomes_usable_ends_in_an_answer()
     {
         var rpc = new StubRpcClient(Enumerable
@@ -359,6 +404,10 @@ public sealed class DaemonRpcRecoveryCoordinatorTests
     private static DaemonRpcAttempt Unavailable() => new(
         DaemonRpcAttemptState.UnavailableBeforeDispatch, null, DispatchStarted: false);
 
+    private static DaemonRpcAttempt OtherBuild() => new(
+        DaemonRpcAttemptState.OtherBuild, null, DispatchStarted: false)
+    { InstanceId = InstanceId };
+
     private static DaemonRpcAttempt Completed(DaemonRpcResponse response) => new(
         DaemonRpcAttemptState.Completed, response, DispatchStarted: true);
 
@@ -399,6 +448,14 @@ public sealed class DaemonRpcRecoveryCoordinatorTests
             CommandSafety safety,
             CancellationToken cancellationToken = default) =>
             Task.FromCanceled<DaemonRpcAttempt>(cancellationToken);
+    }
+
+    private sealed class LauncherWithoutRt : IDaemonLauncher
+    {
+        public Task<bool> EnsureStartedAsync(
+            string? sdkDirectory = null,
+            CancellationToken cancellationToken = default) =>
+            throw DaemonExecutableMissingException.LookedIn(["here"]);
     }
 
     private sealed class StubLauncher(bool started) : IDaemonLauncher

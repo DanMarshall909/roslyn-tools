@@ -160,10 +160,13 @@ Run CLI help locally:
 dotnet run --project "src/RoslynTools.Cli/RoslynTools.Cli.csproj" -- --help
 ```
 
-Run the MCP stdio host locally:
+Run the MCP stdio host locally. It starts the `rt` beside it as the shared daemon, so
+publish both into one folder:
 
 ```powershell
-dotnet run --project "src/RoslynTools.Mcp/RoslynTools.Mcp.csproj"
+dotnet publish src/RoslynTools.Cli -c Release -o artifacts/rt
+dotnet publish src/RoslynTools.Mcp -c Release -o artifacts/rt
+artifacts/rt/RoslynTools.Mcp
 ```
 
 ## Local verification gate

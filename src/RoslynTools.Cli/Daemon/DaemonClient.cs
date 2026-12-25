@@ -161,5 +161,5 @@ internal sealed class DaemonClient
 
     // The process is the better evidence: once it exits, another rt process may take the lock.
     private bool HasGone(DaemonStateFile? daemon) =>
-        daemon is null ? !_probe.IsEngineHeld() : _probe.FindDaemon()?.Pid != daemon.Pid;
+        daemon is null ? !_probe.IsEngineHeld() : !_probe.IsRunning(daemon);
 }

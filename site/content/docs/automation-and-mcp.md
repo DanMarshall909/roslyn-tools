@@ -93,15 +93,17 @@ grant repository trust.
 
 ## One shared engine
 
-A background daemon holds the loaded solution, and it is on by default. At most one `rt`
-process per user holds a loaded workspace.
+A background daemon holds the loaded solutions, up to four at a time, and it is on by
+default. At most one `rt` process per user holds a loaded workspace.
 
 - Each MCP client still has its own stdio server, but that server never loads a solution.
   It sends workspace commands to the daemon. If the daemon is unavailable, the call
   returns an error.
 - CLI read-only commands use the daemon. A CLI command that must run in its own process
-  first asks the daemon to finish and stop.
+  first asks the daemon to finish and stop. That includes `rt ci check`, `probe-di`,
+  `semantic-diff` and any command given `--show-workspace-warnings`.
 - The daemon runs one operation at a time, so a slow load delays other clients.
+- The MCP server and `rt` must be in the same folder and come from the same build.
 - `solid_review` reads its API key from the environment of the process that started the
   daemon.
 

@@ -7,8 +7,14 @@ namespace RoslynTools.Daemon.Rpc;
 ///     Lets a short-lived host load a workspace itself. The running daemon finishes its accepted
 ///     work and stops first, and this process then owns the engine until it exits.
 /// </summary>
-internal sealed class ExclusiveEngineAdmission(IDaemonLauncher daemon) : IWorkspaceLoadAdmission, IDisposable
+internal sealed class ExclusiveEngineAdmission(IDaemonLauncher daemon, TimeSpan waitLimit)
+    : IWorkspaceLoadAdmission, IDisposable
 {
+    public ExclusiveEngineAdmission(IDaemonLauncher daemon)
+        : this(daemon, EngineUnavailableException.DefaultWaitLimit)
+    {
+    }
+
     /// <summary>How long a silent wait is acceptable before the user is told what it is for.</summary>
     internal static readonly TimeSpan WaitNoticeDelay = TimeSpan.FromSeconds(2);
 
@@ -39,6 +45,7 @@ internal sealed class ExclusiveEngineAdmission(IDaemonLauncher daemon) : IWorksp
         var noticeGiven = false;
         return await ExclusiveFileLease.AcquireAsync(
             DaemonStatePaths.EngineLockFile,
+            waitLimit,
             async token =>
             {
                 if (!noticeGiven && waited.Elapsed >= WaitNoticeDelay)

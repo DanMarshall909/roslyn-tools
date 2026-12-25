@@ -192,11 +192,13 @@ internal sealed class McpCommandAdapter(
         {
             return new ToolResult(
                 true,
-                "The daemon accepted this request but its result is indeterminate; inspect the target before retrying.");
+                DaemonRpcRecoveryResult.LostResponseMessage(
+                    descriptor.Definition?.Safety ?? ResolveSafety(descriptor)));
         }
 
         return new ToolResult(true, SerializeError(RtError.ExternalToolFailure(
-            "The shared rt daemon could not be started. Nothing ran, so the request is safe to retry.",
+            $"{recovery.UnavailableReason ?? "The shared rt daemon could not be started."} "
+            + "Nothing ran, so the request is safe to retry.",
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["tool"] = descriptor.ToolName,

@@ -134,6 +134,21 @@ public sealed class DaemonRoutingTests
     }
 
     [Fact]
+    public async Task Lost_answer_to_a_read_only_command_may_be_asked_for_again()
+    {
+        using var daemon = DaemonRuntime.UseExperimentOverride(true);
+        using var host = new Host(
+            "describe",
+            new McpHostOptions(RepositoryRoot),
+            new DaemonRpcAttempt(DaemonRpcAttemptState.IndeterminateAfterDispatch, null, DispatchStarted: true));
+
+        var result = await host.InvokeAsync("""{"symbol":"Example.Widget"}""");
+
+        result.isError.ShouldBeTrue();
+        result.content.ShouldContain("safe to run again");
+    }
+
+    [Fact]
     public async Task Lost_response_keeps_the_indeterminate_message()
     {
         using var daemon = DaemonRuntime.UseExperimentOverride(true);

@@ -15,6 +15,12 @@ internal interface IDaemonProbe
     /// <summary>The recorded daemon while its process still runs; otherwise null.</summary>
     DaemonStateFile? FindDaemon();
 
+    /// <summary>
+    ///     Whether that process still runs. It removes its record just before it exits, so a
+    ///     missing record does not prove that it has gone.
+    /// </summary>
+    bool IsRunning(DaemonStateFile daemon);
+
     Task<bool> KillAsync(DaemonStateFile daemon, CancellationToken cancellationToken);
 
     /// <summary>Removes a state file whose daemon has gone without removing it.</summary>
@@ -42,6 +48,12 @@ internal sealed class LocalDaemonProbe : IDaemonProbe
 
         using var process = Open(state);
         return process is null ? null : state;
+    }
+
+    public bool IsRunning(DaemonStateFile daemon)
+    {
+        using var process = Open(daemon);
+        return process is not null;
     }
 
     public async Task<bool> KillAsync(DaemonStateFile daemon, CancellationToken cancellationToken)

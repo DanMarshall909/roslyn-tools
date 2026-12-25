@@ -324,6 +324,23 @@ public sealed class DaemonCommandDispatcherTests
     }
 
     [Fact]
+    public async Task Execute_answers_even_when_a_command_fails_unexpectedly()
+    {
+        var dispatcher = new DaemonCommandDispatcher([new IoFailurePort(new KeyNotFoundException("no such key"))]);
+        using var payload = JsonDocument.Parse("{}");
+
+        var response = await dispatcher.ExecuteAsync(new DaemonRpcRequest(
+            DaemonRpcProtocol.CurrentVersion,
+            "request-unexpected",
+            DaemonRpcProtocol.ExecuteCommandMethod,
+            "io-failure",
+            payload.RootElement.Clone()));
+
+        response.Error.ShouldNotBeNull().Code.ShouldBe(DaemonRpcErrorCodes.CommandFailed);
+        response.Error.Message.ShouldContain("KeyNotFoundException: no such key");
+    }
+
+    [Fact]
     public async Task Execute_allows_installation_only_doctor_without_trust_or_sdk_admission()
     {
         using var trust = new TemporaryTrustRegistry("installation-doctor");
@@ -805,7 +822,7 @@ public sealed class DaemonCommandDispatcherTests
         }
     }
 
-    private sealed class IoFailurePort
+    private sealed class IoFailurePort(Exception? failure = null)
         : CommandApplicationPort<EchoRequest, EchoResponse>
     {
         public override ApplicationCommandDefinition Definition { get; } = CreateDefinition("io-failure");
@@ -814,7 +831,7 @@ public sealed class DaemonCommandDispatcherTests
             EchoRequest request,
             CancellationToken cancellationToken = default)
         {
-            throw new FileNotFoundException("missing solution");
+            throw failure ?? new FileNotFoundException("missing solution");
         }
     }
 

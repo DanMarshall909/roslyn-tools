@@ -30,6 +30,24 @@ public sealed class DaemonControlClientTests
     }
 
     [Fact]
+    public async Task Stop_waits_for_the_process_when_its_record_goes_first()
+    {
+        var world = new FakeWorld { Reachable = true, Alive = true, EngineHeld = true };
+        world.OnStopRequested = () =>
+        {
+            world.Reachable = false;
+            world.Recorded = false;
+        };
+
+        var stopping = CreateClient(world, notice: Never).StopAsync();
+        await Task.Delay(Short);
+        stopping.IsCompleted.ShouldBeFalse("the daemon removes its record before it exits");
+        world.Exit();
+
+        (await stopping).ShouldBe(DaemonStopOutcome.Stopped);
+    }
+
+    [Fact]
     public async Task Stop_says_that_the_daemon_is_finishing_when_that_takes_a_while()
     {
         var world = new FakeWorld { Reachable = true, Alive = true, EngineHeld = true };
@@ -172,8 +190,9 @@ public sealed class DaemonControlClientTests
         private volatile bool _alive;
         private volatile bool _engineHeld;
         private volatile bool _reachable;
+        private volatile bool _recorded = true;
 
-        internal bool Recorded { get; init; } = true;
+        internal bool Recorded { get => _recorded; set => _recorded = value; }
         internal bool Alive { get => _alive; set => _alive = value; }
         internal bool EngineHeld { get => _engineHeld; set => _engineHeld = value; }
         internal bool Reachable { get => _reachable; set => _reachable = value; }
@@ -210,6 +229,8 @@ public sealed class DaemonControlClientTests
         public bool IsEngineHeld() => EngineHeld;
 
         public DaemonStateFile? FindDaemon() => Recorded && Alive ? State() : null;
+
+        public bool IsRunning(DaemonStateFile daemon) => Alive;
 
         public Task<bool> KillAsync(DaemonStateFile daemon, CancellationToken cancellationToken)
         {

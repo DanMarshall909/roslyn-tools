@@ -12,7 +12,10 @@ namespace RoslynTools.Daemon.Rpc;
 ///     The daemon's first line on every connection. A client that never receives it has proved
 ///     that its request was not accepted, however the connection ended.
 /// </summary>
-internal sealed record DaemonGreeting(int ProtocolVersion, string InstanceId);
+/// <param name="Build">
+///     The daemon's <see cref="DaemonBuild" />; absent from a daemon older than that check.
+/// </param>
+internal sealed record DaemonGreeting(int ProtocolVersion, string InstanceId, string? Build = null);
 
 /// <summary>Versioned request for typed command execution owned by the daemon.</summary>
 internal sealed record DaemonRpcRequest(
@@ -50,6 +53,12 @@ internal static class DaemonRpcProtocol
     ///     instance to stop, or is empty to stop whichever daemon answers.
     /// </summary>
     internal const string StopMethod = "daemon/stop";
+
+    /// <summary>
+    ///     A second line on a request's own connection. It gives up the request if it has not
+    ///     begun, or if it only previews; a mutation that has begun still finishes and answers.
+    /// </summary>
+    internal const string CancelMethod = "commands/cancel";
 }
 
 internal static class DaemonRpcJson
@@ -78,6 +87,9 @@ internal static class DaemonRpcErrorCodes
     internal const string CommandNotFound = "command_not_found";
     internal const string InvalidArguments = "invalid_arguments";
     internal const string CommandFailed = "command_failed";
+
+    /// <summary>The client gave up and the request changed nothing.</summary>
+    internal const string Cancelled = "cancelled";
 
     /// <summary>The daemon is stopping and did not run the request, so it is safe to resend.</summary>
     internal const string Draining = "daemon_draining";
@@ -131,6 +143,9 @@ internal enum DaemonRpcAttemptState
 {
     Completed,
     UnavailableBeforeDispatch,
+
+    /// <summary>A daemon answered, but it runs a different rt build. Nothing was sent to it.</summary>
+    OtherBuild,
     IndeterminateAfterDispatch
 }
 
@@ -147,7 +162,8 @@ internal sealed record DaemonRpcAttempt
     {
         if (state == DaemonRpcAttemptState.Completed && (response is null || !DispatchStarted))
             throw new ArgumentException("A completed RPC attempt requires a sent request and response.");
-        if (state == DaemonRpcAttemptState.UnavailableBeforeDispatch && (response is not null || DispatchStarted))
+        if (state is DaemonRpcAttemptState.UnavailableBeforeDispatch or DaemonRpcAttemptState.OtherBuild
+            && (response is not null || DispatchStarted))
             throw new ArgumentException("An unavailable RPC attempt cannot have dispatched a request.");
         if (state == DaemonRpcAttemptState.IndeterminateAfterDispatch && (response is not null || !DispatchStarted))
             throw new ArgumentException("An indeterminate RPC attempt requires a sent request without a response.");
@@ -160,6 +176,9 @@ internal sealed record DaemonRpcAttempt
     public DaemonRpcAttemptState State { get; }
     public DaemonRpcResponse? Response { get; }
     public bool DispatchStarted { get; }
+
+    /// <summary>The daemon to replace when it runs another build.</summary>
+    internal string? InstanceId { get; init; }
 }
 
 /// <summary>Starts, confirms and stops the shared local daemon.</summary>
@@ -189,7 +208,17 @@ internal interface IDaemonLauncher
 internal sealed record DaemonRpcRecoveryResult(
     DaemonRpcResponse? Response,
     bool ShouldFallback,
-    DaemonRpcAttempt LastAttempt);
+    DaemonRpcAttempt LastAttempt)
+{
+    /// <summary>Why no daemon could take the request, when that is known.</summary>
+    internal string? UnavailableReason { get; init; }
+
+    internal static string LostResponseMessage(CommandSafety safety) =>
+        safety.Effect == CommandEffect.ReadOnly
+            ? "The daemon stopped before it answered. This command only reads, so it is safe to run again."
+            : "The daemon accepted this request but its result is indeterminate; "
+              + "inspect the target before retrying.";
+}
 
 /// <summary>
 ///     Gets one request to the one daemon. It starts a missing daemon and replaces one bound to
@@ -266,7 +295,15 @@ internal sealed class DaemonRpcRecoveryCoordinator
             {
                 return attempt.Response is { } refused && refused.Error?.Code != DaemonRpcErrorCodes.Draining
                     ? new DaemonRpcRecoveryResult(refused, false, attempt)
-                    : new DaemonRpcRecoveryResult(null, true, attempt);
+                    : new DaemonRpcRecoveryResult(null, true, attempt)
+                    {
+                        UnavailableReason = _autoStart ? null : AutoStartOffReason(attempt.State)
+                    };
+            }
+
+            if (attempt.State == DaemonRpcAttemptState.OtherBuild)
+            {
+                await _daemonLauncher.RequestStopAsync(attempt.InstanceId, cancellationToken);
             }
 
             if (attempt.Response is { } unusable)
@@ -279,12 +316,25 @@ internal sealed class DaemonRpcRecoveryCoordinator
                 await _daemonLauncher.RequestStopAsync(unusable.InstanceId, cancellationToken);
             }
 
-            if (!await _daemonLauncher.EnsureStartedAsync(sdkDirectory, cancellationToken))
+            try
             {
-                return new DaemonRpcRecoveryResult(null, true, attempt);
+                if (!await _daemonLauncher.EnsureStartedAsync(sdkDirectory, cancellationToken))
+                {
+                    return new DaemonRpcRecoveryResult(null, true, attempt);
+                }
+            }
+            catch (DaemonExecutableMissingException exception)
+            {
+                return new DaemonRpcRecoveryResult(null, true, attempt) { UnavailableReason = exception.Message };
             }
         }
     }
+
+    private static string AutoStartOffReason(DaemonRpcAttemptState state) =>
+        state == DaemonRpcAttemptState.OtherBuild
+            ? "The running rt daemon is a different build and daemon.autoStart is off. "
+              + "Run `rt maintainer daemon stop`, then `rt maintainer daemon start`."
+            : "No rt daemon is running and daemon.autoStart is off. Run `rt maintainer daemon start`.";
 
     private static bool NeedsAnotherDaemon(DaemonRpcResponse response) =>
         response.Error is { } error
@@ -319,16 +369,20 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
 {
     private static readonly TimeSpan GreetingTimeout = TimeSpan.FromSeconds(10);
     private readonly string _pipeName;
+    private readonly Func<string?> _requiredBuild;
 
     private static readonly UTF8Encoding NoBom = new(false, true);
     public DaemonRpcClient()
-        : this(DaemonTransport.PipeName)
+        : this(DaemonTransport.PipeName, DaemonBuild.Installed)
     {
     }
 
-    internal DaemonRpcClient(string pipeName)
+    /// <summary>Talks to the daemon at one pipe.</summary>
+    /// <param name="requiredBuild">The only build to accept, or null to accept any.</param>
+    internal DaemonRpcClient(string pipeName, Func<string?>? requiredBuild = null)
     {
         _pipeName = pipeName;
+        _requiredBuild = requiredBuild ?? (() => null);
     }
 
     public async Task<DaemonRpcAttempt> ExecuteAsync(
@@ -368,10 +422,19 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
             using var reader = new StreamReader(pipe, NoBom, false, 1024, true);
             using var greetingDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             greetingDeadline.CancelAfter(GreetingTimeout);
-            if (await reader.ReadLineAsync(greetingDeadline.Token) is null)
+            if (await reader.ReadLineAsync(greetingDeadline.Token) is not { } greetingLine)
             {
                 return new DaemonRpcAttempt(
                     DaemonRpcAttemptState.UnavailableBeforeDispatch, null, DispatchStarted: false);
+            }
+
+            var greeting = JsonSerializer.Deserialize<DaemonGreeting>(greetingLine, DaemonRpcJson.Options);
+            if (_requiredBuild() is { } build && greeting?.Build != build)
+            {
+                return new DaemonRpcAttempt(DaemonRpcAttemptState.OtherBuild, null, DispatchStarted: false)
+                {
+                    InstanceId = greeting?.InstanceId
+                };
             }
 
             dispatchStarted = true;
@@ -379,7 +442,13 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
                 JsonSerializer.Serialize(request, DaemonRpcJson.Options).AsMemory(),
                 waitForTerminalResponse ? CancellationToken.None : cancellationToken);
 
-            var line = await reader.ReadLineAsync(responseToken);
+            var answer = reader.ReadLineAsync(responseToken).AsTask();
+            if (waitForTerminalResponse)
+            {
+                await GiveUpWhenCancelledAsync(answer, writer, cancellationToken);
+            }
+
+            var line = await answer;
             if (line is null)
             {
                 responseToken.ThrowIfCancellationRequested();
@@ -388,6 +457,11 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
             var response = line is null
                 ? null
                 : JsonSerializer.Deserialize<DaemonRpcResponse>(line, DaemonRpcJson.Options);
+            if (response?.Error?.Code == DaemonRpcErrorCodes.Cancelled)
+            {
+                throw new OperationCanceledException(response.Error.Message, cancellationToken);
+            }
+
             return response is null
                 ? new DaemonRpcAttempt(
                     DaemonRpcAttemptState.IndeterminateAfterDispatch,
@@ -398,9 +472,10 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
                     response,
                     DispatchStarted: true);
         }
-        catch (OperationCanceledException) when (
+        catch (OperationCanceledException exception) when (
             cancellationToken.IsCancellationRequested
-            && ShouldPreserveCallerCancellation(dispatchStarted, safety))
+            && (exception.CancellationToken == cancellationToken
+                || ShouldPreserveCallerCancellation(dispatchStarted, safety)))
         {
             throw;
         }
@@ -422,6 +497,30 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
                     : DaemonRpcAttemptState.UnavailableBeforeDispatch,
                 null,
                 dispatchStarted);
+        }
+    }
+
+    // The daemon answers either way: that the request was given up, or what a mutation that had
+    // already begun did. So the caller learns the truth instead of guessing.
+    private static async Task GiveUpWhenCancelledAsync(
+        Task<string?> answer,
+        StreamWriter writer,
+        CancellationToken cancellationToken)
+    {
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = cancellationToken.Register(() => cancelled.TrySetResult());
+        if (await Task.WhenAny(answer, cancelled.Task) == answer)
+        {
+            return;
+        }
+
+        try
+        {
+            await writer.WriteLineAsync(DaemonRpcProtocol.CancelMethod);
+        }
+        catch (IOException)
+        {
+            // The answer, or its loss, is already on the way to the caller.
         }
     }
 
@@ -476,16 +575,18 @@ internal sealed class DaemonCommandDispatcher : IDisposable
     /// </summary>
     internal void BeginDrain() => _draining.Cancel();
 
-    internal bool IsReadOnly(string commandName) =>
-        _ports.TryGetValue(NormalizeCommandName(commandName), out var port)
-        && port.Definition.Safety.Effect == CommandEffect.ReadOnly;
-
     public void Dispose()
     {
         _draining.Dispose();
         _operationGate.Dispose();
     }
 
+    /// <summary>Runs one request when the requests before it are done.</summary>
+    /// <param name="request">The command to run.</param>
+    /// <param name="cancellationToken">
+    ///     Cancelled when the client no longer wants the answer. A mutation that has begun ignores
+    ///     it, because half a change is worse than an unwanted one.
+    /// </param>
     internal async Task<DaemonRpcResponse> ExecuteAsync(
         DaemonRpcRequest request,
         CancellationToken cancellationToken = default)
@@ -585,11 +686,16 @@ internal sealed class DaemonCommandDispatcher : IDisposable
                 cancellationToken, _draining.Token);
             await _operationGate.WaitAsync(admission.Token);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            return Failure(request, DaemonRpcErrorCodes.Draining, "The daemon is stopping.");
+            return cancellationToken.IsCancellationRequested
+                ? Failure(request, DaemonRpcErrorCodes.Cancelled, "The request was cancelled before it began.")
+                : Failure(request, DaemonRpcErrorCodes.Draining, "The daemon is stopping.");
         }
 
+        var operationToken = port.Definition.Safety.Effect == CommandEffect.ReadOnly || IsPreview(typedRequest)
+            ? cancellationToken
+            : CancellationToken.None;
         try
         {
             // A free gate can be taken in the instant the drain begins.
@@ -600,7 +706,7 @@ internal sealed class DaemonCommandDispatcher : IDisposable
 
             using var processContext = _processContext?.Enter(request.WorkingDirectory);
             using var trustScope = EnterTrustScope(request);
-            var result = await port.InvokeAsync(typedRequest, cancellationToken);
+            var result = await port.InvokeAsync(typedRequest, operationToken);
 
             if (result.IsError)
                 return result.Error is null
@@ -611,11 +717,12 @@ internal sealed class DaemonCommandDispatcher : IDisposable
                         result.Error,
                         result.LegacyErrorPayload);
 
-            var execution = new CommandExecutionResult(result.Value, port.Definition.SuggestedTools);
-            return new DaemonRpcResponse(
-                DaemonRpcProtocol.CurrentVersion,
-                request.RequestId,
-                DaemonRpcJson.SerializeExecution(execution));
+            return Success(request, new CommandExecutionResult(result.Value, port.Definition.SuggestedTools));
+        }
+        catch (OperationCanceledException) when (operationToken.IsCancellationRequested)
+        {
+            return Failure(
+                request, DaemonRpcErrorCodes.Cancelled, "The request was cancelled. It changed nothing.");
         }
         catch (RepositoryTrustRequiredException ex)
         {
@@ -634,10 +741,46 @@ internal sealed class DaemonCommandDispatcher : IDisposable
         {
             return Failure(request, DaemonRpcErrorCodes.CommandFailed, ex.Message);
         }
+        catch (Exception ex)
+        {
+            // Without an answer the client could only report that the result is unknown.
+            return Failure(
+                request,
+                DaemonRpcErrorCodes.CommandFailed,
+                $"The command failed unexpectedly. {ex.GetType().Name}: {ex.Message}");
+        }
         finally
         {
             _operationGate.Release();
         }
+    }
+
+    private static DaemonRpcResponse Success(DaemonRpcRequest request, CommandExecutionResult execution)
+    {
+        try
+        {
+            return new DaemonRpcResponse(
+                DaemonRpcProtocol.CurrentVersion,
+                request.RequestId,
+                DaemonRpcJson.SerializeExecution(execution));
+        }
+        catch (Exception exception) when (exception is JsonException
+                                              or NotSupportedException
+                                              or InvalidOperationException)
+        {
+            return Failure(
+                request,
+                DaemonRpcErrorCodes.CommandFailed,
+                $"The command ran, but its result could not be returned: {exception.Message}");
+        }
+    }
+
+    /// <summary>True for a mutation request that asks only to see the change.</summary>
+    private static bool IsPreview(object request)
+    {
+        var type = request.GetType();
+        return type.GetProperty("DryRun")?.GetValue(request) is true
+               && type.GetProperty("Apply")?.GetValue(request) is not true;
     }
 
     // The pipe admits only the current user, who could equally record persistent trust, so an

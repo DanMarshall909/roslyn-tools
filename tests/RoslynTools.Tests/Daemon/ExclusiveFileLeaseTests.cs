@@ -36,6 +36,7 @@ public sealed class ExclusiveFileLeaseTests : IDisposable
 
         using var next = await ExclusiveFileLease.AcquireAsync(
             LockFile,
+            TestTimeout,
             _ =>
             {
                 owner.Dispose();
@@ -54,8 +55,42 @@ public sealed class ExclusiveFileLeaseTests : IDisposable
 
         await Should.ThrowAsync<OperationCanceledException>(() => ExclusiveFileLease.AcquireAsync(
             LockFile,
+            TestTimeout,
             _ => cancellation.CancelAsync(),
             cancellation.Token));
+    }
+
+    [Fact]
+    public async Task A_wait_that_never_ends_becomes_an_error_that_names_the_lock()
+    {
+        using var owner = ExclusiveFileLease.TryAcquire(LockFile);
+
+        var error = await Should.ThrowAsync<EngineUnavailableException>(
+            () => ExclusiveFileLease.AcquireAsync(LockFile, limit: TimeSpan.Zero));
+
+        error.Message.ShouldContain(LockFile);
+        error.Message.ShouldContain("Nothing ran");
+    }
+
+    [Fact]
+    public void A_lock_file_that_cannot_be_opened_is_a_failure_and_not_somebody_elses_lease()
+    {
+        Directory.CreateDirectory(LockFile);
+
+        Should.Throw<Exception>(() => ExclusiveFileLease.IsHeld(LockFile))
+            .ShouldBeAssignableTo<SystemException>();
+    }
+
+    [Fact]
+    public void A_socket_stays_with_its_state_directory_unless_the_path_is_too_long()
+    {
+        const int longerThanAnySocketPath = 200;
+        var deep = "/" + new string('d', longerThanAnySocketPath);
+
+        DaemonStatePaths.CreateSocketPath("dan", "/home/dan/.rt")
+            .ShouldBe(Path.Combine("/home/dan/.rt", "daemon.sock"));
+        DaemonStatePaths.CreateSocketPath("dan", deep)
+            .ShouldBe($"/tmp/{DaemonStatePaths.CreatePipeName("dan", deep)}.sock");
     }
 
     [Fact]
