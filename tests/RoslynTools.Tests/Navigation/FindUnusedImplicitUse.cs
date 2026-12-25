@@ -371,7 +371,7 @@ public sealed class FindUnusedImplicitUse
             }
             """);
         builder.AddProject("Handlers").ReferenceProject("Infra")
-            .AddSource("Handlers.cs", "public class OrderHandler : IHandler { } public class Marker { } public class Plain { }");
+            .AddSource("Handlers.cs", "public class OrderHandler : IHandler { } public class Marker { } public class Plain { } public record PlainRecord(int Total);");
         builder.AddProject("Host").ReferenceProject("Infra").ReferenceProject("Handlers")
             .AddSource("Host.cs", "public static class Host { public static object Go() => Runner.RunAll(typeof(Marker).Assembly); }");
         var (workspace, solution) = builder.Build();
@@ -381,6 +381,7 @@ public sealed class FindUnusedImplicitUse
 
             findings.Single(finding => finding.Name == "OrderHandler").Confidence.ShouldBe(UnusedConfidence.Low);
             findings.Single(finding => finding.Name == "Plain").Confidence.ShouldBe(UnusedConfidence.High);
+            findings.Single(finding => finding.Name == "PlainRecord").Confidence.ShouldBe(UnusedConfidence.High);
         }
     }
 

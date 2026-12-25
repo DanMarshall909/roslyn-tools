@@ -119,7 +119,13 @@ internal sealed class ReflectiveTypeUse
     }
 
     private static bool HasContract(INamedTypeSymbol type) =>
-        !type.AllInterfaces.IsEmpty || type.BaseType is { SpecialType: not SpecialType.System_Object };
+        type.AllInterfaces.Any(contract => !IsEqualityWithItself(contract, type))
+        || type.BaseType is { SpecialType: not SpecialType.System_Object };
+
+    /// <summary>The compiler gives every record this interface, and nothing discovers types by it.</summary>
+    private static bool IsEqualityWithItself(INamedTypeSymbol contract, INamedTypeSymbol type) =>
+        contract is { MetadataName: "IEquatable`1", ContainingNamespace.Name: "System" }
+        && SymbolEqualityComparer.Default.Equals(contract.TypeArguments[0], type);
 
     private static async Task<Discovery> ClassifyAsync(Project project, CancellationToken cancellationToken)
     {
