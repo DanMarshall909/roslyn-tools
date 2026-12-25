@@ -151,7 +151,7 @@ public sealed class DaemonRecoveryAdapterTests
     {
         internal int CallCount { get; private set; }
 
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default)
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default)
         {
             CallCount++;
             return Task.FromResult(true);

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using RoslynTools.Configuration;
 using RoslynTools.Core.CommandDescriptors;
+using RoslynTools.Daemon.Rpc;
 using RoslynTools.Mcp;
 using RoslynTools.Mcp.Tools;
 using Shouldly;
@@ -131,9 +132,40 @@ public sealed class McpConfigurationPolicyTests
             .ShouldBe(["outline"]);
     }
 
+    [Fact]
+    public async Task mcp_process_applies_the_configured_daemon_setting_before_the_first_call()
+    {
+        // Auto-start is off, so an enabled daemon is unavailable and no daemon process begins.
+        using var fixture = ConfigurationFixture.Create(
+            """{"schemaVersion":1,"daemon":{"enabled":true,"autoStart":false}}""");
+
+        var solution = Path.Combine(fixture.Repository, "App.slnx");
+        await File.WriteAllTextAsync(solution, "<Solution />");
+
+        var result = await RunMcpAsync(
+            fixture,
+            JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0",
+                method = "tools/call",
+                id = 1,
+                @params = new
+                {
+                    name = "search_symbols",
+                    arguments = new { solution, query = "Widget" }
+                }
+            }),
+            "--trust-repository",
+            fixture.Repository);
+
+        result.ExitCode.ShouldBe(0, result.Stderr);
+        result.Stdout.ShouldContain("shared rt daemon could not be started");
+    }
+
     private static async Task<ProcessResult> RunMcpAsync(
         ConfigurationFixture fixture,
-        string? input)
+        string? input,
+        params string[] hostArguments)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -145,10 +177,20 @@ public sealed class McpConfigurationPolicyTests
             UseShellExecute = false
         };
         startInfo.ArgumentList.Add(FindMcpDll());
+        foreach (var argument in hostArguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
         startInfo.Environment["HOME"] = fixture.Home;
         startInfo.Environment["USERPROFILE"] = fixture.Home;
         startInfo.Environment["XDG_DATA_HOME"] = Path.Combine(fixture.Home, ".local", "share");
         startInfo.Environment["LOCALAPPDATA"] = Path.Combine(fixture.Home, ".local", "share");
+        // The repository's own setting decides, in a state folder no real daemon uses.
+        startInfo.Environment.Remove(HostConfigurationEnvironment.DaemonEnabled);
+        startInfo.Environment.Remove(HostConfigurationEnvironment.DaemonAutoStart);
+        startInfo.Environment[DaemonStatePaths.StateDirectoryEnvironmentVariable] =
+            Path.Combine(fixture.Home, ".rt");
         using var process = Process.Start(startInfo)
                             ?? throw new InvalidOperationException("Failed to start the MCP host.");
         var response = string.Empty;
@@ -177,28 +219,8 @@ public sealed class McpConfigurationPolicyTests
         return new ProcessResult(process.ExitCode, response + await stdout, await stderr);
     }
 
-    private static string FindMcpDll()
-    {
-        var testBin = new DirectoryInfo(AppContext.BaseDirectory);
-        var targetFramework = testBin.Name;
-        var configuration = testBin.Parent?.Name
-                            ?? throw new InvalidOperationException("Could not resolve test configuration.");
-        for (var directory = testBin; directory is not null; directory = directory.Parent)
-        {
-            var solution = Path.Combine(directory.FullName, "RoslynTools.slnx");
-            if (File.Exists(solution))
-                return Path.Combine(
-                    directory.FullName,
-                    "src",
-                    "RoslynTools.Mcp",
-                    "bin",
-                    configuration,
-                    targetFramework,
-                    "RoslynTools.Mcp.dll");
-        }
-
-        throw new InvalidOperationException("Could not locate RoslynTools.slnx.");
-    }
+    // The host beside this test is the one just built, whichever output folder the build used.
+    private static string FindMcpDll() => Path.Combine(AppContext.BaseDirectory, "RoslynTools.Mcp.dll");
 
     private sealed record ProcessResult(int ExitCode, string Stdout, string Stderr);
 

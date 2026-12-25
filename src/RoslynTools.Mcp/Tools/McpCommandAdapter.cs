@@ -56,7 +56,7 @@ internal sealed class McpCommandAdapter(
             && ValidateRequestVariant(definition, safeArguments) is { } variantError)
             return new ToolResult(true, SerializeError(variantError));
 
-        // Refuse direct file reads before a future placement change can forward them to a daemon.
+        // Refuse direct file reads here so they are never forwarded to the daemon.
         if (descriptor.Port?.RequestType == typeof(SemanticDiffOperationRequest)
             && safeArguments.EnumerateObject().Any(static property =>
                 string.Equals(property.Name, "files", StringComparison.OrdinalIgnoreCase)
@@ -66,36 +66,9 @@ internal sealed class McpCommandAdapter(
 
         using var trustScope = _hostOptions.EnterTrustScope();
 
-        if (_hostOptions.TrustedRepositoryRoot is null
-            && !DaemonRuntime.IsDisabled
-            && descriptor.Port is not null
-            && (descriptor.Definition?.ExecutionPlacement == CommandExecutionPlacement.DaemonPreferred
-                || descriptor.Definition is null && DaemonOwnedCommands.Contains(toolName)))
-        {
-            var recovery = descriptor.Definition is not null
-                ? await _daemonRpc.ExecuteAsync(
-                    descriptor.Definition,
-                    safeArguments,
-                    cancellationToken)
-                : await _daemonRpc.ExecuteLegacyAsync(
-                    toolName,
-                    safeArguments,
-                    ResolveSafety(descriptor),
-                    cancellationToken);
-            if (recovery.Response is not null)
-                return ToToolResult(
-                    recovery.Response,
-                    descriptor.Port.ResponseType,
-                    MaximumOutputBytes(descriptor));
-            if (!recovery.ShouldFallback)
-                return new ToolResult(
-                    true,
-                    "The daemon accepted this request but its result is indeterminate; inspect the target before retrying.");
-
-            // The portable stdio host must remain usable before a daemon has been started,
-            // and while a stale daemon is being replaced. The same typed port is the narrow
-            // in-process recovery path described by ADR-0005.
-        }
+        // Only the daemon may hold a loaded workspace while it is enabled, so this host never runs
+        // such a command itself, not even when the daemon cannot be reached.
+        var runsInDaemon = !DaemonRuntime.IsDisabled && BelongsToDaemon(descriptor);
 
         try
         {
@@ -130,9 +103,23 @@ internal sealed class McpCommandAdapter(
             }
             else if (request is not DoctorRequest { InstallationOnly: true })
             {
-                var admission = AdmitWorkspaceRequest(descriptor, safeArguments, request);
+                var admission = AdmitWorkspaceRequest(
+                    descriptor,
+                    safeArguments,
+                    request,
+                    registerMsBuild: !runsInDaemon);
                 if (admission is not null)
                     return admission;
+            }
+
+            // An installation check must still answer when the daemon is what is broken.
+            if (runsInDaemon && request is not DoctorRequest { InstallationOnly: true })
+            {
+                return await InvokeDaemonAsync(
+                    descriptor,
+                    port,
+                    DaemonArguments(request, safeArguments),
+                    cancellationToken);
             }
 
             var result = await port.InvokeAsync(request, cancellationToken);
@@ -170,6 +157,67 @@ internal sealed class McpCommandAdapter(
             return new ToolResult(true, ex.Message);
         }
     }
+
+    private static bool BelongsToDaemon(ApplicationCommandDescriptor descriptor) =>
+        descriptor.Port is not null
+        && (RequiresWorkspace(descriptor)
+            || descriptor.Definition?.ExecutionPlacement == CommandExecutionPlacement.DaemonPreferred
+            || descriptor.Definition is null && DaemonOwnedCommands.Contains(descriptor.ToolName));
+
+    private async Task<ToolResult> InvokeDaemonAsync(
+        ApplicationCommandDescriptor descriptor,
+        ICommandApplicationPort port,
+        JsonElement arguments,
+        CancellationToken cancellationToken)
+    {
+        var recovery = descriptor.Definition is not null
+            ? await _daemonRpc.ExecuteAsync(
+                descriptor.Definition,
+                arguments,
+                cancellationToken)
+            : await _daemonRpc.ExecuteLegacyAsync(
+                descriptor.ToolName,
+                arguments,
+                ResolveSafety(descriptor),
+                cancellationToken);
+        if (recovery.Response is not null)
+        {
+            return ToToolResult(
+                recovery.Response,
+                port.ResponseType,
+                MaximumOutputBytes(descriptor));
+        }
+
+        if (!recovery.ShouldFallback)
+        {
+            return new ToolResult(
+                true,
+                "The daemon accepted this request but its result is indeterminate; inspect the target before retrying.");
+        }
+
+        return new ToolResult(true, SerializeError(RtError.ExternalToolFailure(
+            "The shared rt daemon could not be started. Nothing ran, so the request is safe to retry.",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["tool"] = descriptor.ToolName,
+                ["diagnoseWith"] = "rt maintainer daemon logs"
+            })));
+    }
+
+    // The daemon must act on the same path this host has just checked, not resolve a relative or
+    // missing one again from its own rules.
+    private static JsonElement DaemonArguments(object request, JsonElement arguments) => request switch
+    {
+        SemanticDiffOperationRequest semanticDiff =>
+            JsonSerializer.SerializeToElement(semanticDiff, RequestOptions),
+        DoctorRequest { InstallationOnly: false } doctor
+            when !string.IsNullOrWhiteSpace(doctor.Solution)
+                 && Path.IsPathFullyQualified(doctor.Directory) =>
+            JsonSerializer.SerializeToElement(
+                doctor with { Solution = Path.GetFullPath(doctor.Solution, doctor.Directory) },
+                RequestOptions),
+        _ => arguments
+    };
 
     private static ToolResult UnsupportedSemanticDiffFiles() =>
         new(true, SerializeError(new RtError(
@@ -279,7 +327,8 @@ internal sealed class McpCommandAdapter(
     private ToolResult? AdmitWorkspaceRequest(
         ApplicationCommandDescriptor descriptor,
         JsonElement arguments,
-        object? request)
+        object? request,
+        bool registerMsBuild)
     {
         if (!RequiresWorkspace(descriptor))
             return null;
@@ -288,6 +337,11 @@ internal sealed class McpCommandAdapter(
         if (trustRegistry is null
             || _hostOptions.TrustedRepositoryRoot is not null)
         {
+            if (!registerMsBuild)
+            {
+                return null;
+            }
+
             try
             {
                 MsBuildBootstrap.Register(
@@ -319,6 +373,11 @@ internal sealed class McpCommandAdapter(
                     [context.TargetArgument] = context.TrustPath,
                     ["grantThrough"] = "rt trust add, trusted CLI invocation, or MCP host startup"
                 })));
+        }
+
+        if (!registerMsBuild)
+        {
+            return null;
         }
 
         var binding = _msBuildBinding.EnsureRegistered(context.Directory);

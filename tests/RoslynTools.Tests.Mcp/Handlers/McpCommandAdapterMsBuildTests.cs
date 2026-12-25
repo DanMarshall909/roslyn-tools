@@ -518,6 +518,72 @@ public sealed class McpCommandAdapterMsBuildTests
         port.InvocationCount.ShouldBe(1);
     }
 
+    [Fact]
+    public async Task enabled_daemon_receives_a_trusted_solution_without_local_msbuild_registration()
+    {
+        using var experiment = DaemonRuntime.UseExperimentOverride(true);
+        using var repository = TestRepository.Create(withLinkedWorktree: false);
+        var registry = repository.CreateRegistry(repository.PrimaryPath);
+        var binding = new RecordingBinding(_ => throw new InvalidOperationException("must not register"));
+        var port = new DoctorProbePort();
+        var rpc = new RecordingRpcClient();
+        using var provider = CreateProvider(services => services.AddSingleton<ICommandApplicationPort>(port));
+        var adapter = CreateAdapter(provider, new McpHostOptions(trustRegistry: registry), binding, rpc);
+
+        var result = await InvokeDoctorAsync(adapter, repository.PrimarySolutionPath);
+
+        result.isError.ShouldBeFalse();
+        rpc.Arguments.ShouldHaveSingleItem().GetProperty("solution").GetString()
+            .ShouldBe(repository.PrimarySolutionPath);
+        binding.Directories.ShouldBeEmpty();
+        port.InvocationCount.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task enabled_daemon_receives_a_relative_doctor_solution_as_the_absolute_path_that_was_checked()
+    {
+        using var experiment = DaemonRuntime.UseExperimentOverride(true);
+        using var repository = TestRepository.Create(withLinkedWorktree: false);
+        var registry = repository.CreateRegistry(repository.PrimaryPath);
+        var binding = new RecordingBinding(_ => throw new InvalidOperationException("must not register"));
+        var rpc = new RecordingRpcClient();
+        using var provider = CreateProvider(
+            services => services.AddSingleton<ICommandApplicationPort>(new DoctorProbePort()));
+        var adapter = CreateAdapter(provider, new McpHostOptions(trustRegistry: registry), binding, rpc);
+        using var arguments = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            directory = repository.PrimaryPath,
+            solution = "App.slnx"
+        }));
+
+        await adapter.InvokeAsync("doctor", arguments.RootElement);
+
+        rpc.Arguments.ShouldHaveSingleItem().GetProperty("solution").GetString()
+            .ShouldBe(repository.PrimarySolutionPath);
+    }
+
+    [Fact]
+    public async Task enabled_daemon_is_never_called_for_an_untrusted_or_relative_target()
+    {
+        using var experiment = DaemonRuntime.UseExperimentOverride(true);
+        using var trustedRepository = TestRepository.Create(withLinkedWorktree: false);
+        using var untrustedRepository = TestRepository.Create(withLinkedWorktree: false);
+        var registry = trustedRepository.CreateRegistry(trustedRepository.PrimaryPath);
+        var binding = new RecordingBinding(_ => throw new InvalidOperationException("must not register"));
+        var port = new MissingSolutionProbePort();
+        var rpc = new RecordingRpcClient();
+        using var provider = CreateProvider(services => services.AddSingleton<ICommandApplicationPort>(port));
+        var adapter = CreateAdapter(provider, new McpHostOptions(trustRegistry: registry), binding, rpc);
+
+        var untrusted = await InvokeWorkspaceProbeAsync(adapter, untrustedRepository.PrimarySolutionPath);
+        var relative = await InvokeWorkspaceProbeAsync(adapter, "App.slnx");
+
+        untrusted.content.ShouldContain(nameof(RtErrorKind.TrustRequired));
+        relative.content.ShouldContain(nameof(RtErrorKind.InvalidInput));
+        rpc.Arguments.ShouldBeEmpty();
+        port.InvocationCount.ShouldBe(0);
+    }
+
     private static ServiceProvider CreateProvider(Action<IServiceCollection> addPorts)
     {
         var services = new ServiceCollection();
@@ -530,9 +596,10 @@ public sealed class McpCommandAdapterMsBuildTests
     private static McpCommandAdapter CreateAdapter(
         IServiceProvider provider,
         McpHostOptions options,
-        IMcpMsBuildBinding binding) => new(
+        IMcpMsBuildBinding binding,
+        IDaemonRpcClient? rpc = null) => new(
         provider.GetRequiredService<ApplicationCommandCatalog>(),
-        new DaemonRpcRecoveryCoordinator(new UnavailableRpcClient(), new UnavailableLauncher()),
+        new DaemonRpcRecoveryCoordinator(rpc ?? new UnavailableRpcClient(), new UnavailableLauncher()),
         options,
         binding);
 
@@ -651,6 +718,28 @@ public sealed class McpCommandAdapterMsBuildTests
             Task.FromResult(DoctorEnvironmentProbeResult.Healthy);
     }
 
+    private sealed class RecordingRpcClient : IDaemonRpcClient
+    {
+        internal List<JsonElement> Arguments { get; } = [];
+
+        public Task<DaemonRpcAttempt> ExecuteAsync(
+            string commandName,
+            JsonElement arguments,
+            CommandSafety safety,
+            CancellationToken cancellationToken = default)
+        {
+            Arguments.Add(arguments.Clone());
+            return Task.FromResult(new DaemonRpcAttempt(
+                DaemonRpcAttemptState.Completed,
+                new DaemonRpcResponse(
+                    DaemonRpcProtocol.CurrentVersion,
+                    "request",
+                    DaemonRpcJson.SerializeExecution(
+                        new CommandExecutionResult(new DoctorProbeResponse("daemon"), []))),
+                DispatchStarted: true));
+        }
+    }
+
     private sealed class UnavailableRpcClient : IDaemonRpcClient
     {
         public Task<DaemonRpcAttempt> ExecuteAsync(
@@ -665,7 +754,7 @@ public sealed class McpCommandAdapterMsBuildTests
 
     private sealed class UnavailableLauncher : IDaemonLauncher
     {
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default) =>
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(false);
     }
 

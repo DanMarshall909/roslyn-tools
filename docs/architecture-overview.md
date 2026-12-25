@@ -30,7 +30,7 @@ The target shape is:
 ┌─ Host adapters ─────────────────────────────────────────────────────┐
 │ CLI: bind arguments + render terminal output                        │
 │ MCP: protocol lifecycle + bind JSON + project typed result          │
-│ Daemon: trust-gated typed RPC + lifecycle control                    │
+│ Daemon: the one engine; trust-gated typed RPC + lifecycle control    │
 │ IDE: editor context + native UX (future)                             │
 └──────────────────────────────┬───────────────────────────────────────┘
                                │ typed request + explicit request context
@@ -58,10 +58,10 @@ The target shape is:
                                ▼
                      host-specific projection
 
-Optional daemon transport sits around the typed request/result boundary only. It uses
-an authenticated per-user endpoint or remains disabled; endpoint-name secrecy is not
-authorization. It is not an additional semantic layer and does not own workspaces or
-mutations.
+The daemon is on by default and is the one process that holds a loaded workspace
+(ADR-0110). Its transport sits around the typed request/result boundary. It uses a pipe
+that the operating system restricts to the current user; endpoint-name secrecy is not
+authorization. It is not an additional semantic layer.
 ```
 
 **Placement rule:** could the behaviour be tested without CLI, MCP, daemon, console, or process-global state in scope? If not, host concerns have leaked inward.
@@ -129,7 +129,7 @@ See [ADR-0107](adr/0107-semantic-static-dependency-planning.md).
 
 ### CI rule enforcement
 
-`rt ci check` uses the typed `CiCheckOperation` in-process for CLI and MCP. The
+`rt ci check` uses the typed `CiCheckOperation` for CLI (in-process) and MCP (in the daemon). The
 read-only `ICiCommand` marker extends the exactly-one-category invariant. Version 1
 policies compose architecture and complexity checks over one workspace; findings
 are never truncated or suppressed by architecture baselines. CLI compliance maps
@@ -140,8 +140,8 @@ and [CI usage](ci.md).
 ### Bounded external semantic review
 
 `rt analyze solid-review` is an optional provider-neutral ranking stage over deterministic
-`solid` candidates. It executes in-process through one typed application port shared by
-CLI and MCP. Preview is the default; repository trust and a separate
+`solid` candidates. It executes through one typed application port shared by the CLI
+(in-process) and MCP (in the daemon). Preview is the default; repository trust and a separate
 `--transmit-source` option are both required before bounded sanitized source can leave
 the machine. Each request contains one declaration and principle-relevant evidence,
 while the versioned result preserves the complete raw analysis beside advisory
@@ -552,18 +552,18 @@ or the persistent registry has at least one currently valid record; each call st
 revalidates its own target and returns `TrustRequired` for any other repository. This is
 a practical trusted-local preview path, not the durable protected physical-binding,
 audit, quota, revocation, lease, or evaluator-isolation guarantee specified by ADR-0011
-and platform hardening. For in-process recovery, the adapter deserializes an absolute
+and platform hardening. Before it forwards or runs a request, the MCP adapter deserializes an absolute
 solution or workspace target and revalidates it before SDK selection; request payloads
 therefore cannot make an untrusted `global.json` participate in process-global setup.
 The persistent daemon boundary follows the same ordering: it resolves the effective
 request target, proves current registry trust, and only then allows its SDK-context
 guard to inspect that target. Malformed or untrusted targets return `TrustRequired`
-without SDK inspection; invocation-scoped trusted CLI execution remains in-process.
-The direct daemon RPC dispatcher first admits only `DaemonPreferred` ports. An
-`InProcess` port returns structured `command_not_found` before argument
+without SDK inspection. An invocation's `--trust-repository` root travels with its
+request and applies to that request only.
+The daemon RPC dispatcher first admits only `DaemonPreferred` or MCP-visible ports. Any
+other port returns structured `command_not_found` before argument
 deserialization, target admission, SDK inspection, or invocation, even when a
-caller supplies a trusted solution. This enforces ADR-0008's placement rule at
-the receiver as well as in CLI/MCP routing.
+caller supplies a trusted solution.
 
 They also never treat `NoEvaluation` as permission for ambient reads. Untrusted
 file-only operations use a shared handle-relative reader rooted at the verified
@@ -576,8 +576,7 @@ results, diagnostics, logs, or caches.
 MCP `semantic_diff` two-file requests currently stop with `Unsupported` because
 its direct file provider does not satisfy that boundary; absolute paths or
 startup trust alone do not provide containment (ADR-0100).
-Direct daemon RPC cannot invoke that `InProcess` port either, so a trusted
-solution cannot mask outside file paths or a different Git directory.
+The MCP adapter refuses that mode before it forwards anything to the daemon.
 
 Each workspace request declares a semantic-input manifest: requested projects and
 transitive references; selected target frameworks, configurations, and compilation
@@ -1073,32 +1072,27 @@ same intake fence. A winning `Received` is cancelled idempotently through the ca
 operation; a winning `NotRecorded` fences the receiver, and an in-flight receiver keeps
 status indeterminate. No new apply or operation ID is created automatically.
 
-For the current hardening phase, the daemon is an optional typed transport adapter under [ADR-0008](adr/0008-daemon-transparent-passthrough-phase.md), with fail-closed endpoint authentication under [ADR-0009](adr/0009-authenticated-daemon-endpoints.md). [ADR-0017](adr/0017-bounded-read-only-workspace-reuse.md) permits one narrow stateful exception: a bounded, content-fingerprint-validated lease cache for doctor, outline, describe, search_symbols, source, and relationships. It has no mutation workspace, operation authority, CLI argument bridge for mutations, process-global request context, or raw payload logging. Every connection authenticates the client principal and daemon instance through OS-enforced peer identity/access control or an equivalent protected mutually authenticated local channel. If that boundary cannot be proven, the daemon remains disabled and direct execution may be selected only before dispatch. It must preserve the same typed observable result as direct execution.
+Under [ADR-0110](adr/0110-single-shared-engine.md), at most one `rt` process per user holds a loaded workspace. An operating-system lock on `engine.lock` in the state directory (`~/.rt`, or `RT_STATE_DIR`) is the authority. The daemon is on by default and holds that lock for its life. MCP hosts never load a workspace; an unavailable daemon is a typed error. A CLI command that must run in process asks the daemon to finish and stop, then holds the lock until it exits. Setting `daemon.enabled=false` or `RT_DAEMON_EXPERIMENT=0` gives up the guarantee.
+
+The daemon accepts many clients and runs one operation at a time. Requests have no response deadline. Each connection starts with a greeting, only a request that provably never ran is resent, and a mutation is never resent after dispatch. The pipe is restricted to the current user by the operating system, as [ADR-0009](adr/0009-authenticated-daemon-endpoints.md) requires. [ADR-0017](adr/0017-bounded-read-only-workspace-reuse.md) still governs the bounded, fingerprint-validated read-only cache.
 
 The CLI binds application arguments locally, and typed application adapters use
-structured daemon RPC to invoke ports. Public read-only commands are typed or
-explicitly local. The daemon's legacy envelope accepts only exact `ping` and
-`stop` controls; other argument arrays receive an error and cannot enter CLI
-parsing or execution. The stop client retains old wire fields solely to stop an
-older orphan daemon. The receiver logs request length rather than payload content.
-The typed dispatcher itself accepts only read-only `DaemonPreferred` ports;
-legacy compatibility ports and other `InProcess` ports are unavailable through
-this transport even when registered in the daemon process.
+structured daemon RPC to invoke ports. The daemon understands typed requests only:
+execute a command, or stop. It accepts `DaemonPreferred` and MCP-visible ports,
+including MCP-visible mutations; other ports return `command_not_found`.
 See [ADR-0054](adr/0054-cli-typed-daemon-dispatch-only.md) and
-[ADR-0055](adr/0055-daemon-legacy-control-only.md).
+[ADR-0110](adr/0110-single-shared-engine.md).
 
 MSBuild registration is process-global, so the daemon captures the exact SDK instance
 it registers: normalized MSBuild path plus version. Each typed request resolves the SDK
 instance for its effective solution directory before invocation. A different path or
-version fails closed with structured `daemonRestartRequired` context naming the
-registered and requested identities; the caller must restart from a compatible SDK
-context. Linked worktrees are compatible only when they resolve to that same instance.
-Daemon startup therefore refuses an unscoped `RegisterDefaults` or manual-path
-fallback whose selected instance cannot be captured; direct in-process execution
-retains those compatibility fallbacks.
+version returns structured `daemonRestartRequired` context without running the request.
+The client then has the daemon finish and exit, starts a replacement for the requested
+directory, and sends the request again. Daemon startup refuses an unscoped
+`RegisterDefaults` or manual-path fallback whose selected instance cannot be captured.
 
-The long-lived MCP host applies the same process-global identity invariant when daemon
-execution is unavailable. It binds the first trusted in-process request to the exact
+With the daemon turned off, the long-lived MCP host applies the same process-global
+identity invariant. It binds the first trusted in-process request to the exact
 normalized MSBuild path and version selected from that request's effective solution
 directory, never the server startup directory. Later worktrees may run only when they
 select the same identity; mismatch or unresolved selection returns structured
@@ -1215,9 +1209,9 @@ The tool is its own customer, but dogfooding does not replace correctness eviden
 ## Current migration tensions
 
 - **The canonical operation migration is incomplete.** A subset of commands has typed ports; the remainder still uses compatibility paths. The migration manifest is the current source for counts. Complete the five-command spine before broad fan-out.
-- **Daemon application routing is typed.** The legacy envelope accepts only
-  exact lifecycle controls; application operations use structured typed RPC.
-  Mutation RPC remains disabled during the separate mutation safety work.
+- **Daemon application routing is typed.** The daemon accepts only typed execute
+  and stop requests. MCP-visible mutations run in it (ADR-0110); the separate
+  mutation safety work is still open.
 - **Durable Prepare is maintainer-only, no-effect, and experimental.** Core has a
   canonical plan, exact-byte reader, fail-closed durable plan and lifecycle stores, and
   the restart-reconcilable handoff in
@@ -1341,7 +1335,7 @@ The tool is its own customer, but dogfooding does not replace correctness eviden
 - **Capability flags remain partly ad hoc.** Continue the central-catalogue migration; do not create more command-local known options.
 - **Output and suggestion fan-out remain incomplete.** Follow-ons, schemas, provenance, confidence, and limitations must be uniform before stable admission.
 - **Build/release claims exceed current evidence.** The three implicit Debug build hooks for formatting, command-reference generation, and user-profile skill deployment were removed ([ADR-0093](adr/0093-remove-implicit-debug-build-writes.md)). A Linux CI purity gate now checks separate restore, Debug build, and test phases against authored checkout files and a disposable profile ([ADR-0094](adr/0094-verify-normal-build-purity.md)); Windows and macOS evidence remains open. Version metadata still claims `1.0.0`, and distribution verification is not yet native end-to-end. Treat release hardening as product correctness.
-- **The broader workspace daemon remains parked.** ADR-0017 admits only bounded read-only reuse for six named semantic operations. Generic sessions, incremental mutation, durable/cross-machine state, hot-upgrade draining, and daemon-owned mutation still require the remaining trust, mutation, protocol, and canonical-operation gates plus a separate decision.
+- **The broader workspace daemon remains parked.** ADR-0017 admits only bounded read-only reuse for six named semantic operations, and ADR-0110 makes the daemon the one place a workspace is loaded. Generic sessions, incremental mutation, durable or cross-machine state and hot-upgrade draining still need their own gates and decisions.
 
 ## Updating this document
 

@@ -57,27 +57,147 @@ public sealed class DaemonRpcRecoveryCoordinatorTests
     }
 
     [Fact]
-    public async Task Mutation_is_redirected_in_process_before_rpc_dispatch()
+    public async Task Mutation_runs_in_the_daemon()
     {
-        var attempt = new DaemonRpcAttempt(
-            DaemonRpcAttemptState.IndeterminateAfterDispatch,
-            null,
-            DispatchStarted: true);
-        var rpc = new StubRpcClient(attempt);
+        var response = CompletedResponse();
+        var rpc = new StubRpcClient(Unavailable(), Completed(response));
         var launcher = new StubLauncher(started: true);
-        var recovery = new DaemonRpcRecoveryCoordinator(rpc, launcher);
 
-        var result = await recovery.ExecuteAsync(
+        var result = await new DaemonRpcRecoveryCoordinator(rpc, launcher).ExecuteAsync(
             AddDependencyCommandDefinition.Definition,
-            Arguments,
-            CancellationToken.None);
+            Arguments);
+
+        result.Response.ShouldBeSameAs(response);
+        result.ShouldFallback.ShouldBeFalse();
+        launcher.CallCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Mutation_with_a_lost_response_is_never_resent_or_run_elsewhere()
+    {
+        var rpc = new StubRpcClient(
+            new DaemonRpcAttempt(
+                DaemonRpcAttemptState.IndeterminateAfterDispatch, null, DispatchStarted: true),
+            Completed(CompletedResponse()));
+        var launcher = new StubLauncher(started: true);
+
+        var result = await new DaemonRpcRecoveryCoordinator(rpc, launcher).ExecuteAsync(
+            AddDependencyCommandDefinition.Definition,
+            Arguments);
+
+        result.Response.ShouldBeNull();
+        result.ShouldFallback.ShouldBeFalse();
+        rpc.CallCount.ShouldBe(1);
+        launcher.CallCount.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Failed_startup_reports_that_the_request_never_ran()
+    {
+        var rpc = new StubRpcClient(Unavailable());
+        var launcher = new StubLauncher(started: false);
+
+        var result = await new DaemonRpcRecoveryCoordinator(rpc, launcher).ExecuteAsync(
+            AddDependencyCommandDefinition.Definition,
+            Arguments);
 
         result.Response.ShouldBeNull();
         result.ShouldFallback.ShouldBeTrue();
-        result.LastAttempt.State.ShouldBe(DaemonRpcAttemptState.UnavailableBeforeDispatch);
-        result.LastAttempt.DispatchStarted.ShouldBeFalse();
-        rpc.CallCount.ShouldBe(0);
+        rpc.CallCount.ShouldBe(1);
+        launcher.CallCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_daemon_bound_to_another_sdk_is_replaced_for_the_requested_directory()
+    {
+        var response = CompletedResponse();
+        var rpc = new StubRpcClient(
+            Completed(Refused(DaemonRpcErrorCodes.CommandFailed, new Dictionary<string, string>
+            {
+                ["requestedDirectory"] = "D:/other",
+                ["requestedMsBuildPath"] = "sdk-a",
+                ["daemonRestartRequired"] = "true"
+            })),
+            Completed(response));
+        var launcher = new StubLauncher(started: true);
+
+        var result = await new DaemonRpcRecoveryCoordinator(rpc, launcher).ExecuteAsync(
+            OutlineCommandDefinition.Definition,
+            Arguments);
+
+        result.Response.ShouldBeSameAs(response);
+        launcher.StoppedInstances.ShouldBe([InstanceId]);
+        launcher.SdkDirectories.ShouldBe(["D:/other"]);
+    }
+
+    [Fact]
+    public async Task An_sdk_no_daemon_can_select_is_reported_without_a_restart()
+    {
+        var refusal = Refused(DaemonRpcErrorCodes.CommandFailed, new Dictionary<string, string>
+        {
+            ["daemonRestartRequired"] = "true"
+        });
+        var rpc = new StubRpcClient(Completed(refusal));
+        var launcher = new StubLauncher(started: true);
+
+        var result = await new DaemonRpcRecoveryCoordinator(rpc, launcher).ExecuteAsync(
+            OutlineCommandDefinition.Definition,
+            Arguments);
+
+        result.Response.ShouldBeSameAs(refusal);
         launcher.CallCount.ShouldBe(0);
+        launcher.StoppedInstances.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task A_request_refused_by_a_stopping_daemon_is_sent_to_the_next_one()
+    {
+        var response = CompletedResponse();
+        var rpc = new StubRpcClient(
+            Completed(Refused(DaemonRpcErrorCodes.Draining)),
+            Completed(response));
+        var launcher = new StubLauncher(started: true);
+
+        var result = await new DaemonRpcRecoveryCoordinator(rpc, launcher).ExecuteAsync(
+            AddDependencyCommandDefinition.Definition,
+            Arguments);
+
+        result.Response.ShouldBeSameAs(response);
+        launcher.CallCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_daemon_that_never_becomes_usable_ends_in_an_answer()
+    {
+        var rpc = new StubRpcClient(Enumerable
+            .Repeat(Unavailable(), DaemonRpcRecoveryCoordinator.MaximumStarts + 1)
+            .ToArray());
+        var launcher = new StubLauncher(started: true);
+
+        var result = await new DaemonRpcRecoveryCoordinator(rpc, launcher).ExecuteAsync(
+            OutlineCommandDefinition.Definition,
+            Arguments);
+
+        result.ShouldFallback.ShouldBeTrue();
+        launcher.CallCount.ShouldBe(DaemonRpcRecoveryCoordinator.MaximumStarts);
+    }
+
+    [Fact]
+    public async Task Client_reports_a_connection_closed_before_the_greeting_as_never_dispatched()
+    {
+        var pipeName = $"rt-recovery-test-{Guid.NewGuid():N}";
+        await using var server = DaemonPipes.CreateServer(pipeName);
+        var serverTask = Task.Run(async () =>
+        {
+            await server.WaitForConnectionAsync();
+            server.Disconnect();
+        });
+
+        var attempt = await new DaemonRpcClient(pipeName).ExecuteAsync(
+            "outline", Arguments, CommandSafety.ReviewByDefault);
+        await serverTask;
+
+        attempt.State.ShouldBe(DaemonRpcAttemptState.UnavailableBeforeDispatch);
     }
 
     [Fact]
@@ -104,81 +224,6 @@ public sealed class DaemonRpcRecoveryCoordinatorTests
         result.ShouldFallback.ShouldBeFalse();
         result.LastAttempt.State.ShouldBe(DaemonRpcAttemptState.IndeterminateAfterDispatch);
         rpc.CallCount.ShouldBe(1);
-        launcher.CallCount.ShouldBe(0);
-    }
-
-    [Fact]
-    public async Task Failed_startup_allows_safe_in_process_fallback()
-    {
-        var rpc = new StubRpcClient(new DaemonRpcAttempt(
-            DaemonRpcAttemptState.UnavailableBeforeDispatch,
-            null,
-            DispatchStarted: false));
-        var launcher = new StubLauncher(started: false);
-        var recovery = new DaemonRpcRecoveryCoordinator(rpc, launcher);
-
-        var result = await recovery.ExecuteAsync(
-            AddDependencyCommandDefinition.Definition,
-            Arguments);
-
-        result.Response.ShouldBeNull();
-        result.ShouldFallback.ShouldBeTrue();
-        rpc.CallCount.ShouldBe(0);
-        launcher.CallCount.ShouldBe(0);
-    }
-
-    [Fact]
-    public async Task Mutation_never_starts_or_retries_the_daemon()
-    {
-        var response = CompletedResponse();
-        var rpc = new StubRpcClient(
-            new DaemonRpcAttempt(
-                DaemonRpcAttemptState.UnavailableBeforeDispatch,
-                null,
-                DispatchStarted: false),
-            new DaemonRpcAttempt(
-                DaemonRpcAttemptState.Completed,
-                response,
-                DispatchStarted: true));
-        var launcher = new StubLauncher(started: true);
-        var recovery = new DaemonRpcRecoveryCoordinator(rpc, launcher);
-
-        var result = await recovery.ExecuteAsync(
-            AddDependencyCommandDefinition.Definition,
-            Arguments);
-
-        result.Response.ShouldBeNull();
-        result.ShouldFallback.ShouldBeTrue();
-        result.LastAttempt.State.ShouldBe(DaemonRpcAttemptState.UnavailableBeforeDispatch);
-        result.LastAttempt.DispatchStarted.ShouldBeFalse();
-        rpc.CallCount.ShouldBe(0);
-        launcher.CallCount.ShouldBe(0);
-    }
-
-    [Fact]
-    public async Task Mutation_short_circuit_does_not_observe_queued_indeterminate_attempts()
-    {
-        var rpc = new StubRpcClient(
-            new DaemonRpcAttempt(
-                DaemonRpcAttemptState.UnavailableBeforeDispatch,
-                null,
-                DispatchStarted: false),
-            new DaemonRpcAttempt(
-                DaemonRpcAttemptState.IndeterminateAfterDispatch,
-                null,
-                DispatchStarted: true));
-        var launcher = new StubLauncher(started: true);
-        var recovery = new DaemonRpcRecoveryCoordinator(rpc, launcher);
-
-        var result = await recovery.ExecuteAsync(
-            AddDependencyCommandDefinition.Definition,
-            Arguments);
-
-        result.Response.ShouldBeNull();
-        result.ShouldFallback.ShouldBeTrue();
-        result.LastAttempt.State.ShouldBe(DaemonRpcAttemptState.UnavailableBeforeDispatch);
-        result.LastAttempt.DispatchStarted.ShouldBeFalse();
-        rpc.CallCount.ShouldBe(0);
         launcher.CallCount.ShouldBe(0);
     }
 
@@ -249,6 +294,7 @@ public sealed class DaemonRpcRecoveryCoordinatorTests
         var serverTask = Task.Run(async () =>
         {
             await server.WaitForConnectionAsync();
+            await SendGreetingAsync(server);
             using var reader = new StreamReader(server, new UTF8Encoding(false), leaveOpen: true);
             (await reader.ReadLineAsync()).ShouldNotBeNull();
             server.Disconnect();
@@ -279,6 +325,7 @@ public sealed class DaemonRpcRecoveryCoordinatorTests
         var serverTask = Task.Run(async () =>
         {
             await server.WaitForConnectionAsync();
+            await SendGreetingAsync(server);
             using var reader = new StreamReader(server, new UTF8Encoding(false), leaveOpen: true);
             (await reader.ReadLineAsync()).ShouldNotBeNull();
             await using var writer = new StreamWriter(server, new UTF8Encoding(false), leaveOpen: true)
@@ -299,6 +346,28 @@ public sealed class DaemonRpcRecoveryCoordinatorTests
         attempt.DispatchStarted.ShouldBeTrue();
         attempt.Response.ShouldBeNull();
     }
+
+    private const string InstanceId = "instance";
+
+    private static async Task SendGreetingAsync(Stream pipe)
+    {
+        await using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true);
+        await writer.WriteLineAsync(JsonSerializer.Serialize(
+            new DaemonGreeting(DaemonRpcProtocol.CurrentVersion, InstanceId), DaemonRpcJson.Options));
+    }
+
+    private static DaemonRpcAttempt Unavailable() => new(
+        DaemonRpcAttemptState.UnavailableBeforeDispatch, null, DispatchStarted: false);
+
+    private static DaemonRpcAttempt Completed(DaemonRpcResponse response) => new(
+        DaemonRpcAttemptState.Completed, response, DispatchStarted: true);
+
+    private static DaemonRpcResponse Refused(string code, IReadOnlyDictionary<string, string>? context = null) =>
+        new(
+            DaemonRpcProtocol.CurrentVersion,
+            "request",
+            Error: new DaemonRpcError(code, "refused", RtErrorKind.ExternalToolFailure, context),
+            InstanceId: InstanceId);
 
     private static DaemonRpcResponse CompletedResponse() => new(
         DaemonRpcProtocol.CurrentVersion,
@@ -336,10 +405,21 @@ public sealed class DaemonRpcRecoveryCoordinatorTests
     {
         internal int CallCount { get; private set; }
 
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default)
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default)
         {
             CallCount++;
+            SdkDirectories.Add(sdkDirectory);
             return Task.FromResult(started);
+        }
+
+        internal List<string?> SdkDirectories { get; } = [];
+
+        internal List<string?> StoppedInstances { get; } = [];
+
+        public Task RequestStopAsync(string? instanceId, CancellationToken cancellationToken = default)
+        {
+            StoppedInstances.Add(instanceId);
+            return Task.CompletedTask;
         }
     }
 }

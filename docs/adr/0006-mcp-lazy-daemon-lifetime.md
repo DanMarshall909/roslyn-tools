@@ -1,6 +1,6 @@
 # ADR-0006: MCP lazy daemon lifetime
 
-- Status: Superseded in part by [ADR-0008](0008-daemon-transparent-passthrough-phase.md)
+- Status: Superseded in part by [ADR-0008](0008-daemon-transparent-passthrough-phase.md); fallback and explicit-start lifetime superseded by [ADR-0110](0110-single-shared-engine.md)
 - Date: 2026-08-26
 - Stories: daemon RPC recovery
 

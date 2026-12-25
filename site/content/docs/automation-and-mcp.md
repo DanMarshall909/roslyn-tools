@@ -91,23 +91,41 @@ tools. Names are exact and validated against the public MCP catalogue during sta
 The same policy controls discovery and invocation. It does not hide CLI commands or
 grant repository trust.
 
+## One shared engine
+
+A background daemon holds the loaded solution, and it is on by default. At most one `rt`
+process per user holds a loaded workspace.
+
+- Each MCP client still has its own stdio server, but that server never loads a solution.
+  It sends workspace commands to the daemon. If the daemon is unavailable, the call
+  returns an error.
+- CLI read-only commands use the daemon. A CLI command that must run in its own process
+  first asks the daemon to finish and stop.
+- The daemon runs one operation at a time, so a slow load delays other clients.
+- `solid_review` reads its API key from the environment of the process that started the
+  daemon.
+
+To opt out, set `daemon.enabled` to `false` or `RT_DAEMON_EXPERIMENT=0`. Each `rt`
+process then loads its own copy of the solution.
+
 Run `rt config --json` to inspect the selected files, effective values, and value
 sources. The command remains available when a file is invalid and does not start
 MSBuild or route through the daemon.
 
 ## Server lifetime and memory
 
-Each MCP client session starts its own stdio server, and no workspace loads until the
-first tool call. Each server stays cheap while idle and exits when its client is gone:
+Each MCP client session starts its own stdio server. With the daemon on, the server
+loads no workspace, so it stays small. It exits when its client is gone:
 
 - It exits when stdin closes or when the process that launched it exits, even if
   another process still holds its stdin pipe. Shutdown is bounded to a few seconds.
-- It releases a cached read-only workspace that no tool call has used for 10 minutes,
-  and loads it again on next use.
+- The daemon holds the loaded workspaces and stops after ten idle minutes by default.
+- With the daemon turned off, the server loads its own workspace. It releases a cached
+  read-only workspace that no tool call has used for 10 minutes.
 
 | Environment variable | Effect |
 | --- | --- |
-| `RT_MCP_IDLE_RELEASE_SECONDS` | Seconds a cached workspace may go unused before release. `0` keeps workspaces until eviction or exit. |
+| `RT_MCP_IDLE_RELEASE_SECONDS` | Daemon off only. Seconds a cached workspace may go unused before release. `0` keeps workspaces until eviction or exit. |
 | `RT_MCP_PARENT_PID` | Process to watch instead of the server's own parent. Set it in a launcher script that sits between the MCP client and the server, so the server exits with the client. |
 
 ## Give agents semantic tools

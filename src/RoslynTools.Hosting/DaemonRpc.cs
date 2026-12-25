@@ -8,6 +8,12 @@ using RoslynTools.Services;
 
 namespace RoslynTools.Daemon.Rpc;
 
+/// <summary>
+///     The daemon's first line on every connection. A client that never receives it has proved
+///     that its request was not accepted, however the connection ended.
+/// </summary>
+internal sealed record DaemonGreeting(int ProtocolVersion, string InstanceId);
+
 /// <summary>Versioned request for typed command execution owned by the daemon.</summary>
 internal sealed record DaemonRpcRequest(
     int ProtocolVersion,
@@ -15,7 +21,8 @@ internal sealed record DaemonRpcRequest(
     string Method,
     string CommandName,
     JsonElement Arguments,
-    string? WorkingDirectory = null);
+    string? WorkingDirectory = null,
+    string? TrustedRepositoryRoot = null);
 
 /// <summary>Transport-neutral error returned by the daemon RPC boundary.</summary>
 internal sealed record DaemonRpcError(
@@ -30,12 +37,19 @@ internal sealed record DaemonRpcResponse(
     int ProtocolVersion,
     string RequestId,
     JsonElement? Result = null,
-    DaemonRpcError? Error = null);
+    DaemonRpcError? Error = null,
+    string? InstanceId = null);
 
 internal static class DaemonRpcProtocol
 {
-    internal const int CurrentVersion = 1;
+    internal const int CurrentVersion = 2;
     internal const string ExecuteCommandMethod = "commands/execute";
+
+    /// <summary>
+    ///     Asks the daemon to finish accepted work and exit. The command name carries the
+    ///     instance to stop, or is empty to stop whichever daemon answers.
+    /// </summary>
+    internal const string StopMethod = "daemon/stop";
 }
 
 internal static class DaemonRpcJson
@@ -64,12 +78,15 @@ internal static class DaemonRpcErrorCodes
     internal const string CommandNotFound = "command_not_found";
     internal const string InvalidArguments = "invalid_arguments";
     internal const string CommandFailed = "command_failed";
+
+    /// <summary>The daemon is stopping and did not run the request, so it is safe to resend.</summary>
+    internal const string Draining = "daemon_draining";
 }
 
 /// <summary>Shared daemon transport facts; host adapters own the pipe server lifecycle.</summary>
 internal static class DaemonTransport
 {
-    internal const string PipeName = "rt-daemon";
+    internal static string PipeName => DaemonStatePaths.PipeName;
 }
 
 /// <summary>Process-level daemon routing controls shared by every host adapter.</summary>
@@ -145,21 +162,45 @@ internal sealed record DaemonRpcAttempt
     public bool DispatchStarted { get; }
 }
 
-/// <summary>Starts or confirms reachability of the shared local daemon.</summary>
+/// <summary>Starts, confirms and stops the shared local daemon.</summary>
 internal interface IDaemonLauncher
 {
-    Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default);
+    /// <summary>
+    ///     Returns true once a daemon accepts connections, starting one for
+    ///     <paramref name="sdkDirectory" /> when none is running.
+    /// </summary>
+    Task<bool> EnsureStartedAsync(
+        string? sdkDirectory = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    ///     Asks a daemon to finish accepted work and exit. A named instance that has already been
+    ///     replaced is left alone. Does nothing when no daemon answers.
+    /// </summary>
+    Task RequestStopAsync(string? instanceId, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 }
 
-/// <summary>The shared recovery decision consumed by CLI and MCP host adapters.</summary>
+/// <summary>
+///     The shared recovery decision consumed by CLI and MCP host adapters.
+///     <see cref="ShouldFallback" /> means the request provably never ran, so a host that can
+///     take exclusive ownership of the engine may run it itself.
+/// </summary>
 internal sealed record DaemonRpcRecoveryResult(
     DaemonRpcResponse? Response,
     bool ShouldFallback,
     DaemonRpcAttempt LastAttempt);
 
-/// <summary>Applies the single safe start, retry, and in-process fallback policy.</summary>
+/// <summary>
+///     Gets one request to the one daemon. It starts a missing daemon and replaces one bound to
+///     another SDK or protocol, and resends only requests that provably never ran.
+/// </summary>
 internal sealed class DaemonRpcRecoveryCoordinator
 {
+    // Another client may stop the daemon between its start and our request, so a start can need
+    // repeating; the bound turns a daemon that never becomes usable into an error.
+    internal const int MaximumStarts = 10;
+
     private readonly IDaemonRpcClient _daemonRpc;
     private readonly IDaemonLauncher _daemonLauncher;
     private readonly bool _autoStart;
@@ -205,52 +246,78 @@ internal sealed class DaemonRpcRecoveryCoordinator
         CommandSafety safety,
         CancellationToken cancellationToken = default)
     {
-        if (safety.Effect == CommandEffect.Mutation)
+        for (var starts = 0; ; starts++)
         {
-            return new DaemonRpcRecoveryResult(
-                null,
-                ShouldFallback: true,
-                new DaemonRpcAttempt(
-                    DaemonRpcAttemptState.UnavailableBeforeDispatch,
-                    null,
-                    DispatchStarted: false));
+            var attempt = await _daemonRpc.ExecuteAsync(
+                commandName,
+                arguments,
+                safety,
+                cancellationToken);
+            var sdkDirectory = SdkDirectoryOf(arguments);
+            switch (attempt.State)
+            {
+                case DaemonRpcAttemptState.IndeterminateAfterDispatch:
+                    return new DaemonRpcRecoveryResult(null, false, attempt);
+                case DaemonRpcAttemptState.Completed when !NeedsAnotherDaemon(attempt.Response!):
+                    return new DaemonRpcRecoveryResult(attempt.Response, false, attempt);
+            }
+
+            if (!_autoStart || starts == MaximumStarts)
+            {
+                return attempt.Response is { } refused && refused.Error?.Code != DaemonRpcErrorCodes.Draining
+                    ? new DaemonRpcRecoveryResult(refused, false, attempt)
+                    : new DaemonRpcRecoveryResult(null, true, attempt);
+            }
+
+            if (attempt.Response is { } unusable)
+            {
+                if (unusable.Error?.Context?.TryGetValue("requestedDirectory", out var requested) == true)
+                {
+                    sdkDirectory = requested;
+                }
+
+                await _daemonLauncher.RequestStopAsync(unusable.InstanceId, cancellationToken);
+            }
+
+            if (!await _daemonLauncher.EnsureStartedAsync(sdkDirectory, cancellationToken))
+            {
+                return new DaemonRpcRecoveryResult(null, true, attempt);
+            }
+        }
+    }
+
+    private static bool NeedsAnotherDaemon(DaemonRpcResponse response) =>
+        response.Error is { } error
+        && (error.Code is DaemonRpcErrorCodes.Draining or DaemonRpcErrorCodes.IncompatibleProtocol
+            // Only a proven SDK difference is cured by a new daemon; an SDK that cannot be
+            // selected at all fails the same way every time.
+            || error.Context?.ContainsKey("requestedMsBuildPath") == true
+            && error.Context.ContainsKey("daemonRestartRequired"));
+
+    private static string? SdkDirectoryOf(JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object)
+        {
+            return null;
         }
 
-        var attempt = await _daemonRpc.ExecuteAsync(
-            commandName,
-            arguments,
-            safety,
-            cancellationToken);
-        if (attempt.State == DaemonRpcAttemptState.Completed)
-            return new DaemonRpcRecoveryResult(attempt.Response, false, attempt);
-
-        if (attempt.State == DaemonRpcAttemptState.IndeterminateAfterDispatch)
-            return new DaemonRpcRecoveryResult(null, false, attempt);
-
-        if (!_autoStart)
-            return new DaemonRpcRecoveryResult(null, true, attempt);
-
-        if (!await _daemonLauncher.EnsureStartedAsync(cancellationToken))
-            return new DaemonRpcRecoveryResult(null, true, attempt);
-
-        var retry = await _daemonRpc.ExecuteAsync(
-            commandName,
-            arguments,
-            safety,
-            cancellationToken);
-        if (retry.State == DaemonRpcAttemptState.Completed)
-            return new DaemonRpcRecoveryResult(retry.Response, false, retry);
-
-        return new DaemonRpcRecoveryResult(
-            null,
-            retry.State == DaemonRpcAttemptState.UnavailableBeforeDispatch,
-            retry);
+        return PathArgument(arguments, "solution") is { } solution
+            ? Path.GetDirectoryName(solution)
+            : PathArgument(arguments, "directory");
     }
+
+    private static string? PathArgument(JsonElement arguments, string name) => arguments
+        .EnumerateObject()
+        .Where(property => string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)
+                           && property.Value.ValueKind == JsonValueKind.String)
+        .Select(property => property.Value.GetString())
+        .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value) && Path.IsPathFullyQualified(value));
 }
 
 /// <summary>Thin local-RPC client for a typed daemon command invocation.</summary>
 internal sealed class DaemonRpcClient : IDaemonRpcClient
 {
+    private static readonly TimeSpan GreetingTimeout = TimeSpan.FromSeconds(10);
     private readonly string _pipeName;
 
     private static readonly UTF8Encoding NoBom = new(false, true);
@@ -273,20 +340,17 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
         var waitForTerminalResponse = safety.Effect == CommandEffect.Mutation;
         var dispatchStarted = false;
 
-        await using var pipe = new NamedPipeClientStream(
-            ".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (!waitForTerminalResponse)
-            deadline.CancelAfter(TimeSpan.FromSeconds(10));
-
+        // A cold solution load takes minutes, so an accepted request has no deadline of its own:
+        // it ends with a response, a broken pipe, or the caller's cancellation.
+        await using var pipe = DaemonPipes.CreateClient(_pipeName);
         var responseToken = waitForTerminalResponse
             ? CancellationToken.None
-            : deadline.Token;
-        using var closePipeOnDeadline = responseToken.Register(pipe.Dispose);
+            : cancellationToken;
+        using var closePipeOnCancellation = responseToken.Register(pipe.Dispose);
 
         try
         {
-            using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             connectDeadline.CancelAfter(TimeSpan.FromSeconds(1));
             await pipe.ConnectAsync(connectDeadline.Token);
             if (waitForTerminalResponse)
@@ -298,15 +362,29 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
                 DaemonRpcProtocol.ExecuteCommandMethod,
                 commandName,
                 arguments.Clone(),
-                Directory.GetCurrentDirectory());
+                Directory.GetCurrentDirectory(),
+                RepositoryTrustContext.TrustedRepositoryRoot);
             await using var writer = new StreamWriter(pipe, NoBom, 1024, true) { AutoFlush = true };
+            using var reader = new StreamReader(pipe, NoBom, false, 1024, true);
+            using var greetingDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            greetingDeadline.CancelAfter(GreetingTimeout);
+            if (await reader.ReadLineAsync(greetingDeadline.Token) is null)
+            {
+                return new DaemonRpcAttempt(
+                    DaemonRpcAttemptState.UnavailableBeforeDispatch, null, DispatchStarted: false);
+            }
+
             dispatchStarted = true;
             await writer.WriteLineAsync(
                 JsonSerializer.Serialize(request, DaemonRpcJson.Options).AsMemory(),
-                deadline.Token);
+                waitForTerminalResponse ? CancellationToken.None : cancellationToken);
 
-            using var reader = new StreamReader(pipe, NoBom, false, 1024, true);
             var line = await reader.ReadLineAsync(responseToken);
+            if (line is null)
+            {
+                responseToken.ThrowIfCancellationRequested();
+            }
+
             var response = line is null
                 ? null
                 : JsonSerializer.Deserialize<DaemonRpcResponse>(line, DaemonRpcJson.Options);
@@ -329,8 +407,15 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
         catch (Exception ex) when (ex is IOException
                                    or JsonException
                                    or OperationCanceledException
-                                   or ObjectDisposedException)
+                                   or ObjectDisposedException
+                                   or UnauthorizedAccessException)
         {
+            // Cancellation closes the pipe, which can surface as a broken read instead.
+            if (ShouldPreserveCallerCancellation(dispatchStarted, safety))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             return new DaemonRpcAttempt(
                 dispatchStarted
                     ? DaemonRpcAttemptState.IndeterminateAfterDispatch
@@ -346,28 +431,59 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
         !dispatchStarted || safety.Effect == CommandEffect.ReadOnly;
 }
 
-/// <summary>
-/// Resolves typed command application ports and executes them without entering CLI parsing or output rendering.
-/// </summary>
 internal interface IDaemonSdkContextGuard
 {
     Result<bool, RtError> Check(string directory);
 }
 
-internal sealed class DaemonCommandDispatcher
+/// <summary>
+///     Gives an operation the client's current directory, so relative arguments mean what they
+///     meant to the caller. Only a daemon process may register one: it changes process state.
+/// </summary>
+internal interface IDaemonProcessContext
+{
+    IDisposable Enter(string? workingDirectory);
+}
+
+/// <summary>
+/// Resolves typed command application ports and executes them without entering CLI parsing or output rendering.
+/// Runs one operation at a time: services share a workspace loader that replaces its workspace on each load.
+/// </summary>
+internal sealed class DaemonCommandDispatcher : IDisposable
 {
     private readonly Dictionary<string, ICommandApplicationPort> _ports;
     private readonly RepositoryTrustRegistry? _trustRegistry;
     private readonly IDaemonSdkContextGuard? _sdkContextGuard;
+    private readonly IDaemonProcessContext? _processContext;
+    private readonly SemaphoreSlim _operationGate = new(1, 1);
+    private readonly CancellationTokenSource _draining = new();
 
     internal DaemonCommandDispatcher(
         IEnumerable<ICommandApplicationPort> ports,
         RepositoryTrustRegistry? trustRegistry = null,
-        IDaemonSdkContextGuard? sdkContextGuard = null)
+        IDaemonSdkContextGuard? sdkContextGuard = null,
+        IDaemonProcessContext? processContext = null)
     {
         _ports = ports.ToDictionary(port => port.Definition.Name, StringComparer.Ordinal);
         _trustRegistry = trustRegistry;
         _sdkContextGuard = sdkContextGuard;
+        _processContext = processContext;
+    }
+
+    /// <summary>
+    ///     Refuses every operation that has not begun. The running one finishes; the refused ones
+    ///     report <see cref="DaemonRpcErrorCodes.Draining" />, so their clients can resend them.
+    /// </summary>
+    internal void BeginDrain() => _draining.Cancel();
+
+    internal bool IsReadOnly(string commandName) =>
+        _ports.TryGetValue(NormalizeCommandName(commandName), out var port)
+        && port.Definition.Safety.Effect == CommandEffect.ReadOnly;
+
+    public void Dispose()
+    {
+        _draining.Dispose();
+        _operationGate.Dispose();
     }
 
     internal async Task<DaemonRpcResponse> ExecuteAsync(
@@ -385,7 +501,8 @@ internal sealed class DaemonCommandDispatcher
             return Failure(request, DaemonRpcErrorCodes.CommandNotFound,
                 $"Command '{request.CommandName}' does not have a typed application port.");
 
-        if (port.Definition.ExecutionPlacement != CommandExecutionPlacement.DaemonPreferred)
+        if (port.Definition.ExecutionPlacement != CommandExecutionPlacement.DaemonPreferred
+            && !port.Definition.McpVisible)
             return Failure(
                 request,
                 DaemonRpcErrorCodes.CommandNotFound,
@@ -407,6 +524,15 @@ internal sealed class DaemonCommandDispatcher
         if (typedRequest is null)
             return Failure(request, DaemonRpcErrorCodes.InvalidArguments, "Command arguments cannot be null.");
 
+        // ADR-0100: only the CLI may compare two arbitrary files. No daemon client may name them.
+        if (typedRequest is Services.SemanticDiff.SemanticDiffOperationRequest { Files.Length: > 0 })
+        {
+            return Failure(
+                request,
+                DaemonRpcErrorCodes.InvalidArguments,
+                "The files comparison is available only through the rt CLI.");
+        }
+
         var requiresWorkspaceAdmission = typedRequest is not DoctorRequest { InstallationOnly: true };
         if (_sdkContextGuard is not null && requiresWorkspaceAdmission)
         {
@@ -424,7 +550,7 @@ internal sealed class DaemonCommandDispatcher
                     return TrustRequired(request, RequestedTargetText(request));
                 }
 
-                if (!_trustRegistry.IsTrustedFor(target.TrustPath))
+                if (!IsTrustedTarget(request, target))
                 {
                     return TrustRequired(request, target.TrustPath);
                 }
@@ -455,11 +581,25 @@ internal sealed class DaemonCommandDispatcher
 
         try
         {
-            using var trustScope = _trustRegistry is null
-                ? null
-                : RepositoryTrustContext.UsePersistentTrust(
-                    _trustRegistry,
-                    requireAbsoluteSolutionPath: true);
+            using var admission = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken, _draining.Token);
+            await _operationGate.WaitAsync(admission.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return Failure(request, DaemonRpcErrorCodes.Draining, "The daemon is stopping.");
+        }
+
+        try
+        {
+            // A free gate can be taken in the instant the drain begins.
+            if (_draining.IsCancellationRequested)
+            {
+                return Failure(request, DaemonRpcErrorCodes.Draining, "The daemon is stopping.");
+            }
+
+            using var processContext = _processContext?.Enter(request.WorkingDirectory);
+            using var trustScope = EnterTrustScope(request);
             var result = await port.InvokeAsync(typedRequest, cancellationToken);
 
             if (result.IsError)
@@ -477,14 +617,49 @@ internal sealed class DaemonCommandDispatcher
                 request.RequestId,
                 DaemonRpcJson.SerializeExecution(execution));
         }
-        catch (Exception ex) when (ex is ArgumentException
-                                   or InvalidOperationException
-                                   or JsonException
+        catch (RepositoryTrustRequiredException ex)
+        {
+            return TrustRequired(request, ex.SolutionPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or JsonException)
+        {
+            return Failure(
+                request,
+                DaemonRpcErrorCodes.CommandFailed,
+                new RtError(RtErrorKind.InvalidInput, ex.Message));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException
                                    or IOException
                                    or UnauthorizedAccessException)
         {
             return Failure(request, DaemonRpcErrorCodes.CommandFailed, ex.Message);
         }
+        finally
+        {
+            _operationGate.Release();
+        }
+    }
+
+    // The pipe admits only the current user, who could equally record persistent trust, so an
+    // invocation's own --trust-repository root is honoured for that one request.
+    private IDisposable? EnterTrustScope(DaemonRpcRequest request) =>
+        request.TrustedRepositoryRoot is { } root
+            ? RepositoryTrustContext.UseExplicitTrust(root)
+            : _trustRegistry is null
+                ? null
+                : RepositoryTrustContext.UsePersistentTrust(
+                    _trustRegistry,
+                    requireAbsoluteSolutionPath: true);
+
+    private bool IsTrustedTarget(DaemonRpcRequest request, DaemonRequestTarget target)
+    {
+        if (request.TrustedRepositoryRoot is null)
+        {
+            return _trustRegistry!.IsTrustedFor(target.TrustPath);
+        }
+
+        using var scope = RepositoryTrustContext.UseExplicitTrust(request.TrustedRepositoryRoot);
+        return RepositoryTrustContext.IsExplicitlyTrustedFor(target.TrustPath);
     }
 
     private static DaemonRpcResponse Failure(DaemonRpcRequest request, string code, string message) =>
@@ -492,9 +667,11 @@ internal sealed class DaemonCommandDispatcher
 
     private static DaemonRequestTarget ResolveRequestTarget(DaemonRpcRequest request)
     {
-        var workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
-            ? null
-            : Path.GetFullPath(request.WorkingDirectory);
+        var workingDirectory = request.TrustedRepositoryRoot is { } trustedRoot
+            ? Path.GetFullPath(trustedRoot)
+            : string.IsNullOrWhiteSpace(request.WorkingDirectory)
+                ? null
+                : Path.GetFullPath(request.WorkingDirectory);
         if (request.Arguments.ValueKind != JsonValueKind.Object)
             return FromWorkingDirectory(workingDirectory);
 
@@ -506,6 +683,11 @@ internal sealed class DaemonCommandDispatcher
                 continue;
 
             var solution = property.Value.GetString()!;
+            if (request.TrustedRepositoryRoot is { } solutionRoot)
+            {
+                solution = Path.GetFullPath(solution, solutionRoot);
+            }
+
             if (!Path.IsPathFullyQualified(solution))
             {
                 throw new ArgumentException(

@@ -284,14 +284,25 @@ sources with `rt config --json`; this command also reports an invalid file witho
 starting MSBuild or the daemon. Configuration can narrow the MCP surface but cannot
 grant repository trust or hide CLI commands.
 
-The experimental daemon is disabled by default; CLI and MCP operations run through
-their canonical in-process application ports. Set `daemon.enabled` or
-`RT_DAEMON_EXPERIMENT=1` to opt in. When enabled, a daemon-preferred read-only call
-starts the sibling `rt` daemon when needed unless `daemon.autoStart` or
-`RT_DAEMON_AUTO_START` disables lazy startup. It remains warm for ten minutes after the
-latest request by default; use `daemon.idleTimeoutSeconds` or
-`RT_DAEMON_IDLE_TIMEOUT_SECONDS` to change that period. Manage an explicit resident
-instance with `rt maintainer daemon start`, `status`, and `stop`.
+### One shared engine
+
+A background daemon holds the loaded solution, and it is on by default. At most one
+`rt` process per user holds a loaded workspace
+([ADR-0110](docs/adr/0110-single-shared-engine.md)).
+
+- MCP hosts never load a solution. They send workspace commands, previews and mutations
+  included, to the daemon. If the daemon is unavailable, the call returns an error.
+- CLI read-only commands use the daemon. A CLI command that must run in its own process
+  first asks the daemon to finish and stop.
+- The daemon runs one operation at a time, so a slow load delays other clients.
+
+The first call that needs the daemon starts it, unless `daemon.autoStart` or
+`RT_DAEMON_AUTO_START` turns that off. It stops after ten idle minutes. Change that with
+`daemon.idleTimeoutSeconds` or `RT_DAEMON_IDLE_TIMEOUT_SECONDS`. Control it with
+`rt maintainer daemon start`, `status`, `stop` and `logs`.
+
+To opt out, set `daemon.enabled` to `false` or `RT_DAEMON_EXPERIMENT=0`. Each `rt`
+process then loads its own copy of the solution.
 
 Build and run it from the repository root:
 

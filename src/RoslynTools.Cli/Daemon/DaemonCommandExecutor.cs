@@ -10,6 +10,11 @@ namespace RoslynTools.Daemon.Rpc;
 /// <summary>Executes one typed daemon request and maps its terminal response to CLI output.</summary>
 internal static class DaemonCommandExecutor
 {
+    // Repository trust given on the command line does not count: the client sends it with the
+    // request and the daemon honours it for that request alone.
+    private static bool MustRunInThisProcess =>
+        IWorkspaceSessionFactory.HasAmbientOverride || DaemonRuntime.IsDisabled;
+
     internal static async Task<Result<TResponse, RtError>> ExecuteTypedAsync<TRequest, TResponse>(
         DaemonRpcRecoveryCoordinator recovery,
         CommandApplicationPort<TRequest, TResponse> port,
@@ -25,9 +30,7 @@ internal static class DaemonCommandExecutor
             return await port.ExecuteAsync(request, cancellationToken);
 
         request = NormalizeInvocationRelativeReadOnlyRequest(request, invocationDirectory);
-        if (RepositoryTrustContext.TrustedRepositoryRoot is not null
-            || IWorkspaceSessionFactory.HasAmbientOverride
-            || DaemonRuntime.IsDisabled)
+        if (MustRunInThisProcess)
             return await port.ExecuteAsync(request, cancellationToken);
 
         var recoveryResult = await recovery.ExecuteAsync(
@@ -46,30 +49,6 @@ internal static class DaemonCommandExecutor
                 + "inspect the target before retrying."));
 
         return await port.ExecuteAsync(request, cancellationToken);
-    }
-
-    internal static async Task ExecuteAsync<TRequest>(
-        DaemonRpcClient daemon,
-        string commandName,
-        TRequest request,
-        RtInvocationContext context)
-    {
-        var safety = DaemonOwnedCommands.All.FirstOrDefault(command =>
-            string.Equals(command.Name, commandName, StringComparison.Ordinal))?.Safety
-            ?? CommandSafety.ReadOnly;
-        var attempt = await daemon.ExecuteAsync(
-            commandName,
-            JsonSerializer.SerializeToElement(request),
-            safety,
-            CancellationToken.None);
-        if (attempt.Response is null)
-        {
-            RtLog.Error("The experimental daemon is unavailable. Start it with `rt maintainer daemon start` and retry.");
-            context.ExitCode = 1;
-            return;
-        }
-
-        RenderResponse(attempt.Response, context);
     }
 
     internal static async Task ExecuteAsync<TRequest>(
@@ -93,9 +72,7 @@ internal static class DaemonCommandExecutor
         }
 
         request = NormalizeInvocationRelativeReadOnlyRequest(request, invocationDirectory);
-        if (RepositoryTrustContext.TrustedRepositoryRoot is not null
-            || IWorkspaceSessionFactory.HasAmbientOverride
-            || DaemonRuntime.IsDisabled)
+        if (MustRunInThisProcess)
         {
             await ExecuteLocalAsync(port, request, context, cancellationToken);
             return;

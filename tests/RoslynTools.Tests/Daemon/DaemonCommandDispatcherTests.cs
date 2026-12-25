@@ -2,6 +2,7 @@ using System.Text.Json;
 using RoslynTools.Core;
 using RoslynTools.Daemon.Rpc;
 using RoslynTools.Services;
+using RoslynTools.Services.SemanticDiff;
 using Shouldly;
 
 namespace RoslynTools.Tests.Daemon;
@@ -106,6 +107,121 @@ public sealed class DaemonCommandDispatcherTests
         response.Error.Code.ShouldBe(DaemonRpcErrorCodes.CommandNotFound);
         port.InvocationCount.ShouldBe(0);
         compatibility.CheckedDirectory.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Execute_runs_an_in_process_port_that_mcp_exposes()
+    {
+        var port = new EchoPort("echo", CommandExecutionPlacement.InProcess, mcpVisible: true);
+        using var dispatcher = new DaemonCommandDispatcher([port]);
+
+        var response = await dispatcher.ExecuteAsync(EchoRequestFor(new { value = "hello" }));
+
+        response.Error.ShouldBeNull();
+        port.InvocationCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Execute_honours_the_trusted_root_sent_with_one_request()
+    {
+        using var trust = new TemporaryTrustRegistry("request-root");
+        var port = new EchoPort();
+        var compatibility = new FixedSdkContextGuard(error: null);
+        using var dispatcher = new DaemonCommandDispatcher([port], trust.Registry, compatibility);
+        var root = FindRepoRoot();
+
+        var response = await dispatcher.ExecuteAsync(
+            EchoRequestFor(new { value = "hello", solution = "RoslynTools.slnx" }, root));
+
+        response.Error.ShouldBeNull();
+        port.InvocationCount.ShouldBe(1);
+        compatibility.CheckedDirectory.ShouldBe(root);
+        RepositoryTrustContext.TrustedRepositoryRoot.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Execute_rejects_a_solution_outside_the_trusted_root_sent_with_the_request()
+    {
+        using var trust = new TemporaryTrustRegistry("outside-root");
+        var port = new EchoPort();
+        using var dispatcher = new DaemonCommandDispatcher(
+            [port], trust.Registry, new FixedSdkContextGuard(error: null));
+        var root = FindRepoRoot();
+        var outside = Path.Combine(Path.GetDirectoryName(root)!, "elsewhere", "App.slnx");
+
+        var response = await dispatcher.ExecuteAsync(
+            EchoRequestFor(new { value = "hello", solution = outside }, root));
+
+        response.Error.ShouldNotBeNull().Kind.ShouldBe(RtErrorKind.TrustRequired);
+        port.InvocationCount.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Execute_enters_and_leaves_the_client_directory_around_one_operation()
+    {
+        var context = new RecordingProcessContext();
+        using var dispatcher = new DaemonCommandDispatcher([new EchoPort()], processContext: context);
+
+        await dispatcher.ExecuteAsync(
+            EchoRequestFor(new { value = "hello" }) with { WorkingDirectory = "client" });
+
+        context.Events.ShouldBe(["enter client", "leave"]);
+    }
+
+    [Fact]
+    public async Task Execute_never_compares_files_named_by_a_client()
+    {
+        var port = new SemanticDiffPort();
+        using var dispatcher = new DaemonCommandDispatcher([port]);
+
+        var response = await dispatcher.ExecuteAsync(
+            EchoRequestFor(new SemanticDiffOperationRequest(Files: ["a.cs", "b.cs"])) with { CommandName = "semantic_diff" });
+
+        response.Error.ShouldNotBeNull().Code.ShouldBe(DaemonRpcErrorCodes.InvalidArguments);
+        port.InvocationCount.ShouldBe(0);
+    }
+
+    private sealed class SemanticDiffPort : CommandApplicationPort<SemanticDiffOperationRequest, EchoResponse>
+    {
+        internal int InvocationCount { get; private set; }
+
+        public override ApplicationCommandDefinition Definition { get; } = new(
+            new RtCommandInfo("semantic-diff", false, true, "test", "Test command.", []),
+            typeof(SemanticDiffOperationRequest),
+            typeof(EchoResponse),
+            mcpVisible: true,
+            CommandSafety.ReadOnly,
+            CommandExecutionPlacement.InProcess,
+            []);
+
+        public override Task<Result<EchoResponse, RtError>> ExecuteAsync(
+            SemanticDiffOperationRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            InvocationCount++;
+            return Task.FromResult(Result<EchoResponse, RtError>.Ok(new EchoResponse("compared")));
+        }
+    }
+
+    private static DaemonRpcRequest EchoRequestFor(object arguments, string? trustedRoot = null) => new(
+        DaemonRpcProtocol.CurrentVersion,
+        "request-echo",
+        DaemonRpcProtocol.ExecuteCommandMethod,
+        "echo",
+        JsonSerializer.SerializeToElement(arguments),
+        TrustedRepositoryRoot: trustedRoot);
+
+    private sealed class RecordingProcessContext : IDaemonProcessContext, IDisposable
+    {
+        internal List<string> Events { get; } = [];
+
+        public IDisposable Enter(string? workingDirectory)
+        {
+            Events.Add($"enter {workingDirectory}");
+            return this;
+        }
+
+        public void Dispose() => Events.Add("leave");
     }
 
     [Fact]
@@ -642,12 +758,14 @@ public sealed class DaemonCommandDispatcherTests
 
     private sealed class EchoPort(
         string commandName = "echo",
-        CommandExecutionPlacement placement = CommandExecutionPlacement.DaemonPreferred)
+        CommandExecutionPlacement placement = CommandExecutionPlacement.DaemonPreferred,
+        bool mcpVisible = false)
         : CommandApplicationPort<EchoRequest, EchoResponse>
     {
         public int InvocationCount { get; private set; }
 
-        public override ApplicationCommandDefinition Definition { get; } = CreateDefinition(commandName, placement);
+        public override ApplicationCommandDefinition Definition { get; } =
+            CreateDefinition(commandName, placement, mcpVisible);
 
         public override Task<Result<EchoResponse, RtError>> ExecuteAsync(
             EchoRequest request,
@@ -771,7 +889,8 @@ public sealed class DaemonCommandDispatcherTests
 
     private static ApplicationCommandDefinition CreateDefinition(
         string commandName,
-        CommandExecutionPlacement placement = CommandExecutionPlacement.DaemonPreferred) => new(
+        CommandExecutionPlacement placement = CommandExecutionPlacement.DaemonPreferred,
+        bool mcpVisible = false) => new(
         new RtCommandInfo(
             commandName,
             false,
@@ -781,7 +900,7 @@ public sealed class DaemonCommandDispatcherTests
             []),
         typeof(EchoRequest),
         typeof(EchoResponse),
-        mcpVisible: false,
+        mcpVisible: mcpVisible,
         CommandSafety.ReadOnly,
         placement,
         commandName.Replace('-', '_') is "outline" or "add_dependency"

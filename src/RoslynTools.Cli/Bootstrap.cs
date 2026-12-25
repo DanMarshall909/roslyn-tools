@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using RoslynTools.CommandDescriptors;
 using RoslynTools.Core;
 using RoslynTools.Daemon;
+using RoslynTools.Daemon.Rpc;
 using RoslynTools.Feedback;
 using RoslynTools.Services;
 using RoslynTools.Services.GitHub;
@@ -17,7 +18,10 @@ internal static class Bootstrap
     {
         HostServiceRegistration.RegisterFoundationServices(services);
         services.AddSingleton<Core.Decisions.IDecisionFileStore, Adapters.Decisions.YamlDecisionFileStore>();
+        services.AddSingleton<IDaemonProbe, LocalDaemonProbe>();
         services.AddSingleton<DaemonClient>();
+        // Commands that must run in this process stop the daemon and take its place while they load.
+        services.AddSingleton<IWorkspaceLoadAdmission, ExclusiveEngineAdmission>();
         HostServiceRegistration.RegisterApplicationInfrastructure(services);
         HostServiceRegistration.RegisterSuggestionCatalog(services);
         services.AddSingleton<FeedbackAddOperation>();

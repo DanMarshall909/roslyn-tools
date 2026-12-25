@@ -65,7 +65,7 @@ internal sealed record ApplicationCommandDefinition
         if (safety.Effect == CommandEffect.Mutation
             && executionPlacement != CommandExecutionPlacement.InProcess)
             throw new ArgumentException(
-                $"Mutation command '{info.Name}' must execute in-process until durable dispatch recovery is available.",
+                $"Mutation command '{info.Name}' must be placed in-process, because a CLI host applies its own mutations.",
                 nameof(executionPlacement));
 
         Info = info;

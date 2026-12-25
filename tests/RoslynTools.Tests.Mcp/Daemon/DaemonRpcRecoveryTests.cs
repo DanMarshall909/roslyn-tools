@@ -30,7 +30,7 @@ public sealed class DaemonRpcRecoveryTests
     }
 
     [Fact]
-    public async Task Failed_startup_returns_null_for_the_existing_in_process_fallback()
+    public async Task Failed_startup_reports_that_the_request_never_ran()
     {
         var rpc = new StubRpcClient(Unavailable());
         var launcher = new StubLauncher(started: false);
@@ -48,9 +48,9 @@ public sealed class DaemonRpcRecoveryTests
     }
 
     [Fact]
-    public async Task Failed_retry_returns_null_for_the_existing_in_process_fallback()
+    public async Task Daemon_that_never_becomes_reachable_stops_being_started_and_the_request_never_ran()
     {
-        var rpc = new StubRpcClient(Unavailable(), Unavailable());
+        var rpc = new StubRpcClient([.. Enumerable.Repeat(Unavailable(), DaemonRpcRecoveryCoordinator.MaximumStarts + 1)]);
         var launcher = new StubLauncher(started: true);
         var recovery = new DaemonRpcRecoveryCoordinator(rpc, launcher);
 
@@ -61,8 +61,8 @@ public sealed class DaemonRpcRecoveryTests
 
         result.Response.ShouldBeNull();
         result.ShouldFallback.ShouldBeTrue();
-        rpc.CallCount.ShouldBe(2);
-        launcher.CallCount.ShouldBe(1);
+        rpc.CallCount.ShouldBe(DaemonRpcRecoveryCoordinator.MaximumStarts + 1);
+        launcher.CallCount.ShouldBe(DaemonRpcRecoveryCoordinator.MaximumStarts);
     }
 
     private static DaemonRpcAttempt Unavailable() => new(
@@ -96,7 +96,7 @@ public sealed class DaemonRpcRecoveryTests
     {
         internal int CallCount { get; private set; }
 
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default)
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default)
         {
             CallCount++;
             return Task.FromResult(started);

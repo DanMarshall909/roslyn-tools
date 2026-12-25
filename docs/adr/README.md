@@ -70,9 +70,9 @@ Per the architecture-overview doc's "Updating this doc" section:
 | [0003](0003-shared-command-descriptors-and-application-ports.md) | Shared command descriptors and application ports | Accepted | 2026-07-30 |
 | [0004](0004-portable-mcp-distribution.md) | Portable MCP distribution | Accepted | 2026-08-16 |
 | [0005](0005-daemon-centred-local-execution.md) | Daemon-centred local execution | Superseded in part by [0008](0008-daemon-transparent-passthrough-phase.md) | 2026-08-16 |
-| [0006](0006-mcp-lazy-daemon-lifetime.md) | MCP lazy daemon lifetime | Superseded in part by [0008](0008-daemon-transparent-passthrough-phase.md) | 2026-08-26 |
+| [0006](0006-mcp-lazy-daemon-lifetime.md) | MCP lazy daemon lifetime | Superseded in part by [0008](0008-daemon-transparent-passthrough-phase.md); fallback and explicit-start lifetime superseded by [ADR-0110](0110-single-shared-engine.md) | 2026-08-26 |
 | [0007](0007-host-neutral-command-contracts.md) | Host-neutral command contracts and complete application-port migration | Accepted; daemon boundary updated by [0008](0008-daemon-transparent-passthrough-phase.md) | 2026-08-26 |
-| [0008](0008-daemon-transparent-passthrough-phase.md) | Transparent daemon passthrough phase | Superseded in part by [0009](0009-authenticated-daemon-endpoints.md), [0013](0013-fenced-plan-unavailability-resolution.md), [0015](0015-operation-lifecycle-authorization.md), and [0017](0017-bounded-read-only-workspace-reuse.md) | 2026-08-27 |
+| [0008](0008-daemon-transparent-passthrough-phase.md) | Transparent daemon passthrough phase | Superseded in part by [0009](0009-authenticated-daemon-endpoints.md), [0013](0013-fenced-plan-unavailability-resolution.md), [0015](0015-operation-lifecycle-authorization.md), and [0017](0017-bounded-read-only-workspace-reuse.md); the optional daemon, in-process fallback and mutation exclusion are superseded by [ADR-0110](0110-single-shared-engine.md) | 2026-08-27 |
 | [0009](0009-authenticated-daemon-endpoints.md) | Authenticated local daemon endpoints | Accepted | 2026-08-30 |
 | [0010](0010-revision-bound-continuation-tokens.md) | Revision-bound continuation tokens | Accepted | 2026-08-30 |
 | [0011](0011-authoritative-trust-and-evaluator-isolation.md) | Authoritative repository trust and evaluator isolation | Accepted | 2026-08-30 |
@@ -81,7 +81,7 @@ Per the architecture-overview doc's "Updating this doc" section:
 | [0014](0014-bounded-recovery-attempt-history.md) | Bounded recovery-attempt history | Accepted | 2026-08-31 |
 | [0015](0015-operation-lifecycle-authorization.md) | Operation-lifecycle authorization | Accepted | 2026-08-31 |
 | [0016](0016-ci-rule-enforcement.md) | CI rule enforcement | Accepted | 2026-09-09 |
-| [0017](0017-bounded-read-only-workspace-reuse.md) | Bounded read-only workspace reuse | Accepted | 2026-09-16 |
+| [0017](0017-bounded-read-only-workspace-reuse.md) | Bounded read-only workspace reuse | Accepted; direct fallback and mutation exclusion from the daemon superseded in part by [ADR-0110](0110-single-shared-engine.md) | 2026-09-16 |
 | [0018](0018-bounded-external-semantic-review.md) | Bounded external semantic review | Accepted | 2026-09-18 |
 | [0019](0019-parse-integrity-gates-absence-claims.md) | Parse integrity gates absence claims | Accepted | 2026-09-04 |
 | [0020](0020-layered-host-configuration.md) | Layered host configuration | Accepted | 2026-09-23 |
@@ -119,7 +119,7 @@ Per the architecture-overview doc's "Updating this doc" section:
 | [0052](0052-typed-source-suggestion-catalogue.md) | Typed-source suggestion catalogue | Accepted | 2026-09-28 |
 | [0053](0053-mcp-owned-host-composition.md) | MCP-owned host composition | Accepted | 2026-09-28 |
 | [0054](0054-cli-typed-daemon-dispatch-only.md) | CLI application commands enter daemon through typed ports | Accepted | 2026-09-28 |
-| [0055](0055-daemon-legacy-control-only.md) | Daemon legacy envelope is control only | Accepted | 2026-09-28 |
+| [0055](0055-daemon-legacy-control-only.md) | Daemon legacy envelope is control only | Accepted; the legacy envelope is superseded in part by [ADR-0110](0110-single-shared-engine.md) | 2026-09-28 |
 | [0056](0056-daemon-owned-host-composition.md) | Daemon-owned host composition | Accepted | 2026-09-28 |
 | [0057](0057-host-dependency-and-contract-ratchets.md) | Host dependency and typed-contract ratchets | Accepted; transport placement completed by [0058](0058-daemon-transport-hosting-ownership.md) | 2026-09-28 |
 | [0058](0058-daemon-transport-hosting-ownership.md) | Daemon transport belongs to shared Hosting | Accepted | 2026-09-28 |
@@ -170,3 +170,4 @@ Per the architecture-overview doc's "Updating this doc" section:
 | [0103](0103-separate-local-trust-control.md) | Separate local trust control from repository refactoring | Accepted | 2026-10-02 |
 | [0104](0104-task-relevance-admission.md) | Admit represented tasks before ranking recommendations | Accepted | 2026-10-02 |
 | [0107](0107-semantic-static-dependency-planning.md) | Semantic static dependency planning | Accepted | 2026-10-15 |
+| [0110](0110-single-shared-engine.md) | One shared engine per user | Accepted | 2026-12-25 |

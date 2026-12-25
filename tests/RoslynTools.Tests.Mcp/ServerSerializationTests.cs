@@ -1172,10 +1172,21 @@ public class ServerSerializationTests
             WorkspaceLoader.OpenSolutionOverride.Value = (_, _) => Task.FromResult(solution);
             try
             {
-                var repositoryRoot = FindRepoRoot();
+                // A small repository of its own: this repository takes longer to check than the
+                // protocol harness waits for an answer.
+                var repositoryRoot = Path.Combine(registryDirectory, "repository");
+                Directory.CreateDirectory(repositoryRoot);
+                await File.WriteAllTextAsync(Path.Combine(repositoryRoot, "App.slnx"), "<Solution />");
+                RunGit(repositoryRoot, "init", "--initial-branch=main");
+                RunGit(repositoryRoot, "add", "App.slnx");
+                RunGit(
+                    repositoryRoot,
+                    "-c", "user.name=Roslyn Tools Tests",
+                    "-c", "user.email=tests@roslyn-tools.local",
+                    "commit", "-m", "Initial");
                 registry.Add(repositoryRoot).IsOk.ShouldBeTrue();
                 var output = await RunSingleRequestAsync(
-                    CreateSearchSymbolsRequest(Path.Combine(repositoryRoot, "RoslynTools.slnx")),
+                    CreateSearchSymbolsRequest(Path.Combine(repositoryRoot, "App.slnx")),
                     new McpHostOptions(trustRegistry: registry));
 
                 using var document = JsonDocument.Parse(output);

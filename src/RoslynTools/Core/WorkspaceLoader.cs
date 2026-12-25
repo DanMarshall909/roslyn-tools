@@ -25,16 +25,21 @@ internal sealed class WorkspaceLoader
     private MSBuildWorkspace? _workspace;
     private readonly ILogger<WorkspaceLoader> _logger;
     private readonly Func<bool> _showWorkspaceWarnings;
+    private readonly IWorkspaceLoadAdmission? _admission;
 
     internal WorkspaceLoader()
         : this(NullLogger<WorkspaceLoader>.Instance, static () => false)
     {
     }
 
-    internal WorkspaceLoader(ILogger<WorkspaceLoader> logger, Func<bool> showWorkspaceWarnings)
+    internal WorkspaceLoader(
+        ILogger<WorkspaceLoader> logger,
+        Func<bool> showWorkspaceWarnings,
+        IWorkspaceLoadAdmission? admission = null)
     {
         _logger = logger;
         _showWorkspaceWarnings = showWorkspaceWarnings;
+        _admission = admission;
     }
 
     // ── Test hooks ──────────────────────────────────────────────────────────
@@ -87,10 +92,12 @@ internal sealed class WorkspaceLoader
     ///     is disposed (i.e. when the DI container tears down). Repository evaluation must have
     ///     been explicitly authorized by the trusted host invocation. Load failures propagate;
     ///     the host-supplied logger receives workspace failures and selected warnings.
+    ///     Waits first for the host's load admission, so only one rt process holds a loaded workspace.
     /// </summary>
     /// <exception cref="RepositoryTrustRequiredException">
     ///     The current invocation has not explicitly authorized repository evaluation.
     /// </exception>
+    /// <exception cref="InvalidOperationException">This host may never load a workspace.</exception>
     public async Task<Solution> GetSolutionAsync(string? solutionPath)
     {
         if (Override.Value is { } o)
@@ -98,7 +105,8 @@ internal sealed class WorkspaceLoader
 
         var (workspace, solution) = await LoadCoreAsync(
             solutionPath, requireTrust: true, logger: _logger,
-            showWorkspaceWarnings: _showWorkspaceWarnings());
+            showWorkspaceWarnings: _showWorkspaceWarnings(),
+            admission: _admission);
         _workspace?.Dispose();
         _workspace = workspace;
         return solution;
@@ -110,10 +118,12 @@ internal sealed class WorkspaceLoader
     ///     explicitly authorized by the trusted host invocation. The loader retains ownership
     ///     of the workspace and disposes it when replaced or when this loader is disposed.
     ///     Load failures propagate; the host-supplied logger receives failures and selected warnings.
+    ///     Waits first for the host's load admission, so only one rt process holds a loaded workspace.
     /// </summary>
     /// <exception cref="RepositoryTrustRequiredException">
     ///     The current invocation has not explicitly authorized repository evaluation.
     /// </exception>
+    /// <exception cref="InvalidOperationException">This host may never load a workspace.</exception>
     public async Task<(Workspace Workspace, Solution Solution)> LoadWorkspaceAsync(string? solutionPath)
     {
         if (Override.Value is { } o)
@@ -121,7 +131,8 @@ internal sealed class WorkspaceLoader
 
         var (workspace, solution) = await LoadCoreAsync(
             solutionPath, requireTrust: true, logger: _logger,
-            showWorkspaceWarnings: _showWorkspaceWarnings());
+            showWorkspaceWarnings: _showWorkspaceWarnings(),
+            admission: _admission);
         _workspace?.Dispose();
         _workspace = workspace;
         return (workspace, solution);
@@ -133,11 +144,13 @@ internal sealed class WorkspaceLoader
     ///     evidence when a workspace exists to carry it; missing files and trust failures throw.
     ///     The host-supplied logger receives workspace warnings when the host enables them;
     ///     structured completeness evidence is returned regardless of that choice.
+    ///     Waits first for the host's load admission, so only one rt process holds a loaded workspace.
     /// </summary>
     /// <returns>The acquired workspace, its solution snapshot, and typed completeness evidence.</returns>
     /// <exception cref="FileNotFoundException">The selected solution file does not exist.</exception>
     /// <exception cref="RepositoryTrustRequiredException">Repository evaluation was not authorized.</exception>
     /// <exception cref="OperationCanceledException">The operation was cancelled.</exception>
+    /// <exception cref="InvalidOperationException">This host may never load a workspace.</exception>
     public async Task<WorkspaceLoadResult> LoadWorkspaceResultAsync(
         string? solutionPath,
         CancellationToken cancellationToken = default)
@@ -156,7 +169,8 @@ internal sealed class WorkspaceLoader
             returnTypedFailure: true,
             cancellationToken: cancellationToken,
             logger: _logger,
-            showWorkspaceWarnings: _showWorkspaceWarnings());
+            showWorkspaceWarnings: _showWorkspaceWarnings(),
+            admission: _admission);
         try
         {
             var completeness = await WorkspaceCompleteness.AssessSemanticAsync(solution, cancellationToken);
@@ -184,7 +198,8 @@ internal sealed class WorkspaceLoader
             returnTypedFailure: true,
             cancellationToken: cancellationToken,
             logger: _logger,
-            showWorkspaceWarnings: _showWorkspaceWarnings());
+            showWorkspaceWarnings: _showWorkspaceWarnings(),
+            admission: _admission);
         return new OwnedWorkspaceSnapshot(workspace, solution);
     }
 
@@ -240,6 +255,7 @@ internal sealed class WorkspaceLoader
         bool returnTypedFailure = false,
         ILogger<WorkspaceLoader>? logger = null,
         bool showWorkspaceWarnings = false,
+        IWorkspaceLoadAdmission? admission = null,
         CancellationToken cancellationToken = default)
     {
         solutionPath = SolutionPathResolver.Resolve(solutionPath);
@@ -252,6 +268,11 @@ internal sealed class WorkspaceLoader
         var workspaceIdentity = RepositoryTrustContext.IsExplicitlyTrustedFor(solutionPath)
             ? RepositoryTrustContext.ResolveWorkspaceIdentity(solutionPath)
             : null;
+
+        if (admission is not null)
+        {
+            await admission.EnsureAdmittedAsync(cancellationToken);
+        }
 
         var properties = new Dictionary<string, string>
         {

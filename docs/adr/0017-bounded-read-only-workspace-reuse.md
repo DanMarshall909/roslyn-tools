@@ -1,6 +1,6 @@
 # ADR-0017: Bounded read-only workspace reuse
 
-- Status: Accepted
+- Status: Accepted; direct fallback and mutation exclusion from the daemon superseded in part by [ADR-0110](0110-single-shared-engine.md)
 - Date: 2026-09-16
 - Supersedes in part: [ADR-0008](0008-daemon-transparent-passthrough-phase.md) only for bounded workspace reuse by the named read-only semantic operations
 - Related OpenSpec: [read-only workspace reuse](../../openspec/changes/daemon-read-only-workspace-cache/proposal.md)

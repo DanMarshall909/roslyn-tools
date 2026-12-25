@@ -12,7 +12,7 @@ public sealed class HostConfigurationTests
         var repository = fixture.CreateRepository("repo");
         var nested = Directory.CreateDirectory(Path.Combine(repository, "src", "nested")).FullName;
         ConfigurationFixture.WriteJson(Path.Combine(repository, ".rt", "config.json"),
-            """{"schemaVersion":1,"daemon":{"enabled":true}}""");
+            """{"schemaVersion":1,"daemon":{"enabled":false}}""");
         ConfigurationFixture.WriteJson(Path.Combine(fixture.Root, ".rt", "config.json"),
             """{"schemaVersion":1,"daemon":{"enabled":false}}""");
 
@@ -22,12 +22,56 @@ public sealed class HostConfigurationTests
         result.WorktreeRoot.ShouldBe(repository);
         result.RepositoryFile.Path.ShouldBe(Path.Combine(repository, ".rt", "config.json"));
         result.RepositoryFile.Exists.ShouldBeTrue();
-        result.Effective.Daemon.Enabled.ShouldBeTrue();
+        result.Effective.Daemon.Enabled.ShouldBeFalse();
+        result.Effective.Daemon.EnabledSource.ShouldBe(result.RepositoryFile.Path);
 
         var outsideGit = fixture.Loader.Resolve(fixture.Root, fixture.Home);
         outsideGit.WorktreeRoot.ShouldBeNull();
         outsideGit.RepositoryFile.Path.ShouldBeNull();
-        outsideGit.Effective.Daemon.Enabled.ShouldBeFalse();
+        outsideGit.Effective.Daemon.Enabled.ShouldBeTrue();
+        outsideGit.Effective.Daemon.EnabledSource.ShouldBe(HostConfigurationLoader.DefaultSource);
+    }
+
+    [Fact]
+    public void daemon_is_enabled_unless_configured_otherwise()
+    {
+        using var fixture = new ConfigurationFixture();
+
+        var result = fixture.Loader.Resolve(fixture.Root, fixture.Home);
+
+        result.Effective.Daemon.Enabled.ShouldBeTrue();
+        result.Effective.Daemon.EnabledSource.ShouldBe(HostConfigurationLoader.DefaultSource);
+        EffectiveHostConfiguration.Default.Daemon.Enabled.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("false")]
+    public void environment_opts_out_of_the_daemon(string value)
+    {
+        using var fixture = new ConfigurationFixture(new Dictionary<string, string?>
+        {
+            [HostConfigurationEnvironment.DaemonEnabled] = value
+        });
+
+        var result = fixture.Loader.Resolve(fixture.Root, fixture.Home);
+
+        result.Effective.Daemon.Enabled.ShouldBeFalse();
+        result.Effective.Daemon.EnabledSource.ShouldBe(
+            $"environment:{HostConfigurationEnvironment.DaemonEnabled}");
+    }
+
+    [Fact]
+    public void configuration_file_opts_out_of_the_daemon()
+    {
+        using var fixture = new ConfigurationFixture();
+        var globalPath = Path.Combine(fixture.Home, ".rt", "config.json");
+        ConfigurationFixture.WriteJson(globalPath, """{"schemaVersion":1,"daemon":{"enabled":false}}""");
+
+        var result = fixture.Loader.Resolve(fixture.Root, fixture.Home);
+
+        result.Effective.Daemon.Enabled.ShouldBeFalse();
+        result.Effective.Daemon.EnabledSource.ShouldBe(globalPath);
     }
 
     [Theory]
@@ -146,7 +190,7 @@ public sealed class HostConfigurationTests
 
         unrestricted.Effective.Mcp.EnabledTools.ShouldBeNull();
         unrestricted.Effective.Mcp.Allows("outline").ShouldBeTrue();
-        unrestricted.Effective.Daemon.Enabled.ShouldBeFalse();
+        unrestricted.Effective.Daemon.Enabled.ShouldBeTrue();
         unrestricted.Effective.Daemon.AutoStart.ShouldBeTrue();
         unrestricted.Effective.Daemon.IdleTimeout.ShouldBe(TimeSpan.FromMinutes(10));
 

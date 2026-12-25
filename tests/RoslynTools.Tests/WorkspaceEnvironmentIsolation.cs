@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 
 using RoslynTools.Core;
+using RoslynTools.Daemon.Rpc;
 
 namespace RoslynTools.Tests;
 
@@ -11,6 +12,9 @@ namespace RoslynTools.Tests;
 ///     sessions set <c>GIT_CEILING_DIRECTORIES</c>, for example, and git hooks set
 ///     <c>GIT_DIR</c>. A test that needs an override injects it through the fingerprint's
 ///     environment seam rather than the process environment.
+///     It also switches the shared daemon off and gives the run a state directory of its own,
+///     so neither the tests nor the rt processes they start can use, stop or wait for the
+///     developer's daemon and engine lock.
 /// </summary>
 /// <remarks>
 ///     The removal happens in a module initializer, before any test thread starts, so no test
@@ -20,21 +24,54 @@ namespace RoslynTools.Tests;
 /// </remarks>
 public static class WorkspaceEnvironmentIsolation
 {
+    private const string DaemonDisabled = "0";
     private static readonly object Lock = new();
     private static IReadOnlyList<string>? _removed;
+
+    /// <summary>The state directory of this test process; deleted when the process exits.</summary>
+    internal static string StateDirectory { get; } = Path.Combine(
+        Path.GetTempPath(),
+        $"rt-test-state-{Environment.ProcessId}-{Guid.NewGuid():N}");
 
     [ModuleInitializer]
     internal static void Initialize() => Ensure();
 
     /// <summary>
-    ///     Removes the inherited overrides on first call; later calls do nothing.
+    ///     Removes the inherited overrides and isolates the daemon on first call; later calls
+    ///     do nothing.
     /// </summary>
     /// <returns>The variable names removed from this process.</returns>
     public static IReadOnlyList<string> Ensure()
     {
         lock (Lock)
         {
-            return _removed ??= RemoveInheritedOverrides();
+            if (_removed is null)
+            {
+                IsolateDaemon();
+                _removed = RemoveInheritedOverrides();
+            }
+
+            return _removed;
+        }
+    }
+
+    private static void IsolateDaemon()
+    {
+        Directory.CreateDirectory(StateDirectory);
+        Environment.SetEnvironmentVariable(DaemonStatePaths.StateDirectoryEnvironmentVariable, StateDirectory);
+        Environment.SetEnvironmentVariable(DaemonRuntime.ExperimentEnvironmentVariable, DaemonDisabled);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => DeleteStateDirectory();
+    }
+
+    private static void DeleteStateDirectory()
+    {
+        try
+        {
+            TestDirectories.DeleteRecursive(StateDirectory);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A process that is still closing may hold a file; the temp folder is cleaned anyway.
         }
     }
 

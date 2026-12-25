@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using RoslynTools.Daemon.Rpc;
 
 namespace RoslynTools.Daemon;
 
@@ -22,11 +23,10 @@ internal sealed record DaemonStateFile(
 /// </summary>
 internal static class DaemonState
 {
-    internal static readonly string StateDir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".rt");
+    internal static string StateDir => DaemonStatePaths.Directory;
 
-    private static readonly string StateFile = Path.Combine(StateDir, "daemon.json");
-    internal static readonly string LogFile = Path.Combine(StateDir, "daemon.log");
+    private static string StateFile => Path.Combine(StateDir, "daemon.json");
+    internal static string LogFile => Path.Combine(StateDir, "daemon.log");
 
     private static readonly JsonSerializerOptions WriteOpts = new()
     {
