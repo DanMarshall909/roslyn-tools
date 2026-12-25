@@ -30,6 +30,15 @@ internal static class ImplicitUse
         "OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending"
     };
 
+    /// <summary>
+    /// Members the compiler calls without arguments. Roslyn's reference search finds them for a plain
+    /// foreach or await, but not for a spread, a deconstructing foreach, await using, or await foreach.
+    /// </summary>
+    private static readonly HashSet<string> ParameterlessPatternMethods = new(StringComparer.Ordinal)
+    {
+        "GetEnumerator", "MoveNext", "GetAwaiter"
+    };
+
     private static readonly HashSet<string> StringHandlerMethods = new(StringComparer.Ordinal)
     {
         "AppendLiteral", "AppendFormatted"
@@ -156,6 +165,8 @@ internal static class ImplicitUse
         {
             "Dispose" => type.IsRefLikeType && method.Parameters.IsEmpty,
             "PrintMembers" => type.IsRecord,
+            _ when ParameterlessPatternMethods.Contains(method.Name) =>
+                method.Parameters.Length == (method.IsExtensionMethod ? 1 : 0),
             "Add" => IsEnumerable(method.IsExtensionMethod ? method.Parameters[0].Type : type),
             _ when StringHandlerMethods.Contains(method.Name) => type.GetAttributes().Any(attribute =>
                 attribute.AttributeClass?.ToDisplayString() == InterpolatedStringHandlerAttribute),

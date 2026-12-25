@@ -101,6 +101,46 @@ public sealed class FindUnusedImplicitUse
         public ref struct Enumerator { public int Current => 1; public bool MoveNext() => false; public void Dispose() { } }
         public class Caller { public void Go() { foreach (var item in new Sequence()) { } } }
         """)]
+    [InlineData("GetEnumerator MoveNext", """
+        public class Sequence { public Enumerator GetEnumerator() => new(); }
+        public class Enumerator { public int Current => 1; public bool MoveNext() => false; }
+        public class Caller { public void Go() { foreach (var item in new Sequence()) { } } }
+        """)]
+    [InlineData("GetEnumerator MoveNext", """
+        public class Sequence { }
+        public static class Extensions { public static Enumerator GetEnumerator(this Sequence sequence) => new(); }
+        public class Enumerator { public int Current => 1; public bool MoveNext() => false; }
+        public class Caller { public void Go() { foreach (var item in new Sequence()) { } } }
+        """)]
+    [InlineData("GetEnumerator MoveNext", """
+        public class Sequence { public Enumerator GetEnumerator() => new(); }
+        public class Enumerator { public (int, int) Current => (1, 2); public bool MoveNext() => false; }
+        public class Caller { public void Go() { foreach (var (left, right) in new Sequence()) { } } }
+        """)]
+    [InlineData("GetEnumerator MoveNext", """
+        public class Sequence { public Enumerator GetEnumerator() => new(); }
+        public class Enumerator { public int Current => 1; public bool MoveNext() => false; }
+        public class Caller { public int[] Go() => [.. new Sequence()]; }
+        """)]
+    [InlineData("GetAwaiter", """
+        public class Awaitable { }
+        public static class Extensions
+        {
+            public static System.Runtime.CompilerServices.TaskAwaiter GetAwaiter(this Awaitable awaitable) => default;
+        }
+        public class Caller { public async System.Threading.Tasks.Task Go() { await new Awaitable(); } }
+        """)]
+    [InlineData("GetAwaiter", """
+        public class Disposal { public System.Runtime.CompilerServices.TaskAwaiter GetAwaiter() => default; }
+        public class Resource { public Disposal DisposeAsync() => new(); }
+        public class Caller { public async System.Threading.Tasks.Task Go() { await using var held = new Resource(); } }
+        """)]
+    [InlineData("GetAwaiter", """
+        public class Step { public System.Runtime.CompilerServices.TaskAwaiter<bool> GetAwaiter() => default; }
+        public class Sequence { public Enumerator GetAsyncEnumerator() => new(); }
+        public class Enumerator { public int Current => 1; public Step MoveNextAsync() => new(); }
+        public class Caller { public async System.Threading.Tasks.Task Go() { await foreach (var item in new Sequence()) { } } }
+        """)]
     [InlineData("Deconstruct", """
         public class Pair { public void Deconstruct(out int left, out int right) { left = right = 1; } }
         public class Caller { public bool Go(Pair pair) => pair is (1, 2); }
@@ -161,11 +201,13 @@ public sealed class FindUnusedImplicitUse
                 public void Dispose() { }
                 public void AppendLiteral() { }
                 public bool PrintMembers() => true;
+                public bool MoveNext(int steps) => true;
+                public object GetEnumerator(string filter) => this;
                 [System.Obsolete] public void Old() { }
             }
             """);
 
-        foreach (var member in new[] { "Create", "Start", "Dispose", "AppendLiteral", "PrintMembers", "Old" })
+        foreach (var member in new[] { "Create", "Start", "Dispose", "AppendLiteral", "PrintMembers", "MoveNext", "GetEnumerator", "Old" })
         {
             findings.Single(candidate => candidate.Name == member).Confidence.ShouldBe(UnusedConfidence.High);
         }
