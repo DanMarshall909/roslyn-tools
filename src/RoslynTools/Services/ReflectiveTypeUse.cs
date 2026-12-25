@@ -10,15 +10,18 @@ namespace RoslynTools.Services;
 /// </summary>
 internal sealed class ReflectiveTypeUse
 {
-    /// <summary>
-    /// Container and framework calls that register whatever an assembly walk finds, so any
-    /// instantiable type within reach may be a live registration.
-    /// </summary>
-    private static readonly HashSet<string> AssemblyScanSelectors = new(StringComparer.Ordinal)
+    /// <summary>Container calls that can register every class an assembly walk finds.</summary>
+    private static readonly HashSet<string> WholeAssemblySelectors = new(StringComparer.Ordinal)
     {
         "FromAssembly", "FromAssemblyOf", "FromAssemblies", "FromAssembliesOf", "AddClasses",
         "FromCallingAssembly", "FromEntryAssembly", "FromExecutingAssembly", "FromApplicationDependencies",
-        "ApplyConfigurationsFromAssembly", "RegisterAssemblyTypes",
+        "RegisterAssemblyTypes"
+    };
+
+    /// <summary>Framework calls that take from an assembly only the classes implementing their own contract.</summary>
+    private static readonly HashSet<string> ContractSelectors = new(StringComparer.Ordinal)
+    {
+        "ApplyConfigurationsFromAssembly",
         "RegisterServicesFromAssembly", "RegisterServicesFromAssemblies", "RegisterServicesFromAssemblyContaining",
         "AddValidatorsFromAssembly", "AddValidatorsFromAssemblies", "AddValidatorsFromAssemblyContaining"
     };
@@ -37,38 +40,40 @@ internal sealed class ReflectiveTypeUse
         "DefinedTypes", "ExportedTypes"
     };
 
-    private readonly HashSet<ProjectId> _withinAssemblyScan = [];
+    private readonly Reach _scan = new([], []);
 
-    private readonly HashSet<ProjectId> _reflecting = [];
-
-    private readonly HashSet<ProjectId> _referencedByReflecting = [];
+    private readonly Reach _reflection = new([], []);
 
     private ReflectiveTypeUse()
     {
     }
 
-    /// <summary>
-    /// A scan can walk any assembly the scanning project references, so each finding covers those
-    /// projects as well as the one containing the call.
-    /// </summary>
     internal static async Task<ReflectiveTypeUse> FindAsync(Solution solution, CancellationToken cancellationToken)
     {
         var use = new ReflectiveTypeUse();
         var graph = solution.GetProjectDependencyGraph();
         foreach (var project in solution.Projects)
         {
-            var (scans, reflects) = await ClassifyAsync(project, cancellationToken);
-            var referenced = graph.GetProjectsThatThisProjectTransitivelyDependsOn(project.Id);
-            if (scans)
+            var discovery = await ClassifyAsync(project, cancellationToken);
+            if (discovery.HasFlag(Discovery.WholeAssembly))
             {
-                use._withinAssemblyScan.Add(project.Id);
-                use._withinAssemblyScan.UnionWith(referenced);
+                use._scan.EveryClass.Add(project.Id);
+                use._scan.EveryClass.UnionWith(graph.GetProjectsThatThisProjectTransitivelyDependsOn(project.Id));
             }
 
-            if (reflects)
+            if (discovery.HasFlag(Discovery.Reflection))
             {
-                use._reflecting.Add(project.Id);
-                use._referencedByReflecting.UnionWith(referenced);
+                use._reflection.EveryClass.Add(project.Id);
+            }
+
+            if ((discovery & (Discovery.WholeAssembly | Discovery.Contract)) != Discovery.None)
+            {
+                use._scan.ClassesWithContract.UnionWith(ProjectsWithinReach(graph, project.Id));
+            }
+
+            if (discovery.HasFlag(Discovery.Reflection))
+            {
+                use._reflection.ClassesWithContract.UnionWith(ProjectsWithinReach(graph, project.Id));
             }
         }
 
@@ -77,9 +82,9 @@ internal sealed class ReflectiveTypeUse
 
     /// <summary>
     /// The <see cref="UnusedReason" /> explaining how a type in the project could be constructed
-    /// without being named, or null when it could not. Bare reflection in another project counts only
-    /// for a type with a base type or interface, because that is what such code selects by; doubting
-    /// every type it can reach would leave nothing reportable in a solution with one such call.
+    /// without being named, or null when it could not. Away from the call itself, most discoveries
+    /// count only for a type with a base type or interface, because that is what such code selects by;
+    /// doubting every type within reach would leave nothing reportable in a solution with one such call.
     /// </summary>
     internal string? ReasonFor(INamedTypeSymbol type, ProjectId projectId)
     {
@@ -88,56 +93,71 @@ internal sealed class ReflectiveTypeUse
             return null;
         }
 
-        if (_withinAssemblyScan.Contains(projectId))
+        var hasContract = HasContract(type);
+        if (_scan.Covers(projectId, hasContract))
         {
             return UnusedReason.AssemblyScan;
         }
 
-        var reachable = _reflecting.Contains(projectId)
-                        || (_referencedByReflecting.Contains(projectId) && HasContract(type));
-        return reachable ? UnusedReason.ReflectiveDiscovery : null;
+        return _reflection.Covers(projectId, hasContract) ? UnusedReason.ReflectiveDiscovery : null;
+    }
+
+    /// <summary>
+    /// The projects whose assemblies a discovery could be given: the ones its project references, and,
+    /// because the call may sit in a helper that is handed an assembly, the ones each caller references.
+    /// </summary>
+    private static HashSet<ProjectId> ProjectsWithinReach(ProjectDependencyGraph graph, ProjectId project)
+    {
+        var reach = new HashSet<ProjectId>();
+        foreach (var caller in graph.GetProjectsThatTransitivelyDependOnThisProject(project).Append(project))
+        {
+            reach.Add(caller);
+            reach.UnionWith(graph.GetProjectsThatThisProjectTransitivelyDependsOn(caller));
+        }
+
+        return reach;
     }
 
     private static bool HasContract(INamedTypeSymbol type) =>
         !type.AllInterfaces.IsEmpty || type.BaseType is { SpecialType: not SpecialType.System_Object };
 
-    private static async Task<(bool Scans, bool Reflects)> ClassifyAsync(
-        Project project,
-        CancellationToken cancellationToken)
+    private static async Task<Discovery> ClassifyAsync(Project project, CancellationToken cancellationToken)
     {
-        var reflects = false;
+        var found = Discovery.None;
         foreach (var document in project.Documents)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var root = await document.GetSyntaxRootAsync(cancellationToken);
-            if (root is null)
+            if (await document.GetSyntaxRootAsync(cancellationToken) is { } root)
             {
-                continue;
-            }
-
-            foreach (var node in root.DescendantNodes())
-            {
-                switch (node)
-                {
-                    // An assembly scan outranks bare reflection, so the rest of the project cannot
-                    // change the answer. The reverse is not true: stopping at the first reflective
-                    // call would make the reported reason depend on document order.
-                    case InvocationExpressionSyntax invocation when InvokedName(invocation) is { } invoked:
-                        if (AssemblyScanSelectors.Contains(invoked))
-                        {
-                            return (true, reflects);
-                        }
-
-                        reflects |= ReflectiveMethods.Contains(invoked);
-                        break;
-                    case MemberAccessExpressionSyntax access:
-                        reflects |= ReflectiveProperties.Contains(access.Name.Identifier.ValueText);
-                        break;
-                }
+                found = root.DescendantNodes().Aggregate(found, (soFar, node) => soFar | Classify(node));
             }
         }
 
-        return (false, reflects);
+        return found;
+    }
+
+    private static Discovery Classify(SyntaxNode node) =>
+        node switch
+        {
+            InvocationExpressionSyntax invocation when InvokedName(invocation) is { } name => ClassifyCall(name),
+            MemberAccessExpressionSyntax access
+                when ReflectiveProperties.Contains(access.Name.Identifier.ValueText) => Discovery.Reflection,
+            _ => Discovery.None
+        };
+
+    private static Discovery ClassifyCall(string name)
+    {
+        if (WholeAssemblySelectors.Contains(name))
+        {
+            return Discovery.WholeAssembly;
+        }
+
+        if (ContractSelectors.Contains(name))
+        {
+            return Discovery.Contract;
+        }
+
+        return ReflectiveMethods.Contains(name) ? Discovery.Reflection : Discovery.None;
     }
 
     /// <summary>
@@ -153,4 +173,20 @@ internal sealed class ReflectiveTypeUse
             MemberBindingExpressionSyntax { Name: { } name } => name.Identifier.ValueText,
             _ => null
         };
+
+    /// <summary>The projects in which a discovery may construct any class, or only one with a contract.</summary>
+    private sealed record Reach(HashSet<ProjectId> EveryClass, HashSet<ProjectId> ClassesWithContract)
+    {
+        internal bool Covers(ProjectId project, bool hasContract) =>
+            EveryClass.Contains(project) || (hasContract && ClassesWithContract.Contains(project));
+    }
+
+    [Flags]
+    private enum Discovery
+    {
+        None = 0,
+        Reflection = 1,
+        Contract = 2,
+        WholeAssembly = 4
+    }
 }

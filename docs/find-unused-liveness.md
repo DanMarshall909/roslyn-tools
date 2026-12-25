@@ -99,9 +99,12 @@ wherever it requires one:
   `Invoke` and `InvokeAsync`; and the startup methods `Configure` and `ConfigureServices`.
 
 A type that an assembly scan or reflection could construct is doubted too
-(`ReflectiveTypeUse`). A scan reaches every project the scanning project references.
-Bare reflection, such as `GetTypes`, also reaches those projects, but there it only casts
-doubt on types that have a base type or an interface.
+(`ReflectiveTypeUse`). A container scan that can register any class, such as Scrutor's or
+Autofac's, casts doubt on every class in the projects the scanning project references.
+Otherwise only a class with a base type or an interface is doubted, because that is what
+such code selects by. That covers EF Core, MediatR and FluentValidation scans, bare
+reflection such as `GetTypes` outside its own project, and any project a caller of a shared
+scanning helper references.
 
 A public member used only by a consumer outside the solution is still reported at high
 confidence. The result states that limitation, and `Complete` does not cover it.

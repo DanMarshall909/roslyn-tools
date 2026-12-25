@@ -325,8 +325,8 @@ public sealed class FindUnusedImplicitUse
     [Theory]
     [InlineData("typeof(IHandler).Assembly.GetTypes()", UnusedConfidence.High)]
     [InlineData("typeof(IHandler).Assembly.DefinedTypes", UnusedConfidence.High)]
-    [InlineData("ApplyConfigurationsFromAssembly(typeof(IHandler).Assembly)", UnusedConfidence.Low)]
-    [InlineData("RegisterServicesFromAssemblyContaining(typeof(IHandler).Assembly)", UnusedConfidence.Low)]
+    [InlineData("ApplyConfigurationsFromAssembly(typeof(IHandler).Assembly)", UnusedConfidence.High)]
+    [InlineData("FromAssemblies(typeof(IHandler).Assembly)", UnusedConfidence.Low)]
     public async Task a_scan_reaches_the_projects_the_scanning_project_references(string scan, string plainConfidence)
     {
         using var builder = new AdhocProjectBuilder("Host");
@@ -335,7 +335,7 @@ public sealed class FindUnusedImplicitUse
             {
                 public static object Go() => {{scan}};
                 private static object ApplyConfigurationsFromAssembly(System.Reflection.Assembly assembly) => assembly;
-                private static object RegisterServicesFromAssemblyContaining(System.Reflection.Assembly assembly) => assembly;
+                private static object FromAssemblies(System.Reflection.Assembly assembly) => assembly;
             }
             """);
         builder.AddProject("Host").ReferenceProject("Handlers");
@@ -353,6 +353,34 @@ public sealed class FindUnusedImplicitUse
             findings.Single(finding => finding.Name == "FirstHandler").Confidence.ShouldBe(UnusedConfidence.Low);
             findings.Single(finding => finding.Name == "Plain").Confidence.ShouldBe(plainConfidence);
             findings.Single(finding => finding.Name == "Elsewhere").Confidence.ShouldBe(UnusedConfidence.High);
+        }
+    }
+
+    [Theory]
+    [InlineData("assembly.GetTypes()")]
+    [InlineData("FromAssemblies(assembly)")]
+    public async Task a_scan_inside_a_shared_helper_reaches_the_projects_its_callers_reference(string scan)
+    {
+        using var builder = new AdhocProjectBuilder("Infra");
+        builder.AddSource("Runner.cs", $$"""
+            public interface IHandler { }
+            public static class Runner
+            {
+                public static object RunAll(System.Reflection.Assembly assembly) => {{scan}};
+                private static object FromAssemblies(System.Reflection.Assembly assembly) => assembly;
+            }
+            """);
+        builder.AddProject("Handlers").ReferenceProject("Infra")
+            .AddSource("Handlers.cs", "public class OrderHandler : IHandler { } public class Marker { } public class Plain { }");
+        builder.AddProject("Host").ReferenceProject("Infra").ReferenceProject("Handlers")
+            .AddSource("Host.cs", "public static class Host { public static object Go() => Runner.RunAll(typeof(Marker).Assembly); }");
+        var (workspace, solution) = builder.Build();
+        using (workspace)
+        {
+            var findings = await new FindUnusedService().AnalyzeAsync(solution, "types");
+
+            findings.Single(finding => finding.Name == "OrderHandler").Confidence.ShouldBe(UnusedConfidence.Low);
+            findings.Single(finding => finding.Name == "Plain").Confidence.ShouldBe(UnusedConfidence.High);
         }
     }
 
