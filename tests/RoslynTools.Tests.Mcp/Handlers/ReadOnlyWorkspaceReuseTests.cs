@@ -19,6 +19,11 @@ namespace RoslynTools.Tests.Mcp.Handlers;
 [Collection("mcp-bridge")]
 public sealed class ReadOnlyWorkspaceReuseTests
 {
+    /// <summary>
+    /// Solutions open one at a time across the process, so an open can wait for one in a parallel test.
+    /// </summary>
+    private static readonly TimeSpan OpenStartTimeout = TimeSpan.FromSeconds(60);
+
     [Fact]
     public async Task sequential_semantic_tools_open_one_solution_and_share_one_revision()
     {
@@ -78,24 +83,32 @@ public sealed class ReadOnlyWorkspaceReuseTests
         using var provider = McpTestHost.CreateProvider(new McpHostOptions(fixture.Root));
         var tools = provider.GetRequiredService<ToolRegistry>();
 
-        var outlineTask = InvokeAsync(tools, "outline", new
+        try
         {
-            target = fixture.SourcePath,
-            solution = fixture.SolutionPath
-        });
-        await fixture.FirstOpenStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var searchTask = InvokeAsync(tools, "search_symbols", new
+            var outlineTask = InvokeAsync(tools, "outline", new
+            {
+                target = fixture.SourcePath,
+                solution = fixture.SolutionPath
+            });
+            await fixture.FirstOpenStarted.Task.WaitAsync(OpenStartTimeout);
+            var searchTask = InvokeAsync(tools, "search_symbols", new
+            {
+                query = "Widget",
+                solution = fixture.SolutionPath
+            });
+
+            releaseOpen.SetResult();
+            var results = await Task.WhenAll(outlineTask, searchTask);
+
+            results.ShouldAllBe(result => !result.isError);
+            fixture.OpenCount.ShouldBe(1);
+            Revision(results[0]).ShouldBe(Revision(results[1]));
+        }
+        finally
         {
-            query = "Widget",
-            solution = fixture.SolutionPath
-        });
-
-        releaseOpen.SetResult();
-        var results = await Task.WhenAll(outlineTask, searchTask);
-
-        results.ShouldAllBe(result => !result.isError);
-        fixture.OpenCount.ShouldBe(1);
-        Revision(results[0]).ShouldBe(Revision(results[1]));
+            // Disposing the provider waits for the open, so a failed assertion must still release it.
+            releaseOpen.TrySetResult();
+        }
     }
 
     [Fact]
