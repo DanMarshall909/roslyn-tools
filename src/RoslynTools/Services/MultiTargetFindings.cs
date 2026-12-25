@@ -31,10 +31,11 @@ internal sealed class MultiTargetFindings
                 : [group.FirstOrDefault(finding => finding.Confidence == UnusedConfidence.Low) ?? group.First()])
             .ToList();
 
+    /// <summary>By the declared name's position, because an attribute only one target has moves the declaration's start.</summary>
     private static List<SourceDeclaration> DeclarationsOf(ISymbol symbol) =>
-        symbol.DeclaringSyntaxReferences
-            .Where(reference => reference.SyntaxTree.FilePath.Length != 0)
-            .Select(reference => new SourceDeclaration(reference.SyntaxTree.FilePath, reference.Span.Start))
+        symbol.Locations
+            .Where(location => location.SourceTree is { FilePath.Length: > 0 })
+            .Select(location => new SourceDeclaration(location.SourceTree!.FilePath, location.SourceSpan.Start))
             .ToList();
 
     private readonly record struct SourceDeclaration(string FilePath, int Start);

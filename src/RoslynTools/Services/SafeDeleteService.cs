@@ -164,26 +164,81 @@ internal sealed class SafeDeleteService(ISymbolResolutionService symbols) : IRtS
         ISymbol symbol,
         CancellationToken cancellationToken)
     {
-        if (FindUnusedService.IsActivatedWithoutReference(symbol))
+        var declared = await FindInEveryProjectAsync(solution, symbol, cancellationToken);
+        if (declared.Any(entry => FindUnusedService.IsActivatedWithoutReference(entry.Symbol)))
         {
             return "no source references were found, but code outside the solution can use it.";
         }
 
-        if (ImplicitUse.ReasonFor(symbol) is { } reason)
+        if (declared.Select(entry => ImplicitUse.ReasonFor(entry.Symbol)).FirstOrDefault(found => found is not null)
+            is { } reason)
         {
             return reason;
         }
 
-        if (symbol is not INamedTypeSymbol type)
+        if (symbol is not INamedTypeSymbol)
         {
             return null;
         }
 
         var reflectiveUse = await ReflectiveTypeUse.FindAsync(solution, cancellationToken);
-        return type.DeclaringSyntaxReferences
-            .SelectMany(reference => solution.GetDocumentIdsWithFilePath(reference.SyntaxTree.FilePath))
-            .Select(document => reflectiveUse.ReasonFor(type, document.ProjectId))
+        return declared
+            .Select(entry => entry.Symbol is INamedTypeSymbol type ? reflectiveUse.ReasonFor(type, entry.Project) : null)
             .FirstOrDefault(found => found is not null);
+    }
+
+    /// <summary>
+    /// The symbol each project declares from the same text. Target frameworks parse one file with
+    /// different preprocessor symbols, so an attribute or interface may exist in only one of them,
+    /// while deleting the text removes the declaration from all.
+    /// </summary>
+    private static async Task<IReadOnlyList<(ISymbol Symbol, ProjectId Project)>> FindInEveryProjectAsync(
+        Solution solution,
+        ISymbol symbol,
+        CancellationToken cancellationToken)
+    {
+        var declared = new List<(ISymbol Symbol, ProjectId Project)>();
+        foreach (var location in symbol.Locations.Where(location => location.IsInSource))
+        {
+            var ownDocument = solution.GetDocument(location.SourceTree);
+            if (ownDocument is not null)
+            {
+                declared.Add((symbol, ownDocument.Project.Id));
+            }
+
+            foreach (var documentId in solution.GetDocumentIdsWithFilePath(location.SourceTree!.FilePath))
+            {
+                if (documentId != ownDocument?.Id
+                    && await FindDeclaredAtAsync(solution.GetDocument(documentId), location, cancellationToken) is { } linked)
+                {
+                    declared.Add((linked, documentId.ProjectId));
+                }
+            }
+        }
+
+        return declared;
+    }
+
+    /// <summary>The symbol whose name is at the location in this document, or null where the target leaves it out.</summary>
+    private static async Task<ISymbol?> FindDeclaredAtAsync(
+        Document? document,
+        Location location,
+        CancellationToken cancellationToken)
+    {
+        if (document is null
+            || await document.GetSyntaxRootAsync(cancellationToken) is not { } root
+            || await document.GetSemanticModelAsync(cancellationToken) is not { } model
+            || !root.FullSpan.Contains(location.SourceSpan))
+        {
+            return null;
+        }
+
+        var name = root.FindToken(location.SourceSpan.Start);
+        return name.SpanStart != location.SourceSpan.Start
+            ? null
+            : name.Parent?.AncestorsAndSelf()
+                .Select(node => model.GetDeclaredSymbol(node, cancellationToken))
+                .FirstOrDefault(found => found is not null);
     }
 
     /// <summary>

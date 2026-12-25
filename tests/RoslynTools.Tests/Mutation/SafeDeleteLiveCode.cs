@@ -136,6 +136,57 @@ public sealed class SafeDeleteLiveCode(RtServicesFixture services) : IClassFixtu
         }
     }
 
+    [Theory]
+    [InlineData("Found", "reflectively", """
+        public interface IFound { }
+        public class Found
+        #if ONE
+            : IFound
+        #endif
+        { }
+        """)]
+    [InlineData("Order.Reference", "attribute", """
+        public class Order
+        {
+        #if ONE
+            [System.Text.Json.Serialization.JsonPropertyName("ref")]
+        #endif
+            public string Reference { get; set; } = "";
+        }
+        """)]
+    [InlineData("Worker.Dispose", "outside", """
+        public class Worker
+        #if ONE
+            : System.IDisposable
+        #endif
+        { public void Dispose() { } }
+        """)]
+    public async Task refuses_code_with_a_possible_unseen_use_in_only_one_target_framework(
+        string symbol,
+        string expected,
+        string source)
+    {
+        foreach (var targetWithUse in new[] { "Library", "LibraryOtherTarget" })
+        {
+            using var builder = new AdhocProjectBuilder("Library");
+            builder.AddSource("Library.cs", source);
+            builder.AddProject("LibraryOtherTarget").AddSource("../Library/Library.cs", source);
+            builder.AddProject("Host").ReferenceProject("Library").ReferenceProject("LibraryOtherTarget")
+                .AddSource("Host.cs", """
+                    public static class Host { public static object Go(System.Reflection.Assembly assembly) => assembly.GetTypes(); }
+                    """);
+            var (workspace, solution) = builder.Build();
+            solution = DefineSymbolOne(solution, targetWithUse);
+            await ExplicitWorkspaceAcquisition.AttachAsync(solution, ["Library", "LibraryOtherTarget", "Host"]);
+            using (WorkspaceLoader.UseOverride(workspace, solution))
+            {
+                var error = (await ExecuteAsync(symbol)).ShouldNotBeNull($"{targetWithUse} may use it");
+
+                error.Message.ShouldContain(expected, Case.Sensitive);
+            }
+        }
+    }
+
     private static Solution DefineSymbolOne(Solution solution, string projectName)
     {
         var project = solution.Projects.Single(candidate => candidate.Name == projectName);

@@ -251,6 +251,43 @@ public sealed class FindUnusedImplicitUse
         }
     }
 
+    [Fact]
+    public async Task code_with_an_attribute_in_only_one_target_framework_is_still_matched_across_targets()
+    {
+        const string library = """
+            public class MarkAttribute : System.Attribute { }
+            #if ONE
+            [Mark]
+            #endif
+            public class UsedByOne { }
+            """;
+        const string caller = """
+            public class Caller
+            {
+            #if ONE
+                public object Run() => new UsedByOne();
+            #endif
+            }
+            """;
+        using var builder = new AdhocProjectBuilder("Library");
+        builder.AddSource("Library.cs", library).AddSource("Caller.cs", caller);
+        builder.AddProject("LibraryOtherTarget")
+            .AddSource("../Library/Library.cs", library)
+            .AddSource("../Library/Caller.cs", caller);
+        var (workspace, solution) = builder.Build();
+        using (workspace)
+        {
+            var target = solution.Projects.Single(project => project.Name == "Library");
+            solution = solution.WithProjectParseOptions(
+                target.Id,
+                ((CSharpParseOptions)target.ParseOptions!).WithPreprocessorSymbols("ONE"));
+
+            var findings = await new FindUnusedService().AnalyzeAsync(solution);
+
+            findings.ShouldNotContain(finding => finding.Name == "UsedByOne");
+        }
+    }
+
     [Theory]
     [InlineData("InvokeAsync", "public class HttpContext { } public class Gate { public void InvokeAsync(HttpContext context) { } }")]
     [InlineData("Send", "public class Hub { } public class Chat : Hub { public void Send(string text) { } }")]
