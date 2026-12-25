@@ -63,6 +63,10 @@ jobs:
           mkdir -p staging
           cp -R publish/cli/. staging/
           cp -R publish/mcp/. staging/
+      - name: Prove the package starts its shared daemon
+        # The arm64 Linux and Windows packages are cross-built, so their runner cannot run them.
+        if: ${{ matrix.rid != 'linux-arm64' && matrix.rid != 'win-arm64' }}
+        run: node scripts/smoke-release.mjs staging
       - name: Create archive and checksum
         shell: pwsh
         run: |
