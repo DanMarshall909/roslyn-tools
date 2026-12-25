@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Build.Locator;
 using RoslynTools.Core;
@@ -10,6 +11,7 @@ namespace RoslynTools;
 /// </summary>
 internal static class MsBuildBootstrap
 {
+    private const string HostResolverLibrary = "hostfxr.dll";
     private static readonly object RegistrationLock = new();
     private static VisualStudioInstance? _registeredSdkInstance;
 
@@ -283,6 +285,7 @@ internal static class MsBuildBootstrap
     /// </summary>
     internal static VisualStudioInstance? FindPreferredInstance(string? startDirectory = null)
     {
+        EnsureHostResolverIsLoaded();
         var options = new VisualStudioInstanceQueryOptions
         {
             WorkingDirectory = startDirectory ?? Environment.CurrentDirectory,
@@ -292,6 +295,43 @@ internal static class MsBuildBootstrap
             .Where(i => i.DiscoveryType == DiscoveryType.DotNetSdk)
             .OrderByDescending(i => i.Version)
             .FirstOrDefault();
+    }
+
+    /// <summary>
+    ///     MSBuildLocator calls the .NET host resolver, hostfxr, to find SDKs. On Windows it expects
+    ///     the library to be in the process already. A released single-file rt has it built in, where
+    ///     nothing can call it, so load the installed one. Off Windows MSBuildLocator finds it itself.
+    /// </summary>
+    private static void EnsureHostResolverIsLoaded()
+    {
+        if (!OperatingSystem.IsWindows()
+            || NativeLibrary.TryLoad(
+                HostResolverLibrary, typeof(MSBuildLocator).Assembly, searchPath: null, out _))
+        {
+            return;
+        }
+
+        foreach (var candidate in GetDotnetRoots().SelectMany(FindHostResolvers))
+        {
+            if (NativeLibrary.TryLoad(candidate, out _))
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>The host resolvers of one .NET installation, newest first, as dotnet itself chooses.</summary>
+    internal static IEnumerable<string> FindHostResolvers(string dotnetRoot)
+    {
+        var versions = Path.Combine(dotnetRoot, "host", "fxr");
+        return !Directory.Exists(versions)
+            ? []
+            : Directory
+                .EnumerateDirectories(versions)
+                .OrderByDescending(path => ParseVersion(Path.GetFileName(path)))
+                .ThenByDescending(path => path, StringComparer.OrdinalIgnoreCase)
+                .Select(path => Path.Combine(path, HostResolverLibrary))
+                .Where(File.Exists);
     }
 
     private static string? FindLatestDotnetSdkPath()
@@ -329,6 +369,8 @@ internal static class MsBuildBootstrap
         if (OperatingSystem.IsWindows())
         {
             roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet"));
+            // Where an arm64 machine keeps the x64 installation.
+            roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "x64"));
             roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "dotnet"));
         }
         else
@@ -336,6 +378,11 @@ internal static class MsBuildBootstrap
             roots.Add("/usr/share/dotnet");
             roots.Add("/usr/local/share/dotnet");
         }
+
+        var dotnet = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+        roots.AddRange((Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(directory => File.Exists(Path.Combine(directory, dotnet))));
 
         return roots
             .Where(static path => !string.IsNullOrWhiteSpace(path))

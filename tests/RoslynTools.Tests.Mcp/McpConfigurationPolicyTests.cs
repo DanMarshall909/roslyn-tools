@@ -159,7 +159,7 @@ public sealed class McpConfigurationPolicyTests
             fixture.Repository);
 
         result.ExitCode.ShouldBe(0, result.Stderr);
-        result.Stdout.ShouldContain("shared rt daemon could not be started");
+        result.Stdout.ShouldContain("rt maintainer daemon start");
     }
 
     private static async Task<ProcessResult> RunMcpAsync(

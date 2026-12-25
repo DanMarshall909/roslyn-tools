@@ -22,8 +22,9 @@ public sealed class DaemonIsolationTests
         Environment.GetEnvironmentVariable(DaemonStatePaths.StateDirectoryEnvironmentVariable)
             .ShouldBe(WorkspaceEnvironmentIsolation.StateDirectory);
         DaemonStatePaths.Directory.ShouldNotBe(realState);
-        DaemonStatePaths.PipeName.ShouldNotBe(
-            DaemonStatePaths.CreatePipeName(Environment.UserName, realState));
+        DaemonStatePaths.PipeName.ShouldNotBe(OperatingSystem.IsWindows()
+            ? DaemonStatePaths.CreatePipeName(Environment.UserName, realState)
+            : DaemonStatePaths.CreateSocketPath(Environment.UserName, realState));
         Directory.Exists(WorkspaceEnvironmentIsolation.StateDirectory).ShouldBeTrue();
     }
 }

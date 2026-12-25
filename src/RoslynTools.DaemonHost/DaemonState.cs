@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Text.Json;
 using RoslynTools.Daemon.Rpc;
 
@@ -91,16 +90,5 @@ internal static class DaemonState
         {
             return false;
         }
-    }
-
-    // Uses exe mtime as version so any rebuild causes a daemon restart.
-    /// <summary>
-    /// Method to get the current version of the Daemon State.
-    /// </summary>
-    internal static string CurrentVersion()
-    {
-        var exe = Environment.ProcessPath;
-        if (exe is null || !File.Exists(exe)) return "unknown";
-        return File.GetLastWriteTimeUtc(exe).ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
     }
 }

@@ -5,6 +5,33 @@ namespace RoslynTools.Tests.Infrastructure;
 
 public class MsBuildBootstrap
 {
+    private static readonly string[] HostVersions = ["9.0.1", "10.0.0", "10.0.12"];
+
+    [Fact]
+    public void The_newest_host_resolver_of_an_installation_comes_first()
+    {
+        var root = Directory.CreateTempSubdirectory("rt-host-resolver-");
+        try
+        {
+            RoslynTools.MsBuildBootstrap.FindHostResolvers(root.FullName).ShouldBeEmpty();
+            var resolvers = HostVersions.Select(version =>
+            {
+                var directory = root.CreateSubdirectory(Path.Combine("host", "fxr", version));
+                var resolver = Path.Combine(directory.FullName, "hostfxr.dll");
+                File.WriteAllText(resolver, string.Empty);
+                return resolver;
+            }).ToArray();
+            root.CreateSubdirectory(Path.Combine("host", "fxr", "11.0.0"));
+
+            RoslynTools.MsBuildBootstrap.FindHostResolvers(root.FullName)
+                .ShouldBe(resolvers.Reverse(), "a version folder without the library is passed over");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void versionless_sdk_object_is_valid_and_can_reach_scoped_resolution()
     {

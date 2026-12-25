@@ -14,7 +14,8 @@ internal sealed class DaemonConnectionServer(
     string pipeName,
     DaemonCommandDispatcher dispatcher,
     TextWriter log,
-    TimeSpan? idleTimeout) : IDisposable
+    TimeSpan? idleTimeout,
+    string? build = null) : IDisposable
 {
     // A connected client that never sends its request must not hold up a stopping daemon.
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
@@ -78,6 +79,16 @@ internal sealed class DaemonConnectionServer(
         {
             await listener.DisposeAsync();
             dispatcher.BeginDrain();
+            try
+            {
+                DaemonPipes.StopListening(pipeName);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Accepted work must still finish.
+                await log.WriteLineAsync($"[{DaemonServer.Now()}] could not remove {pipeName}: {exception.Message}");
+            }
+
             await Task.WhenAll(_connections.Keys);
         }
     }
@@ -134,7 +145,7 @@ internal sealed class DaemonConnectionServer(
         var writer = new StreamWriter(pipe, DaemonEncoding.NoBom, 1024, true) { AutoFlush = true };
 
         await writer.WriteLineAsync(JsonSerializer.Serialize(
-            new DaemonGreeting(DaemonRpcProtocol.CurrentVersion, InstanceId), DaemonRpcJson.Options));
+            new DaemonGreeting(DaemonRpcProtocol.CurrentVersion, InstanceId, build), DaemonRpcJson.Options));
         using var requestDeadline = new CancellationTokenSource(RequestTimeout);
         if (await reader.ReadLineAsync(requestDeadline.Token) is not { } line
             || JsonSerializer.Deserialize<DaemonRpcRequest>(line, DaemonRpcJson.Options) is not { } request)
@@ -155,16 +166,16 @@ internal sealed class DaemonConnectionServer(
         }
 
         using var abandoned = new CancellationTokenSource();
-        var disconnect = dispatcher.IsReadOnly(request.CommandName)
-            ? CancelOnDisconnectAsync(reader, abandoned)
-            : Task.CompletedTask;
+        var givenUp = CancelWhenGivenUpAsync(reader, abandoned);
         var response = await dispatcher.ExecuteAsync(request, abandoned.Token);
         await RespondAsync(writer, response);
         await pipe.DisposeAsync();
-        await disconnect;
+        await givenUp;
     }
 
-    private static async Task CancelOnDisconnectAsync(StreamReader reader, CancellationTokenSource abandoned)
+    // A client sends nothing after its request except a cancellation, and one that leaves closes
+    // the pipe. Either way the answer is no longer wanted.
+    private static async Task CancelWhenGivenUpAsync(StreamReader reader, CancellationTokenSource abandoned)
     {
         try
         {

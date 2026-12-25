@@ -286,15 +286,18 @@ grant repository trust or hide CLI commands.
 
 ### One shared engine
 
-A background daemon holds the loaded solution, and it is on by default. At most one
-`rt` process per user holds a loaded workspace
+A background daemon holds the loaded solutions, up to four at a time, and it is on by
+default. At most one `rt` process per user holds a loaded workspace
 ([ADR-0110](docs/adr/0110-single-shared-engine.md)).
 
 - MCP hosts never load a solution. They send workspace commands, previews and mutations
   included, to the daemon. If the daemon is unavailable, the call returns an error.
 - CLI read-only commands use the daemon. A CLI command that must run in its own process
-  first asks the daemon to finish and stop.
+  first asks the daemon to finish and stop. That includes `rt ci check`, `probe-di`,
+  `semantic-diff` and any command given `--show-workspace-warnings`.
 - The daemon runs one operation at a time, so a slow load delays other clients.
+- The MCP host and `rt` must be in the same folder and come from the same build. A client
+  replaces a daemon left over from another build.
 
 The first call that needs the daemon starts it, unless `daemon.autoStart` or
 `RT_DAEMON_AUTO_START` turns that off. It stops after ten idle minutes. Change that with
@@ -304,11 +307,13 @@ The first call that needs the daemon starts it, unless `daemon.autoStart` or
 To opt out, set `daemon.enabled` to `false` or `RT_DAEMON_EXPERIMENT=0`. Each `rt`
 process then loads its own copy of the solution.
 
-Build and run it from the repository root:
+Build it from the repository root. Publish both programs into one folder, because the MCP
+host starts the `rt` beside it as the daemon:
 
 ```powershell
-dotnet build RoslynTools.slnx -c Release
-dotnet run --project src/RoslynTools.Mcp/RoslynTools.Mcp.csproj -c Release --no-build
+dotnet publish src/RoslynTools.Cli -c Release -o artifacts/rt
+dotnet publish src/RoslynTools.Mcp -c Release -o artifacts/rt
+artifacts/rt/RoslynTools.Mcp
 ```
 
 Configure an MCP client to launch that command and communicate over stdin/stdout. A host

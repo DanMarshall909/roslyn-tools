@@ -159,7 +159,8 @@ internal sealed class DaemonClient
         return true;
     }
 
-    // The process is the better evidence: once it exits, another rt process may take the lock.
+    // Either is enough. After a daemon exits, another rt process may take the lock. A process whose
+    // parent never collects it, as in some containers, looks alive for ever but holds no lock.
     private bool HasGone(DaemonStateFile? daemon) =>
-        daemon is null ? !_probe.IsEngineHeld() : _probe.FindDaemon()?.Pid != daemon.Pid;
+        !_probe.IsEngineHeld() || (daemon is not null && !_probe.IsRunning(daemon));
 }

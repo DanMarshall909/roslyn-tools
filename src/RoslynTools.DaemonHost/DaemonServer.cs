@@ -67,6 +67,9 @@ internal static class DaemonServer
         var log = TextWriter.Synchronized(logWriter);
         await log.WriteLineAsync($"[{Now()}] daemon starting PID {Environment.ProcessId}");
 
+        // Read now: an update may replace these files while this process still runs the old ones.
+        var build = DaemonBuild.Installed();
+
         // Held until the process exits, not until this method returns: loaded workspaces are
         // only certainly gone when the operating system has taken the process back.
         _engineLease = ExclusiveFileLease.TryAcquire(DaemonStatePaths.EngineLockFile);
@@ -110,7 +113,8 @@ internal static class DaemonServer
                 PipeName,
                 host.Services.GetRequiredService<DaemonCommandDispatcher>(),
                 log,
-                idleTimeout);
+                idleTimeout,
+                build);
             await server.RunAsync(
                 () =>
                 {
@@ -122,7 +126,7 @@ internal static class DaemonServer
                         false,
                         null,
                         DateTimeOffset.UtcNow,
-                        DaemonState.CurrentVersion()));
+                        build ?? "unknown"));
                     log.WriteLine($"[{Now()}] daemon ready");
                 },
                 cts.Token);

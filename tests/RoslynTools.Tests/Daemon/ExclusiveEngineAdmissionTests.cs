@@ -47,6 +47,17 @@ public sealed class ExclusiveEngineAdmissionTests
     }
 
     [Fact]
+    public async Task A_load_gives_up_when_the_engine_is_never_released()
+    {
+        using var enabled = DaemonRuntime.UseExperimentOverride(true);
+        using var owner = ExclusiveFileLease.TryAcquire(DaemonStatePaths.EngineLockFile);
+        using var admission = new ExclusiveEngineAdmission(
+            new HoldingDaemon(TestTimeout), waitLimit: TimeSpan.Zero);
+
+        await Should.ThrowAsync<EngineUnavailableException>(() => admission.EnsureAdmittedAsync());
+    }
+
+    [Fact]
     public async Task Nothing_is_locked_while_the_daemon_is_switched_off()
     {
         using var disabled = DaemonRuntime.UseExperimentOverride(false);
