@@ -41,23 +41,46 @@ internal static class ImplicitUse
     };
 
     /// <summary>
-    /// Attributes in the System namespaces that make the runtime call the member. Other System
-    /// attributes describe a member and call nothing.
+    /// Attributes in descriptive System namespaces that still make the runtime call the member.
     /// </summary>
     private static readonly HashSet<string> ActivatingSystemAttributes = new(StringComparer.Ordinal)
     {
         "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute",
         "System.Runtime.InteropServices.ComRegisterFunctionAttribute",
-        "System.Runtime.InteropServices.ComUnregisterFunctionAttribute",
-        "System.Runtime.Serialization.OnSerializingAttribute",
-        "System.Runtime.Serialization.OnSerializedAttribute",
-        "System.Runtime.Serialization.OnDeserializingAttribute",
-        "System.Runtime.Serialization.OnDeserializedAttribute"
+        "System.Runtime.InteropServices.ComUnregisterFunctionAttribute"
     };
 
-    /// <summary>System namespaces that hold frameworks which find members through their attributes.</summary>
+    /// <summary>
+    /// System namespaces that hold frameworks which find members through their attributes: composition,
+    /// serializers, web and service hosts, object mappers, and PowerShell.
+    /// </summary>
     private static readonly string[] ActivatingSystemNamespaces =
-        ["System.Composition", "System.ComponentModel.Composition", "System.Web", "System.ServiceModel"];
+    [
+        "System.Composition", "System.ComponentModel.Composition", "System.ComponentModel.DataAnnotations",
+        "System.Management.Automation", "System.Runtime.Serialization", "System.ServiceModel",
+        "System.Text.Json.Serialization", "System.Web", "System.Xml.Serialization"
+    ];
+
+    /// <summary>
+    /// Namespaces whose types the compiler looks up by name. A project targeting an older framework
+    /// declares the missing ones itself, for example <c>IsExternalInit</c>.
+    /// </summary>
+    private static readonly HashSet<string> CompilerTypeNamespaces = new(StringComparer.Ordinal)
+    {
+        "System", "System.Diagnostics.CodeAnalysis", "System.Runtime.CompilerServices"
+    };
+
+    /// <summary>Base types whose public methods a web framework calls, and whose subclasses it finds.</summary>
+    private static readonly string[] ConventionBaseTypes = ["ControllerBase", "Hub", "PageModel", "ViewComponent"];
+
+    /// <summary>Methods a web host calls by name, with the type their first parameter must have.</summary>
+    private static readonly Dictionary<string, string> HostConventionMethods = new(StringComparer.Ordinal)
+    {
+        ["Invoke"] = "HttpContext",
+        ["InvokeAsync"] = "HttpContext",
+        ["Configure"] = "IApplicationBuilder",
+        ["ConfigureServices"] = "IServiceCollection"
+    };
 
     /// <summary>
     /// The <see cref="UnusedReason" /> explaining what may use the symbol, or null where only a source
@@ -66,15 +89,56 @@ internal static class ImplicitUse
     internal static string? ReasonFor(ISymbol symbol) =>
         symbol switch
         {
-            INamedTypeSymbol type => IsActivatedType(type) ? UnusedReason.FrameworkAttribute : null,
+            INamedTypeSymbol type => ReasonForType(type),
             IMethodSymbol method when IsCompilerPattern(method) => UnusedReason.CompilerPattern,
-            IMethodSymbol method when HasActivatingAttribute(method) => UnusedReason.FrameworkAttribute,
-            IMethodSymbol method when IsControllerAction(method) => UnusedReason.ControllerAction,
+            IMethodSymbol or IPropertySymbol or IEventSymbol or IFieldSymbol when IsActivatedMember(symbol) =>
+                UnusedReason.FrameworkAttribute,
+            IMethodSymbol method when IsCalledByConvention(method) => UnusedReason.FrameworkConvention,
             _ => null
         };
 
-    private static bool IsActivatedType(INamedTypeSymbol type) =>
-        HasActivatingAttribute(type) || type.GetMembers().OfType<IMethodSymbol>().Any(HasActivatingAttribute);
+    private static string? ReasonForType(INamedTypeSymbol type)
+    {
+        if (CompilerTypeNamespaces.Contains(type.ContainingNamespace.ToDisplayString()))
+        {
+            return UnusedReason.CompilerPattern;
+        }
+
+        if (HasActivatingAttribute(type) || DeclaresOrInheritsActivatedMethod(type))
+        {
+            return UnusedReason.FrameworkAttribute;
+        }
+
+        return InheritsConventionBase(type) ? UnusedReason.FrameworkConvention : null;
+    }
+
+    /// <summary>A test class can inherit every one of its tests, and a runner still finds it.</summary>
+    private static bool DeclaresOrInheritsActivatedMethod(INamedTypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (current.GetMembers().OfType<IMethodSymbol>().Any(HasActivatingAttribute))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>An override is found through the attribute on the member it overrides.</summary>
+    private static bool IsActivatedMember(ISymbol member)
+    {
+        for (var current = member; current is not null; current = FindUnusedService.OverriddenMember(current))
+        {
+            if (HasActivatingAttribute(current))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool IsCompilerPattern(IMethodSymbol method)
     {
@@ -110,9 +174,24 @@ internal static class ImplicitUse
     private static bool IsAsyncMethodBuilder(INamedTypeSymbol type) =>
         !type.GetMembers("SetStateMachine").IsEmpty && !type.GetMembers("AwaitOnCompleted").IsEmpty;
 
-    private static bool IsControllerAction(IMethodSymbol method) =>
-        method is { DeclaredAccessibility: Accessibility.Public, IsStatic: false, ContainingType: { } type }
-        && FindUnusedService.InheritsFrom(type, "ControllerBase");
+    private static bool IsCalledByConvention(IMethodSymbol method)
+    {
+        if (method.DeclaredAccessibility != Accessibility.Public)
+        {
+            return false;
+        }
+
+        if (!method.IsStatic && method.ContainingType is { } type && InheritsConventionBase(type))
+        {
+            return true;
+        }
+
+        return HostConventionMethods.TryGetValue(method.Name, out var firstParameterType)
+               && method.Parameters.FirstOrDefault()?.Type.Name == firstParameterType;
+    }
+
+    private static bool InheritsConventionBase(INamedTypeSymbol type) =>
+        ConventionBaseTypes.Any(baseType => FindUnusedService.InheritsFrom(type, baseType));
 
     private static bool HasActivatingAttribute(ISymbol symbol) =>
         symbol.GetAttributes().Any(attribute => IsActivating(attribute.AttributeClass));

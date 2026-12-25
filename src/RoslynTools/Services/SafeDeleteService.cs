@@ -98,7 +98,7 @@ internal sealed class SafeDeleteService(ISymbolResolutionService symbols) : IRtS
                 ignoredNameofReferenceCount,
                 orderedReferences));
 
-        if (DescribeUnseenUse(symbol) is { } unseenUse)
+        if (await DescribeUnseenUseAsync(solution, symbol, cancellationToken) is { } unseenUse)
         {
             return Result<Preparation, RtError>.Err(new RtError(
                 RtErrorKind.InvalidInput,
@@ -124,14 +124,10 @@ internal sealed class SafeDeleteService(ISymbolResolutionService symbols) : IRtS
                     ["syntaxNodeType"] = declaringNode.GetType().Name
                 }));
 
-        var document = solution.Projects
-            .SelectMany(project => project.Documents)
-            .FirstOrDefault(candidate => candidate.FilePath is not null
-                                         && string.Equals(
-                                             candidate.FilePath,
-                                             declaringNode.SyntaxTree.FilePath,
-                                             StringComparison.OrdinalIgnoreCase));
-        if (document is null)
+        // By tree, not path: target frameworks share a path but parse it with different symbols, and
+        // the declaration may exist in only one of them.
+        var document = solution.GetDocument(declaringNode.SyntaxTree);
+        if (document is null or SourceGeneratedDocument)
             return Result<Preparation, RtError>.Err(RtError.NotFound(
                 $"Cannot find document for '{symbol.Name}'.",
                 new Dictionary<string, string>
@@ -161,16 +157,38 @@ internal sealed class SafeDeleteService(ISymbolResolutionService symbols) : IRtS
 
     /// <summary>
     /// Why an empty reference search does not make the symbol safe to delete, or null when it does.
-    /// find-unused applies the same two rules, so it never suggests a deletion this service refuses.
+    /// find-unused applies the same rules, so it never suggests a deletion this service refuses here.
     /// </summary>
-    private static string? DescribeUnseenUse(ISymbol symbol) =>
-        FindUnusedService.IsActivatedWithoutReference(symbol)
-            ? "no source references were found, but code outside the solution can use it."
-            : ImplicitUse.ReasonFor(symbol);
+    private static async Task<string?> DescribeUnseenUseAsync(
+        Solution solution,
+        ISymbol symbol,
+        CancellationToken cancellationToken)
+    {
+        if (FindUnusedService.IsActivatedWithoutReference(symbol))
+        {
+            return "no source references were found, but code outside the solution can use it.";
+        }
+
+        if (ImplicitUse.ReasonFor(symbol) is { } reason)
+        {
+            return reason;
+        }
+
+        if (symbol is not INamedTypeSymbol type)
+        {
+            return null;
+        }
+
+        var reflectiveUse = await ReflectiveTypeUse.FindAsync(solution, cancellationToken);
+        return type.DeclaringSyntaxReferences
+            .SelectMany(reference => solution.GetDocumentIdsWithFilePath(reference.SyntaxTree.FilePath))
+            .Select(document => reflectiveUse.ReasonFor(type, document.ProjectId))
+            .FirstOrDefault(found => found is not null);
+    }
 
     /// <summary>
     /// The compiler errors the deletion causes. The workspace was complete, and so free of errors,
-    /// before the change. An error inside nameof is left out: those references are reported as ignored.
+    /// before the change, including warnings the project treats as errors. An error inside nameof is left out: those references are reported as ignored.
     /// </summary>
     private static async Task<IReadOnlyList<Diagnostic>> FindCompilerErrorsAsync(
         Document changedDocument,
@@ -201,7 +219,7 @@ internal sealed class SafeDeleteService(ISymbolResolutionService symbols) : IRtS
             }
 
             errors.AddRange(compilation.GetDiagnostics(cancellationToken).Where(diagnostic =>
-                diagnostic is { Severity: DiagnosticSeverity.Error, IsWarningAsError: false }
+                diagnostic.Severity == DiagnosticSeverity.Error
                 && !IsInsideNameOf(diagnostic.Location, cancellationToken)));
         }
 

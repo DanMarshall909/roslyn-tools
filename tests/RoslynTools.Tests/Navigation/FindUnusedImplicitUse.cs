@@ -251,7 +251,115 @@ public sealed class FindUnusedImplicitUse
         }
     }
 
-    private static async Task<List<UnusedSymbol>> AnalyzeAsync(string source, bool withFramework = false)
+    [Theory]
+    [InlineData("InvokeAsync", "public class HttpContext { } public class Gate { public void InvokeAsync(HttpContext context) { } }")]
+    [InlineData("Send", "public class Hub { } public class Chat : Hub { public void Send(string text) { } }")]
+    [InlineData("OnGet", "public class PageModel { } public class IndexPage : PageModel { public void OnGet() { } }")]
+    [InlineData("Summary", "public class ViewComponent { } public class Summary : ViewComponent { }")]
+    [InlineData("Configure", "public interface IApplicationBuilder { } public class Host { public void Configure(IApplicationBuilder app) { } }")]
+    public async Task members_a_web_framework_calls_by_convention_are_low_confidence(string name, string source)
+    {
+        var finding = (await AnalyzeAsync(source)).Single(candidate => candidate.Name == name);
+
+        finding.Confidence.ShouldBe(UnusedConfidence.Low);
+        finding.Reason.ShouldBe(UnusedReason.FrameworkConvention);
+    }
+
+    [Fact]
+    public async Task a_same_named_member_without_the_convention_stays_high()
+    {
+        var findings = await AnalyzeAsync("public class Gate { public void InvokeAsync(string text) { } public void Configure() { } }");
+
+        findings.Where(candidate => candidate.Kind == "method")
+            .ShouldAllBe(candidate => candidate.Confidence == UnusedConfidence.High);
+    }
+
+    [Fact]
+    public async Task inherited_and_overridden_framework_attributes_are_low_confidence()
+    {
+        var findings = await AnalyzeAsync("""
+            public abstract class ContractTests
+            {
+                [Framework.Run] public void Checks() { }
+                [Framework.Run] public virtual void Varies() { }
+            }
+            public class FirstTests : ContractTests { public override void Varies() { } }
+            """, withFramework: true);
+
+        findings.ShouldNotBeEmpty();
+        findings.ShouldContain(finding => finding.Name == "FirstTests");
+        findings.ShouldAllBe(finding => finding.Confidence == UnusedConfidence.Low);
+    }
+
+    [Fact]
+    public async Task a_cmdlet_is_low_confidence()
+    {
+        var findings = await AnalyzeAsync(
+            "[System.Management.Automation.Cmdlet] public class GetThing { }",
+            withFramework: true);
+
+        findings.Single(finding => finding.Name == "GetThing").Confidence.ShouldBe(UnusedConfidence.Low);
+    }
+
+    [Fact]
+    public async Task a_type_the_compiler_looks_up_by_name_is_low_confidence()
+    {
+        var findings = await AnalyzeAsync("namespace System.Runtime.CompilerServices { internal static class IsExternalInit { } }");
+
+        var finding = findings.Single(candidate => candidate.Name == "IsExternalInit");
+        finding.Confidence.ShouldBe(UnusedConfidence.Low);
+        finding.Reason.ShouldBe(UnusedReason.CompilerPattern);
+    }
+
+    [Fact]
+    public async Task a_partial_program_beside_top_level_statements_is_live()
+    {
+        var findings = await AnalyzeAsync("""
+            System.Console.WriteLine(Greeting());
+            public partial class Program { private static string Greeting() => "hello"; }
+            """, outputKind: OutputKind.ConsoleApplication);
+
+        findings.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("typeof(IHandler).Assembly.GetTypes()", UnusedConfidence.High)]
+    [InlineData("typeof(IHandler).Assembly.DefinedTypes", UnusedConfidence.High)]
+    [InlineData("ApplyConfigurationsFromAssembly(typeof(IHandler).Assembly)", UnusedConfidence.Low)]
+    [InlineData("RegisterServicesFromAssemblyContaining(typeof(IHandler).Assembly)", UnusedConfidence.Low)]
+    public async Task a_scan_reaches_the_projects_the_scanning_project_references(string scan, string plainConfidence)
+    {
+        using var builder = new AdhocProjectBuilder("Host");
+        builder.AddSource("Host.cs", $$"""
+            public static class Host
+            {
+                public static object Go() => {{scan}};
+                private static object ApplyConfigurationsFromAssembly(System.Reflection.Assembly assembly) => assembly;
+                private static object RegisterServicesFromAssemblyContaining(System.Reflection.Assembly assembly) => assembly;
+            }
+            """);
+        builder.AddProject("Host").ReferenceProject("Handlers");
+        builder.AddProject("Handlers").AddSource("Handlers.cs", """
+            public interface IHandler { }
+            public class FirstHandler : IHandler { }
+            public class Plain { }
+            """);
+        builder.AddProject("Unrelated").AddSource("Unrelated.cs", "public interface IOther { } public class Elsewhere : IOther { }");
+        var (workspace, solution) = builder.Build();
+        using (workspace)
+        {
+            var findings = await new FindUnusedService().AnalyzeAsync(solution, "types");
+
+            findings.Single(finding => finding.Name == "FirstHandler").Confidence.ShouldBe(UnusedConfidence.Low);
+            findings.Single(finding => finding.Name == "Plain").Confidence.ShouldBe(plainConfidence);
+            findings.Single(finding => finding.Name == "Elsewhere").Confidence.ShouldBe(UnusedConfidence.High);
+        }
+    }
+
+    private static async Task<List<UnusedSymbol>> AnalyzeAsync(
+        string source,
+        bool withFramework = false,
+        OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary)
     {
         using var builder = new AdhocProjectBuilder(languageVersion: LanguageVersion.Preview);
         builder.AddSource("Fixture.cs", source);
@@ -261,7 +369,7 @@ public sealed class FindUnusedImplicitUse
             var project = solution.Projects.Single();
             solution = solution.WithProjectCompilationOptions(
                 project.Id,
-                ((CSharpCompilationOptions)project.CompilationOptions!).WithAllowUnsafe(true));
+                ((CSharpCompilationOptions)project.CompilationOptions!).WithAllowUnsafe(true).WithOutputKind(outputKind));
             if (withFramework)
             {
                 solution = solution.AddMetadataReference(project.Id, CompileFramework(project));
@@ -280,7 +388,10 @@ public sealed class FindUnusedImplicitUse
         using var image = new MemoryStream();
         CSharpCompilation.Create(
                 "Framework",
-                [CSharpSyntaxTree.ParseText("namespace Framework; public class RunAttribute : System.Attribute { }")],
+                [CSharpSyntaxTree.ParseText("""
+                    namespace Framework { public class RunAttribute : System.Attribute { } }
+                    namespace System.Management.Automation { public class CmdletAttribute : System.Attribute { } }
+                    """)],
                 project.MetadataReferences,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
             .Emit(image)

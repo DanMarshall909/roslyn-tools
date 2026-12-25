@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using RoslynTools.Core;
 using RoslynTools.Services;
@@ -21,6 +22,17 @@ public sealed class SafeDeleteLiveCode(RtServicesFixture services) : IClassFixtu
         """)]
     [InlineData("Start.Main", "outside", """
         public static class Start { public static void Main() { } }
+        """)]
+    [InlineData("Failure.Message", "outside", """
+        public class Failure : System.Exception { public override string Message => ""; }
+        """)]
+    [InlineData("Order.Reference", "attribute", """
+        public class Order { [System.Text.Json.Serialization.JsonPropertyName("ref")] public string Reference { get; set; } = ""; }
+        """)]
+    [InlineData("Found", "reflectively", """
+        public interface IFound { }
+        public class Found : IFound { }
+        public class Finder { public object Go() => typeof(IFound).Assembly.GetTypes(); }
         """)]
     public async Task refuses_a_symbol_that_can_be_used_without_a_reference(string symbol, string expected, string source)
     {
@@ -46,6 +58,54 @@ public sealed class SafeDeleteLiveCode(RtServicesFixture services) : IClassFixtu
     }
 
     [Fact]
+    public async Task refuses_a_deletion_that_causes_a_warning_the_project_treats_as_an_error()
+    {
+        const string source = """
+            public class Counter
+            {
+                private int _count = 1;
+                public void Dead() { System.Console.WriteLine(_count); }
+            }
+            """;
+        using var builder = new AdhocProjectBuilder("App");
+        builder.AddSource("App.cs", source);
+        var (workspace, solution) = builder.Build();
+        var project = solution.Projects.Single();
+        solution = solution.WithProjectCompilationOptions(
+            project.Id,
+            project.CompilationOptions!.WithGeneralDiagnosticOption(ReportDiagnostic.Error));
+        await ExplicitWorkspaceAcquisition.AttachAsync(solution, ["App"]);
+        using (WorkspaceLoader.UseOverride(workspace, solution))
+        {
+            (await ExecuteAsync("Counter.Dead")).ShouldNotBeNull().Message.ShouldContain("CS0414", Case.Sensitive);
+        }
+    }
+
+    [Theory]
+    [InlineData("public class Holder { public void Dead() { } }")]
+    [InlineData("""
+        public class Holder
+        {
+        #if ONE
+            public void Dead() { }
+        #endif
+        }
+        """)]
+    public async Task deletes_dead_code_shared_by_target_frameworks_or_seen_by_only_the_second(string source)
+    {
+        using var builder = new AdhocProjectBuilder("Library");
+        builder.AddSource("Library.cs", source);
+        builder.AddProject("LibraryOtherTarget").AddSource("../Library/Library.cs", source);
+        var (workspace, solution) = builder.Build();
+        solution = DefineSymbolOne(solution, "LibraryOtherTarget");
+        await ExplicitWorkspaceAcquisition.AttachAsync(solution, ["Library", "LibraryOtherTarget"]);
+        using (WorkspaceLoader.UseOverride(workspace, solution))
+        {
+            (await ExecuteAsync("Holder.Dead")).ShouldBeNull();
+        }
+    }
+
+    [Fact]
     public async Task refuses_code_that_only_another_target_framework_uses()
     {
         const string library = "public class UsedByOne { public static void Go() { } }";
@@ -63,10 +123,7 @@ public sealed class SafeDeleteLiveCode(RtServicesFixture services) : IClassFixtu
             .AddSource("../Library/Library.cs", library)
             .AddSource("../Library/Caller.cs", caller);
         var (workspace, solution) = builder.Build();
-        var other = solution.Projects.Single(project => project.Name == "LibraryOtherTarget");
-        solution = solution.WithProjectParseOptions(
-            other.Id,
-            ((CSharpParseOptions)other.ParseOptions!).WithPreprocessorSymbols("ONE"));
+        solution = DefineSymbolOne(solution, "LibraryOtherTarget");
         await ExplicitWorkspaceAcquisition.AttachAsync(solution, ["Library", "LibraryOtherTarget"]);
         using (WorkspaceLoader.UseOverride(workspace, solution))
         {
@@ -77,6 +134,14 @@ public sealed class SafeDeleteLiveCode(RtServicesFixture services) : IClassFixtu
             error.Context["referenceCount"].ShouldBe("1");
             error.Context["reference.0.lineText"].ShouldContain("UsedByOne.Go()", Case.Sensitive);
         }
+    }
+
+    private static Solution DefineSymbolOne(Solution solution, string projectName)
+    {
+        var project = solution.Projects.Single(candidate => candidate.Name == projectName);
+        return solution.WithProjectParseOptions(
+            project.Id,
+            ((CSharpParseOptions)project.ParseOptions!).WithPreprocessorSymbols("ONE"));
     }
 
     private async Task<RtError> RefuseAsync(string symbol, string source)

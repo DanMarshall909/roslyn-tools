@@ -29,23 +29,23 @@ internal static class UnusedReason
     internal const string NoSourceReferences = "No source references were found.";
 
     internal const string AssemblyScan =
-        "No source references were found, but this project registers types by assembly scan, "
+        "No source references were found, but this project, or one that references it, registers types by assembly scan, "
         + "so a live registration would leave no reference.";
 
     internal const string ReflectiveDiscovery =
-        "No source references were found, but this project discovers types reflectively, "
+        "No source references were found, but this project, or one that references it, discovers types reflectively, "
         + "so a live use would leave no reference.";
 
     internal const string CompilerPattern =
-        "No source references were found, but the compiler can call this member from syntax that never "
-        + "names it, so a live use would leave no reference.";
+        "No source references were found, but the compiler can use this symbol without the source ever "
+        + "naming it, so a live use would leave no reference.";
 
     internal const string FrameworkAttribute =
         "No source references were found, but this symbol carries an attribute a framework can use to "
         + "call it, so a live use would leave no reference.";
 
-    internal const string ControllerAction =
-        "No source references were found, but routing can call a public controller method by name, "
+    internal const string FrameworkConvention =
+        "No source references were found, but a framework can use this symbol by convention, "
         + "so a live use would leave no reference.";
 }
 
@@ -81,8 +81,7 @@ internal class FindUnusedService : IRtService
         var findings = new MultiTargetFindings();
         var rtIgnore = RtIgnore.ForSolution(solution);
         var reflectionScanStarted = FindUnusedProfiler.Timestamp();
-        var reflectivelyScannedProjects =
-            await FindReflectivelyScannedProjectsAsync(solution, cancellationToken);
+        var reflectiveUse = await ReflectiveTypeUse.FindAsync(solution, cancellationToken);
         profiler.RecordReflectionScan(reflectionScanStarted);
         var externalInterfaceImplementations = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         if (scope is "all" or "methods")
@@ -173,9 +172,7 @@ internal class FindUnusedService : IRtService
                         // the caller decides whether to investigate.
                         var line = typeDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
                         var doubt = ImplicitUse.ReasonFor(symbol)
-                                    ?? (IsInstantiable(symbol)
-                                        ? reflectivelyScannedProjects.GetValueOrDefault(project.Id)
-                                        : null);
+                                    ?? reflectiveUse.ReasonFor(symbol, project.Id);
                         findings.AddUnused(symbol, CreateFinding(symbol, "type", document.FilePath, line, doubt));
                     }
 
@@ -286,21 +283,6 @@ internal class FindUnusedService : IRtService
             || modifier.IsKind(SyntaxKind.PartialKeyword));
 
     /// <summary>
-    /// Scrutor-style selector calls. Their presence means registration is driven by an
-    /// assembly walk, so any instantiable type in that assembly may be a live registration.
-    /// </summary>
-    private static readonly string[] AssemblyScanSelectors =
-        ["FromAssemblyOf", "FromAssemblies", "AddClasses"];
-
-    /// <summary>
-    /// Reflection APIs that construct or discover types without naming them. A hand-rolled
-    /// registry (rt's own IRtCommand discovery is one) leaves no source reference either,
-    /// so the same uncertainty applies as for a Scrutor scan.
-    /// </summary>
-    private static readonly string[] ReflectiveDiscoveryApis =
-        ["GetTypes", "GetExportedTypes", "DefinedTypes", "CreateInstance", "IsAssignableFrom"];
-
-    /// <summary>
     /// Attribute class names marking a type whose instances a framework produces — a serializer,
     /// MVC, or a container — so source references understate real use. Names carry the compiler's
     /// "Attribute" suffix: `[Serializable]` binds to SerializableAttribute, so the bare spelling
@@ -314,78 +296,6 @@ internal class FindUnusedService : IRtService
         "ApiControllerAttribute",
         "UsedImplicitlyAttribute"
     ];
-
-    /// <summary>
-    /// Maps each project that discovers types reflectively to the reason describing what the
-    /// analysis cannot see through. Findings in those projects are reported at low confidence
-    /// rather than suppressed: the caller — not rt — decides what an uncertain finding means,
-    /// and hiding it would only trade a false positive for a false negative.
-    /// </summary>
-    private static async Task<Dictionary<ProjectId, string>> FindReflectivelyScannedProjectsAsync(
-        Solution solution,
-        CancellationToken cancellationToken)
-    {
-        var projects = new Dictionary<ProjectId, string>();
-        foreach (var project in solution.Projects)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var scans = false;
-            var reflects = false;
-
-            foreach (var document in project.Documents)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                // An assembly scan outranks bare reflection, so once one is found this project's
-                // answer is settled and the rest of its documents cannot change it. The lower-
-                // priority classification still has to see every document, because stopping at the
-                // first hit would make the reported reason depend on document order.
-                if (scans)
-                    break;
-
-                var root = await document.GetSyntaxRootAsync(cancellationToken);
-                if (root == null)
-                    continue;
-
-                foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
-                {
-                    // The invoked name, read from the syntax rather than rendered to a string.
-                    // ToString() on every invocation expression in the solution allocated a string
-                    // per call site only to run substring searches over it, and a substring search
-                    // matched a method whose name merely contained a selector.
-                    var invoked = InvokedName(invocation);
-                    if (invoked is null)
-                        continue;
-
-                    scans |= AssemblyScanSelectors.Contains(invoked, StringComparer.Ordinal);
-                    reflects |= ReflectiveDiscoveryApis.Contains(invoked, StringComparer.Ordinal);
-
-                    if (scans)
-                        break;
-                }
-            }
-
-            if (scans)
-                projects[project.Id] = UnusedReason.AssemblyScan;
-            else if (reflects)
-                projects[project.Id] = UnusedReason.ReflectiveDiscovery;
-        }
-
-        return projects;
-    }
-
-    /// <summary>
-    /// The simple name an invocation calls — <c>Bar</c> for both <c>Bar()</c> and <c>Foo.Bar()</c> —
-    /// or null where the callee is not a name at all, such as an invoked delegate expression.
-    /// </summary>
-    private static string? InvokedName(InvocationExpressionSyntax invocation) =>
-        invocation.Expression switch
-        {
-            IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
-            MemberAccessExpressionSyntax { Name: { } name } => name.Identifier.ValueText,
-            MemberBindingExpressionSyntax { Name: { } name } => name.Identifier.ValueText,
-            _ => null
-        };
 
     /// <summary>
     /// True when the type declares an extension method that something calls. `value.IsBlank()`
@@ -424,11 +334,6 @@ internal class FindUnusedService : IRtService
         return false;
     }
 
-    private static bool IsInstantiable(INamedTypeSymbol type) =>
-        type.TypeKind == TypeKind.Class
-        && !type.IsAbstract
-        && !type.IsStatic;
-
     /// <summary>
     /// The name of the CLR entry-point method. The runtime calls it, so neither it nor the
     /// type declaring it is ever referenced from source.
@@ -439,9 +344,13 @@ internal class FindUnusedService : IRtService
     /// True when the type declares the entry point. Excluding only the <c>Main</c> method — as
     /// this service originally did — still left its containing type reported as dead, the same
     /// method-excluded-but-type-not gap that reported xUnit fixtures. Deleting it breaks the build.
+    /// A partial <c>Program</c> beside top-level statements holds the method the compiler generates.
     /// </summary>
     private static bool DeclaresEntryPoint(INamedTypeSymbol type) =>
-        type.GetMembers(EntryPointMethodName).OfType<IMethodSymbol>().Any(m => m.IsStatic);
+        type.GetMembers(EntryPointMethodName)
+            .Concat(type.GetMembers(WellKnownMemberNames.TopLevelStatementsEntryPointMethodName))
+            .OfType<IMethodSymbol>()
+            .Any(method => method.IsStatic);
 
     private static bool IsModuleInitializer(IMethodSymbol method) =>
         method.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString()
@@ -501,31 +410,54 @@ internal class FindUnusedService : IRtService
     /// An external consumer can invoke its own virtual or interface slot without naming
     /// the implementation in source. Source-local slots remain reference-analyzed.
     /// </summary>
-    private static bool HasExternalDispatchContract(IMethodSymbol method)
+    private static bool HasExternalDispatchContract(ISymbol member)
     {
-        for (var overridden = method.OverriddenMethod; overridden is not null; overridden = overridden.OverriddenMethod)
+        for (var overridden = OverriddenMember(member); overridden is not null; overridden = OverriddenMember(overridden))
+        {
             if (overridden.Locations.Any(location => location.IsInMetadata))
+            {
                 return true;
+            }
+        }
 
-        foreach (var contract in method.ContainingType.AllInterfaces)
+        foreach (var contract in member.ContainingType.AllInterfaces)
         {
             if (!contract.Locations.Any(location => location.IsInMetadata))
-                continue;
-
-            foreach (var member in contract.GetMembers().OfType<IMethodSymbol>())
             {
-                var implementation = method.ContainingType.FindImplementationForInterfaceMember(member);
-                if (implementation is not IMethodSymbol implementedMethod)
-                    continue;
+                continue;
+            }
 
-                for (var candidate = method; candidate is not null; candidate = candidate.OverriddenMethod)
-                    if (SymbolEqualityComparer.Default.Equals(candidate.OriginalDefinition, implementedMethod.OriginalDefinition))
+            foreach (var slot in contract.GetMembers().Where(slot => slot.Kind == member.Kind))
+            {
+                var implementation = member.ContainingType.FindImplementationForInterfaceMember(slot);
+                if (implementation is null)
+                {
+                    continue;
+                }
+
+                for (var candidate = member; candidate is not null; candidate = OverriddenMember(candidate))
+                {
+                    if (SymbolEqualityComparer.Default.Equals(
+                            candidate.OriginalDefinition, implementation.OriginalDefinition))
+                    {
                         return true;
+                    }
+                }
             }
         }
 
         return false;
     }
+
+    /// <summary>The member the given method, property, or event overrides, or null.</summary>
+    internal static ISymbol? OverriddenMember(ISymbol member) =>
+        member switch
+        {
+            IMethodSymbol method => method.OverriddenMethod,
+            IPropertySymbol property => property.OverriddenProperty,
+            IEventSymbol @event => @event.OverriddenEvent,
+            _ => null
+        };
 
     /// <summary>
     /// The method name and interface App.Discover() invokes reflectively (via
@@ -571,13 +503,16 @@ internal class FindUnusedService : IRtService
                 return true;
         }
 
-        if (symbol.Name == EntryPointMethodName)
+        if (symbol is IMethodSymbol { Name: EntryPointMethodName })
             return true;
 
         if (symbol is IMethodSymbol m && HasAttribute(m, "FactAttribute", "TheoryAttribute"))
             return true;
 
-        if (symbol is IMethodSymbol method && (IsModuleInitializer(method) || HasExternalDispatchContract(method)))
+        if (symbol is IMethodSymbol method && IsModuleInitializer(method))
+            return true;
+
+        if (symbol is IMethodSymbol or IPropertySymbol or IEventSymbol && HasExternalDispatchContract(symbol))
             return true;
 
         if (symbol is IMethodSymbol factoryCandidate && IsCommandFactoryMethod(factoryCandidate))

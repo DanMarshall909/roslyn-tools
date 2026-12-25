@@ -86,11 +86,22 @@ wherever it requires one:
 - Bound only on certain types: `Dispose` on a `ref struct`, `Add` on an enumerable,
   `PrintMembers` on a record, `AppendLiteral` and `AppendFormatted` on an interpolated
   string handler, and the async method builder members on a builder.
+- Looked up by the compiler as a type: any type the solution declares in `System`,
+  `System.Runtime.CompilerServices` or `System.Diagnostics.CodeAnalysis`, such as an
+  `IsExternalInit` polyfill.
 - Carrying an attribute from a referenced framework, or a local attribute derived from
-  one. Attributes in the `System` namespaces are descriptive and do not count, except
-  for native exports, serialization callbacks, COM registration, MEF, `System.Web` and
-  `System.ServiceModel`. The type that contains such a method is treated the same way.
-- A public instance method on a type derived from `ControllerBase`.
+  one, directly or on the member it overrides. Attributes in the `System` namespaces are
+  descriptive and do not count, except for composition, serialization, data annotations,
+  web and service hosting, PowerShell, native exports and COM registration. A type that
+  declares or inherits such a method is treated the same way.
+- Called by a web framework's convention: public methods on types derived from
+  `ControllerBase`, `Hub`, `PageModel` or `ViewComponent`, and those types; middleware
+  `Invoke` and `InvokeAsync`; and the startup methods `Configure` and `ConfigureServices`.
+
+A type that an assembly scan or reflection could construct is doubted too
+(`ReflectiveTypeUse`). A scan reaches every project the scanning project references.
+Bare reflection, such as `GetTypes`, also reaches those projects, but there it only casts
+doubt on types that have a base type or an interface.
 
 A public member used only by a consumer outside the solution is still reported at high
 confidence. The result states that limitation, and `Complete` does not cover it.
@@ -106,7 +117,8 @@ is reported only when it is unused in every project, and it is reported once.
 `delete-unreferenced` refuses every symbol the rules above exclude or doubt. It also
 compiles the affected projects without the declaration, for every target framework, and
 refuses if that causes a compiler error. The compile check covers cases with no named
-rule, such as an abstract method that is still overridden. References inside `nameof`
+rule, such as an abstract method that is still overridden. A warning the project treats as
+an error counts. References inside `nameof`
 keep their existing treatment: they are reported as ignored and do not block a deletion.
 
 ## Regression boundary
