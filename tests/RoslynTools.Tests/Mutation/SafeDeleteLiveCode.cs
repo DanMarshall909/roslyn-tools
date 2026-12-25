@@ -1,0 +1,100 @@
+using Microsoft.CodeAnalysis.CSharp;
+using RoslynTools.Core;
+using RoslynTools.Services;
+using RoslynTools.Tests.Infrastructure;
+using Shouldly;
+
+namespace RoslynTools.Tests.Mutation;
+
+/// <summary>Deletions that leave no source reference behind but would still remove live code.</summary>
+public sealed class SafeDeleteLiveCode(RtServicesFixture services) : IClassFixture<RtServicesFixture>
+{
+    private readonly RtServicesFixture _services = services;
+
+    [Theory]
+    [InlineData("Resource.DisposeAsync", "compiler", """
+        public class Resource { public System.Threading.Tasks.ValueTask DisposeAsync() => default; }
+        public class Caller { public async System.Threading.Tasks.Task Go() { await using var held = new Resource(); } }
+        """)]
+    [InlineData("Reader.Read", "outside", """
+        public class Reader : System.IO.TextReader { public override int Read() => -1; }
+        """)]
+    [InlineData("Start.Main", "outside", """
+        public static class Start { public static void Main() { } }
+        """)]
+    public async Task refuses_a_symbol_that_can_be_used_without_a_reference(string symbol, string expected, string source)
+    {
+        var error = await RefuseAsync(symbol, source);
+
+        error.Kind.ShouldBe(RtErrorKind.InvalidInput);
+        error.Message.ShouldContain(symbol, Case.Sensitive);
+        error.Message.ShouldContain(expected, Case.Sensitive);
+    }
+
+    [Fact]
+    public async Task refuses_a_deletion_that_would_stop_the_solution_compiling()
+    {
+        var error = await RefuseAsync("Contract.Run", """
+            public abstract class Contract { public abstract void Run(); }
+            public class Implementation : Contract { public override void Run() { } }
+            """);
+
+        error.Kind.ShouldBe(RtErrorKind.InvalidInput);
+        error.Message.ShouldContain("CS0115", Case.Sensitive);
+        error.Context.ShouldNotBeNull();
+        error.Context["error.0"].ShouldContain("CS0115", Case.Sensitive);
+    }
+
+    [Fact]
+    public async Task refuses_code_that_only_another_target_framework_uses()
+    {
+        const string library = "public class UsedByOne { public static void Go() { } }";
+        const string caller = """
+            public class Caller
+            {
+            #if ONE
+                public void Run() => UsedByOne.Go();
+            #endif
+            }
+            """;
+        using var builder = new AdhocProjectBuilder("Library");
+        builder.AddSource("Library.cs", library).AddSource("Caller.cs", caller);
+        builder.AddProject("LibraryOtherTarget")
+            .AddSource("../Library/Library.cs", library)
+            .AddSource("../Library/Caller.cs", caller);
+        var (workspace, solution) = builder.Build();
+        var other = solution.Projects.Single(project => project.Name == "LibraryOtherTarget");
+        solution = solution.WithProjectParseOptions(
+            other.Id,
+            ((CSharpParseOptions)other.ParseOptions!).WithPreprocessorSymbols("ONE"));
+        await ExplicitWorkspaceAcquisition.AttachAsync(solution, ["Library", "LibraryOtherTarget"]);
+        using (WorkspaceLoader.UseOverride(workspace, solution))
+        {
+            var error = await ExecuteAsync("UsedByOne");
+
+            error.ShouldNotBeNull();
+            error.Context.ShouldNotBeNull();
+            error.Context["referenceCount"].ShouldBe("1");
+            error.Context["reference.0.lineText"].ShouldContain("UsedByOne.Go()", Case.Sensitive);
+        }
+    }
+
+    private async Task<RtError> RefuseAsync(string symbol, string source)
+    {
+        using var builder = new AdhocProjectBuilder("App");
+        builder.AddSource("App.cs", source);
+        var (workspace, solution) = builder.Build();
+        await ExplicitWorkspaceAcquisition.AttachAsync(solution, ["App"]);
+        using (WorkspaceLoader.UseOverride(workspace, solution))
+        {
+            return (await ExecuteAsync(symbol)).ShouldNotBeNull("the deletion must be refused");
+        }
+    }
+
+    private async Task<RtError?> ExecuteAsync(string symbol)
+    {
+        var result = await _services.Resolve<SafeDeleteOperation>()
+            .ExecuteAsync(new SafeDeleteRequest(symbol, null, "ignored"));
+        return result.Match(_ => (RtError?)null, failure => failure);
+    }
+}

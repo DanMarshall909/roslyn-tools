@@ -1,0 +1,290 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using RoslynTools.Services;
+using Shouldly;
+
+namespace RoslynTools.Tests.Navigation;
+
+/// <summary>
+/// The compiler and frameworks call members no source expression names. Each fixture below uses the
+/// member it declares, so a high-confidence finding would be advice to delete live code.
+/// </summary>
+public sealed class FindUnusedImplicitUse
+{
+    [Theory]
+    [InlineData("GetResult", """
+        public class Awaitable { public Awaiter GetAwaiter() => new(); }
+        public class Awaiter : System.Runtime.CompilerServices.INotifyCompletion
+        {
+            public bool IsCompleted => true;
+            public void GetResult() { }
+            public void OnCompleted(System.Action next) { }
+        }
+        public class Caller { public async System.Threading.Tasks.Task Go() { await new Awaitable(); } }
+        """)]
+    [InlineData("AppendLiteral AppendFormatted", """
+        [System.Runtime.CompilerServices.InterpolatedStringHandler]
+        public ref struct Handler
+        {
+            public Handler(int literalLength, int formattedCount) { }
+            public void AppendLiteral(string text) { }
+            public void AppendFormatted<T>(T value) { }
+        }
+        public class Caller { void Log(Handler handler) { } public void Go() => Log($"x{1}"); }
+        """)]
+    [InlineData("DisposeAsync", """
+        public class Resource { public System.Threading.Tasks.ValueTask DisposeAsync() => default; }
+        public class Caller { public async System.Threading.Tasks.Task Go() { await using var held = new Resource(); } }
+        """)]
+    [InlineData("GetAsyncEnumerator MoveNextAsync", """
+        public class Sequence { public Enumerator GetAsyncEnumerator() => new(); }
+        public class Enumerator
+        {
+            public int Current => 1;
+            public System.Threading.Tasks.ValueTask<bool> MoveNextAsync() => new(false);
+        }
+        public class Caller { public async System.Threading.Tasks.Task Go() { await foreach (var item in new Sequence()) { } } }
+        """)]
+    [InlineData("GetPinnableReference", """
+        public class Pinned { private int _value; public ref int GetPinnableReference() => ref _value; }
+        public class Caller { public unsafe void Go() { fixed (int* pointer = new Pinned()) { } } }
+        """)]
+    [InlineData("Slice", """
+        public class Text { public int Length => 3; public Text Slice(int start, int length) => this; public int this[int i] => i; }
+        public class Caller { public Text Go(Text text) => text[1..2]; }
+        """)]
+    [InlineData("Select Where", """
+        public class Query
+        {
+            public Query Select(System.Func<int, int> map) => this;
+            public Query Where(System.Func<int, bool> test) => this;
+        }
+        public class Caller { public Query Go() => from x in new Query() where x > 1 select x + 1; }
+        """)]
+    [InlineData("Create", """
+        [System.Runtime.CompilerServices.CollectionBuilder(typeof(BagBuilder), "Create")]
+        public class Bag : System.Collections.Generic.IEnumerable<int>
+        {
+            public System.Collections.Generic.IEnumerator<int> GetEnumerator() => null!;
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null!;
+        }
+        public static class BagBuilder { public static Bag Create(System.ReadOnlySpan<int> items) => new(); }
+        public class Caller { public Bag Go() => [1, 2]; }
+        """)]
+    [InlineData("Create Start SetStateMachine SetResult SetException AwaitOnCompleted AwaitUnsafeOnCompleted", """
+        using System.Runtime.CompilerServices;
+        [AsyncMethodBuilder(typeof(Builder))] public struct Job { }
+        public struct Builder
+        {
+            public static Builder Create() => default;
+            public Job Task => default;
+            public void Start<T>(ref T machine) where T : IAsyncStateMachine { }
+            public void SetStateMachine(IAsyncStateMachine machine) { }
+            public void SetResult() { }
+            public void SetException(System.Exception error) { }
+            public void AwaitOnCompleted<A, M>(ref A awaiter, ref M machine)
+                where A : INotifyCompletion where M : IAsyncStateMachine { }
+            public void AwaitUnsafeOnCompleted<A, M>(ref A awaiter, ref M machine)
+                where A : ICriticalNotifyCompletion where M : IAsyncStateMachine { }
+        }
+        public class Caller { public async Job Go() { await System.Threading.Tasks.Task.Yield(); } }
+        """)]
+    [InlineData("PrintMembers", """
+        public record Money(int Amount)
+        {
+            protected virtual bool PrintMembers(System.Text.StringBuilder text) => true;
+        }
+        public class Caller { public string Go() => new Money(1).ToString(); }
+        """)]
+    [InlineData("Dispose", """
+        public class Sequence { public Enumerator GetEnumerator() => new(); }
+        public ref struct Enumerator { public int Current => 1; public bool MoveNext() => false; public void Dispose() { } }
+        public class Caller { public void Go() { foreach (var item in new Sequence()) { } } }
+        """)]
+    [InlineData("Deconstruct", """
+        public class Pair { public void Deconstruct(out int left, out int right) { left = right = 1; } }
+        public class Caller { public bool Go(Pair pair) => pair is (1, 2); }
+        """)]
+    [InlineData("Add", """
+        public class Bag : System.Collections.IEnumerable
+        {
+            public void Add(int item) { }
+            public System.Collections.IEnumerator GetEnumerator() => null!;
+        }
+        public class Caller { public Bag Go() => [1, 2]; }
+        """)]
+    [InlineData("FromNative", """
+        public static class Exports
+        {
+            [System.Runtime.InteropServices.UnmanagedCallersOnly(EntryPoint = "from_native")]
+            public static int FromNative(int value) => value;
+        }
+        """)]
+    [InlineData("Restore", """
+        public class Saved
+        {
+            [System.Runtime.Serialization.OnDeserialized]
+            private void Restore(System.Runtime.Serialization.StreamingContext context) { }
+        }
+        """)]
+    public async Task members_called_without_being_named_are_never_high_confidence(string members, string source)
+    {
+        var findings = await AnalyzeAsync(source);
+
+        foreach (var member in members.Split(' '))
+        {
+            findings.ShouldNotContain(
+                finding => finding.Name == member && finding.Confidence == UnusedConfidence.High,
+                $"'{member}' is live, so a high-confidence finding would offer to delete it");
+        }
+    }
+
+    [Fact]
+    public async Task a_low_confidence_finding_says_what_may_be_calling_the_member()
+    {
+        var findings = await AnalyzeAsync(
+            "public class Resource { public System.Threading.Tasks.ValueTask DisposeAsync() => default; }");
+
+        var finding = findings.Single(candidate => candidate.Name == "DisposeAsync");
+        finding.Confidence.ShouldBe(UnusedConfidence.Low);
+        finding.Reason.ShouldBe(UnusedReason.CompilerPattern);
+    }
+
+    [Fact]
+    public async Task ordinary_members_that_only_share_a_pattern_name_stay_high_confidence()
+    {
+        var findings = await AnalyzeAsync("""
+            public class Plain
+            {
+                public void Create() { }
+                public void Start() { }
+                public void Dispose() { }
+                public void AppendLiteral() { }
+                public bool PrintMembers() => true;
+                [System.Obsolete] public void Old() { }
+            }
+            """);
+
+        foreach (var member in new[] { "Create", "Start", "Dispose", "AppendLiteral", "PrintMembers", "Old" })
+        {
+            findings.Single(candidate => candidate.Name == member).Confidence.ShouldBe(UnusedConfidence.High);
+        }
+    }
+
+    [Theory]
+    [InlineData("[Framework.Run]")]
+    [InlineData("[LocalRun]")]
+    public async Task members_carrying_a_framework_attribute_and_their_types_are_low_confidence(string usage)
+    {
+        var findings = await AnalyzeAsync($$"""
+            public class LocalRunAttribute : Framework.RunAttribute { }
+            public class Suite { {{usage}} public void Checks_the_total() { } }
+            """, withFramework: true);
+
+        foreach (var name in new[] { "Suite", "Checks_the_total" })
+        {
+            var finding = findings.Single(candidate => candidate.Name == name);
+            finding.Confidence.ShouldBe(UnusedConfidence.Low);
+            finding.Reason.ShouldBe(UnusedReason.FrameworkAttribute);
+        }
+    }
+
+    [Fact]
+    public async Task public_controller_actions_are_low_confidence_without_a_route_attribute()
+    {
+        var findings = await AnalyzeAsync("""
+            public abstract class ControllerBase { }
+            public class OrdersController : ControllerBase
+            {
+                public string Index() => "";
+                private void Helper() { }
+            }
+            """);
+
+        findings.Single(candidate => candidate.Name == "Index").Confidence.ShouldBe(UnusedConfidence.Low);
+        findings.Single(candidate => candidate.Name == "Helper").Confidence.ShouldBe(UnusedConfidence.High);
+    }
+
+    [Fact]
+    public async Task an_extension_block_is_not_reported_as_an_unused_type()
+    {
+        var findings = await AnalyzeAsync("""
+            public static class Extensions { extension(string text) { public bool Blank() => text.Length == 0; } }
+            public class Caller { public bool Go() => "".Blank(); }
+            """);
+
+        findings.ShouldNotContain(finding => finding.Name.Length == 0);
+        findings.ShouldNotContain(finding => finding.Name == "Blank");
+        findings.ShouldNotContain(finding => finding.Name == "Extensions");
+    }
+
+    [Fact]
+    public async Task code_used_by_only_one_target_framework_is_live_and_dead_code_is_reported_once()
+    {
+        const string library = "public class UsedByOne { public static void Go() { } } public class UsedByNone { }";
+        const string caller = """
+            public class Caller
+            {
+            #if ONE
+                public void Run() => UsedByOne.Go();
+            #endif
+            }
+            """;
+        using var builder = new AdhocProjectBuilder("Library");
+        builder.AddSource("Library.cs", library).AddSource("Caller.cs", caller);
+        builder.AddProject("LibraryOtherTarget")
+            .AddSource("../Library/Library.cs", library)
+            .AddSource("../Library/Caller.cs", caller);
+        var (workspace, solution) = builder.Build();
+        using (workspace)
+        {
+            var target = solution.Projects.Single(project => project.Name == "Library");
+            solution = solution.WithProjectParseOptions(
+                target.Id,
+                ((CSharpParseOptions)target.ParseOptions!).WithPreprocessorSymbols("ONE"));
+
+            var findings = await new FindUnusedService().AnalyzeAsync(solution);
+
+            findings.ShouldNotContain(finding => finding.Name == "UsedByOne");
+            findings.ShouldNotContain(finding => finding.Name == "Go");
+            findings.Count(finding => finding.Name == "UsedByNone").ShouldBe(1);
+        }
+    }
+
+    private static async Task<List<UnusedSymbol>> AnalyzeAsync(string source, bool withFramework = false)
+    {
+        using var builder = new AdhocProjectBuilder(languageVersion: LanguageVersion.Preview);
+        builder.AddSource("Fixture.cs", source);
+        var (workspace, solution) = builder.Build();
+        using (workspace)
+        {
+            var project = solution.Projects.Single();
+            solution = solution.WithProjectCompilationOptions(
+                project.Id,
+                ((CSharpCompilationOptions)project.CompilationOptions!).WithAllowUnsafe(true));
+            if (withFramework)
+            {
+                solution = solution.AddMetadataReference(project.Id, CompileFramework(project));
+            }
+
+            var compilation = (await solution.Projects.Single().GetCompilationAsync()).ShouldNotBeNull();
+            compilation.GetDiagnostics()
+                .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+                .ShouldBeEmpty();
+            return await new FindUnusedService().AnalyzeAsync(solution);
+        }
+    }
+
+    private static PortableExecutableReference CompileFramework(Project project)
+    {
+        using var image = new MemoryStream();
+        CSharpCompilation.Create(
+                "Framework",
+                [CSharpSyntaxTree.ParseText("namespace Framework; public class RunAttribute : System.Attribute { }")],
+                project.MetadataReferences,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+            .Emit(image)
+            .Success.ShouldBeTrue();
+        return MetadataReference.CreateFromImage(image.ToArray());
+    }
+}

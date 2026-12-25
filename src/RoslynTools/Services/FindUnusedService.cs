@@ -35,6 +35,18 @@ internal static class UnusedReason
     internal const string ReflectiveDiscovery =
         "No source references were found, but this project discovers types reflectively, "
         + "so a live use would leave no reference.";
+
+    internal const string CompilerPattern =
+        "No source references were found, but the compiler can call this member from syntax that never "
+        + "names it, so a live use would leave no reference.";
+
+    internal const string FrameworkAttribute =
+        "No source references were found, but this symbol carries an attribute a framework can use to "
+        + "call it, so a live use would leave no reference.";
+
+    internal const string ControllerAction =
+        "No source references were found, but routing can call a public controller method by name, "
+        + "so a live use would leave no reference.";
 }
 
 /// <summary>
@@ -66,7 +78,7 @@ internal class FindUnusedService : IRtService
     {
         cancellationToken.ThrowIfCancellationRequested();
         profiler ??= new FindUnusedProfiler();
-        var results = new List<UnusedSymbol>();
+        var findings = new MultiTargetFindings();
         var rtIgnore = RtIgnore.ForSolution(solution);
         var reflectionScanStarted = FindUnusedProfiler.Timestamp();
         var reflectivelyScannedProjects =
@@ -118,10 +130,20 @@ internal class FindUnusedService : IRtService
                     {
                         cancellationToken.ThrowIfCancellationRequested();
 
+                        // An extension block is syntax for grouping members, not a type anyone can name.
+                        if (typeDecl is ExtensionBlockDeclarationSyntax)
+                        {
+                            continue;
+                        }
+
                         if (semanticModel.GetDeclaredSymbol(typeDecl, cancellationToken) is not INamedTypeSymbol symbol)
                             continue;
 
-                        if (ShouldExclude(symbol)) continue;
+                        if (ShouldExclude(symbol))
+                        {
+                            findings.MarkLive(symbol);
+                            continue;
+                        }
 
                         profiler.CountTypeCandidate();
                         if (!searched.Add(Canonicalize(symbol)))
@@ -133,23 +155,28 @@ internal class FindUnusedService : IRtService
 
                         if (await HasAnyReferenceAsync(
                                 symbol, solution, typeScope, profiler, cancellationToken))
+                        {
+                            findings.MarkLive(symbol);
                             continue;
+                        }
 
                         if (await HasReferencedExtensionMethodAsync(
                                 symbol, solution, typeScope, profiler, cancellationToken))
+                        {
+                            findings.MarkLive(symbol);
                             continue;
+                        }
 
                         // A reflective container can construct this type without any source
                         // reference, so zero references is no longer proof of death. Report the
                         // finding at low confidence with the reason: safe-delete is withheld, and
                         // the caller decides whether to investigate.
                         var line = typeDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
-                        results.Add(
-                            IsInstantiable(symbol)
-                            && reflectivelyScannedProjects.TryGetValue(project.Id, out var reflectiveReason)
-                                ? new UnusedSymbol(symbol.Name, "type", document.FilePath, line,
-                                    UnusedConfidence.Low, reflectiveReason)
-                                : new UnusedSymbol(symbol.Name, "type", document.FilePath, line));
+                        var doubt = ImplicitUse.ReasonFor(symbol)
+                                    ?? (IsInstantiable(symbol)
+                                        ? reflectivelyScannedProjects.GetValueOrDefault(project.Id)
+                                        : null);
+                        findings.AddUnused(symbol, CreateFinding(symbol, "type", document.FilePath, line, doubt));
                     }
 
                 if (scope is "all" or "methods")
@@ -162,7 +189,10 @@ internal class FindUnusedService : IRtService
                         var symbol = semanticModel.GetDeclaredSymbol(methodDecl, cancellationToken);
                         if (symbol == null) continue;
                         if (externalInterfaceImplementations.Contains(symbol.OriginalDefinition) || ShouldExclude(symbol))
+                        {
+                            findings.MarkLive(symbol);
                             continue;
+                        }
 
                         profiler.CountMethodCandidate();
                         if (!searched.Add(Canonicalize(symbol)))
@@ -172,17 +202,27 @@ internal class FindUnusedService : IRtService
 
                         var methodScope = await searchScope.ForAsync(symbol, cancellationToken);
 
-                        if (!await HasAnyReferenceAsync(
+                        if (await HasAnyReferenceAsync(
                                 symbol, solution, methodScope, profiler, cancellationToken))
                         {
-                            var line = methodDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
-                            results.Add(new UnusedSymbol(symbol.Name, "method", document.FilePath, line));
+                            findings.MarkLive(symbol);
+                            continue;
                         }
+
+                        var line = methodDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+                        findings.AddUnused(
+                            symbol,
+                            CreateFinding(symbol, "method", document.FilePath, line, ImplicitUse.ReasonFor(symbol)));
                     }
             }
 
-        return results;
+        return findings.ToList();
     }
+
+    private static UnusedSymbol CreateFinding(ISymbol symbol, string kind, string? filePath, int line, string? doubt) =>
+        doubt is null
+            ? new UnusedSymbol(symbol.Name, kind, filePath, line)
+            : new UnusedSymbol(symbol.Name, kind, filePath, line, UnusedConfidence.Low, doubt);
 
     /// <summary>
     /// The one symbol a set of declarations agree on. A partial type is declared once per file and a
@@ -362,7 +402,13 @@ internal class FindUnusedService : IRtService
         FindUnusedProfiler profiler,
         CancellationToken cancellationToken)
     {
-        foreach (var method in type.GetMembers().OfType<IMethodSymbol>().Where(m => m.IsExtensionMethod))
+        var extensionBlockMembers = type.GetTypeMembers()
+            .Where(nested => nested.IsExtension)
+            .SelectMany(block => block.GetMembers());
+        var extensions = type.GetMembers()
+            .Where(member => member is IMethodSymbol { IsExtensionMethod: true })
+            .Concat(extensionBlockMembers);
+        foreach (var method in extensions)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -498,7 +544,14 @@ internal class FindUnusedService : IRtService
         && method.ContainingType is { } containingType
         && ImplementsInterface(containingType, CommandInterfaceName);
 
-    private bool ShouldExclude(ISymbol symbol)
+    private static bool ShouldExclude(ISymbol symbol) =>
+        symbol.ContainingType?.TypeKind == TypeKind.Interface || IsActivatedWithoutReference(symbol);
+
+    /// <summary>
+    /// True when the runtime, a test runner, a framework, or an external caller reaches the symbol, so
+    /// it is live however few source references it has.
+    /// </summary>
+    internal static bool IsActivatedWithoutReference(ISymbol symbol)
     {
         if (symbol is INamedTypeSymbol type)
         {
@@ -517,9 +570,6 @@ internal class FindUnusedService : IRtService
             if (IsXunitFixture(type))
                 return true;
         }
-
-        if (symbol.ContainingType?.TypeKind == TypeKind.Interface)
-            return true;
 
         if (symbol.Name == EntryPointMethodName)
             return true;
@@ -546,7 +596,7 @@ internal class FindUnusedService : IRtService
         return false;
     }
 
-    private static bool InheritsFrom(INamedTypeSymbol type, string baseTypeName)
+    internal static bool InheritsFrom(INamedTypeSymbol type, string baseTypeName)
     {
         for (var current = type.BaseType; current != null; current = current.BaseType)
             if (current.Name == baseTypeName)

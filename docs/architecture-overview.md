@@ -447,7 +447,9 @@ evaluates the declared project and target-framework graph before Roslyn loading,
 with the exact design-time snapshot, and can certify `Complete` when every required input and
 stage is accounted for.
 The [unused-symbol liveness policy](find-unused-liveness.md) independently retains external
-dispatch and module-initializer entry points.
+dispatch and module-initializer entry points, reports members the compiler or a framework can use
+without naming them at low confidence, and is shared with `delete-unreferenced`, which also refuses
+a deletion that would stop the affected projects compiling.
 
 Loading an MSBuild solution can evaluate repository-controlled build logic and can involve analyzers or generators. A local checkout is not automatically trusted.
 

@@ -68,6 +68,47 @@ their existing low-confidence findings instead of becoming blanket exclusions.
 External dispatch is independent of that confidence heuristic: the virtual or
 interface contract itself provides the reason to retain the method.
 
+## Use that never names the member
+
+The compiler calls some members from syntax that does not name them, and Roslyn's
+reference search does not report those calls. A framework can also find a member
+through its attribute or, for a controller action, through routing. An empty
+reference search proves nothing about such a member, so it is reported at low
+confidence, with the reason, and without a deletion suggestion. It is not excluded:
+it may still be dead, and a person can check.
+
+`ImplicitUse` holds the rules. They are limited to the shape the language requires
+wherever it requires one:
+
+- Bound by name on any type: `GetResult`, `DisposeAsync`, `GetAsyncEnumerator`,
+  `MoveNextAsync`, `GetPinnableReference`, `Slice`, `Deconstruct`, and the query
+  operators.
+- Bound only on certain types: `Dispose` on a `ref struct`, `Add` on an enumerable,
+  `PrintMembers` on a record, `AppendLiteral` and `AppendFormatted` on an interpolated
+  string handler, and the async method builder members on a builder.
+- Carrying an attribute from a referenced framework, or a local attribute derived from
+  one. Attributes in the `System` namespaces are descriptive and do not count, except
+  for native exports, serialization callbacks, COM registration, MEF, `System.Web` and
+  `System.ServiceModel`. The type that contains such a method is treated the same way.
+- A public instance method on a type derived from `ControllerBase`.
+
+A public member used only by a consumer outside the solution is still reported at high
+confidence. The result states that limitation, and `Complete` does not cover it.
+
+## Several projects sharing one declaration
+
+A multi-targeted project, and a file linked into several projects, declares one symbol
+per project from the same text. Deleting the text removes all of them, so a declaration
+is reported only when it is unused in every project, and it is reported once.
+
+## What `delete-unreferenced` adds
+
+`delete-unreferenced` refuses every symbol the rules above exclude or doubt. It also
+compiles the affected projects without the declaration, for every target framework, and
+refuses if that causes a compiler error. The compile check covers cases with no named
+rule, such as an abstract method that is still overridden. References inside `nameof`
+keep their existing treatment: they are reported as ignored and do not block a deletion.
+
 ## Regression boundary
 
 `FindUnusedExternalDispatch` exercises metadata overrides, an intermediate local
@@ -76,6 +117,8 @@ implementations, overloads, dead local implementations and overrides, a local
 cross-project contract, and live local interface calls.
 `FindUnusedModuleInitializers` covers real module activation, container retention,
 ordinary sibling candidates, and a same-named custom attribute.
+`FindUnusedImplicitUse` covers each compiler pattern in real use, framework attributes,
+controller actions, and shared declarations. `SafeDeleteLiveCode` covers the refusals.
 
 This decision resolves the strategy requested by #45; the implementation and
 activation regressions are tracked by #47 and #49 respectively.

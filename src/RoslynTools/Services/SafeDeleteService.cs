@@ -98,6 +98,14 @@ internal sealed class SafeDeleteService(ISymbolResolutionService symbols) : IRtS
                 ignoredNameofReferenceCount,
                 orderedReferences));
 
+        if (DescribeUnseenUse(symbol) is { } unseenUse)
+        {
+            return Result<Preparation, RtError>.Err(new RtError(
+                RtErrorKind.InvalidInput,
+                $"Cannot delete '{symbolDisplay}': {unseenUse} Review it and delete it by hand if it is dead.",
+                new Dictionary<string, string> { ["symbol"] = symbolDisplay }));
+        }
+
         if (syntaxReference is null)
             return Result<Preparation, RtError>.Err(new RtError(
                 RtErrorKind.InvalidInput,
@@ -134,7 +142,14 @@ internal sealed class SafeDeleteService(ISymbolResolutionService symbols) : IRtS
 
         var editor = await DocumentEditor.CreateAsync(document, cancellationToken);
         editor.RemoveNode(nodeToRemove);
-        var changedSolution = editor.GetChangedDocument().Project.Solution;
+        var changedDocument = editor.GetChangedDocument();
+        var changedSolution = changedDocument.Project.Solution;
+        var compilerErrors = await FindCompilerErrorsAsync(changedDocument, cancellationToken);
+        if (compilerErrors.Count != 0)
+        {
+            return Result<Preparation, RtError>.Err(CreateBrokenBuildError(symbolDisplay, compilerErrors));
+        }
+
         return Result<Preparation, RtError>.Ok(new Preparation(
             changedSolution,
             symbolDisplay,
@@ -142,6 +157,73 @@ internal sealed class SafeDeleteService(ISymbolResolutionService symbols) : IRtS
             document.FilePath ?? document.Name,
             ignoredNameofReferenceCount,
             []));
+    }
+
+    /// <summary>
+    /// Why an empty reference search does not make the symbol safe to delete, or null when it does.
+    /// find-unused applies the same two rules, so it never suggests a deletion this service refuses.
+    /// </summary>
+    private static string? DescribeUnseenUse(ISymbol symbol) =>
+        FindUnusedService.IsActivatedWithoutReference(symbol)
+            ? "no source references were found, but code outside the solution can use it."
+            : ImplicitUse.ReasonFor(symbol);
+
+    /// <summary>
+    /// The compiler errors the deletion causes. The workspace was complete, and so free of errors,
+    /// before the change. An error inside nameof is left out: those references are reported as ignored.
+    /// </summary>
+    private static async Task<IReadOnlyList<Diagnostic>> FindCompilerErrorsAsync(
+        Document changedDocument,
+        CancellationToken cancellationToken)
+    {
+        // Every target framework reads the same file, so each must be compiled without the declaration.
+        var solution = changedDocument.Project.Solution;
+        var text = await changedDocument.GetTextAsync(cancellationToken);
+        var affectedDocuments = solution.GetDocumentIdsWithFilePath(changedDocument.FilePath);
+        foreach (var linked in affectedDocuments.Where(id => id != changedDocument.Id))
+        {
+            solution = solution.WithDocumentText(linked, text);
+        }
+
+        var graph = solution.GetProjectDependencyGraph();
+        var affectedProjects = affectedDocuments
+            .Select(id => id.ProjectId)
+            .Append(changedDocument.Project.Id)
+            .SelectMany(id => graph.GetProjectsThatTransitivelyDependOnThisProject(id).Append(id))
+            .Distinct();
+        var errors = new List<Diagnostic>();
+        foreach (var projectId in affectedProjects)
+        {
+            var compilation = await solution.GetProject(projectId)!.GetCompilationAsync(cancellationToken);
+            if (compilation is null)
+            {
+                continue;
+            }
+
+            errors.AddRange(compilation.GetDiagnostics(cancellationToken).Where(diagnostic =>
+                diagnostic is { Severity: DiagnosticSeverity.Error, IsWarningAsError: false }
+                && !IsInsideNameOf(diagnostic.Location, cancellationToken)));
+        }
+
+        return errors;
+    }
+
+    private static bool IsInsideNameOf(Location location, CancellationToken cancellationToken) =>
+        location.SourceTree is { } tree
+        && IsInsideNameOf(tree.GetRoot(cancellationToken).FindNode(location.SourceSpan, getInnermostNodeForTie: true));
+
+    private static RtError CreateBrokenBuildError(string symbol, IReadOnlyList<Diagnostic> errors)
+    {
+        var context = new Dictionary<string, string> { ["symbol"] = symbol };
+        for (var index = 0; index < errors.Count; index++)
+        {
+            context[$"error.{index}"] = errors[index].ToString();
+        }
+
+        return new RtError(
+            RtErrorKind.InvalidInput,
+            $"Cannot delete '{symbol}': the solution would no longer compile. First error: {errors[0]}",
+            context);
     }
 
     private async Task<Result<ISymbol, RtError>> ResolveSymbolAsync(
