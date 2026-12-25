@@ -78,8 +78,17 @@ internal sealed class DaemonConnectionServer(
         finally
         {
             await listener.DisposeAsync();
-            DaemonPipes.StopListening(pipeName);
             dispatcher.BeginDrain();
+            try
+            {
+                DaemonPipes.StopListening(pipeName);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Accepted work must still finish.
+                await log.WriteLineAsync($"[{DaemonServer.Now()}] could not remove {pipeName}: {exception.Message}");
+            }
+
             await Task.WhenAll(_connections.Keys);
         }
     }

@@ -20,13 +20,14 @@ public sealed class DaemonConnectionServerTests : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private readonly BlockingPort _readOnly = new("slow-read", CommandSafety.ReadOnly);
     private readonly BlockingPort _mutation = new("slow-write", CommandSafety.ReviewByDefault);
+    private static readonly TimeSpan HangUpNoticeTime = TimeSpan.FromSeconds(2);
     private readonly UnserializablePort _unserializable = new();
     private readonly DaemonCommandDispatcher _dispatcher;
     private DaemonConnectionServer? _server;
     private Task _running = Task.CompletedTask;
 
     public DaemonConnectionServerTests() => _dispatcher =
-        _dispatcher = new DaemonCommandDispatcher([_readOnly, _mutation, _unserializable]);
+        new DaemonCommandDispatcher([_readOnly, _mutation, _unserializable]);
 
     [Fact]
     public async Task Many_clients_are_answered_but_only_one_operation_runs_at_a_time()
@@ -133,7 +134,7 @@ public sealed class DaemonConnectionServerTests : IAsyncDisposable
         var running = ExecuteAsync(_readOnly);
         await _readOnly.WaitForStartAsync();
         await SendAndHangUpAsync(_mutation);
-        await Task.Delay(ShortIdle);
+        await Task.Delay(HangUpNoticeTime);
 
         _readOnly.Release(1);
         await running.WaitAsync(TestTimeout);

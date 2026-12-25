@@ -404,6 +404,8 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
 
         try
         {
+            // Reading the installed files can be slow, and a connected daemon waits only so long.
+            var requiredBuild = _requiredBuild();
             using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             connectDeadline.CancelAfter(TimeSpan.FromSeconds(1));
             await pipe.ConnectAsync(connectDeadline.Token);
@@ -418,7 +420,9 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
                 arguments.Clone(),
                 Directory.GetCurrentDirectory(),
                 RepositoryTrustContext.TrustedRepositoryRoot);
-            await using var writer = new StreamWriter(pipe, NoBom, 1024, true) { AutoFlush = true };
+            // Never disposed: it holds nothing back, and flushing a pipe the daemon has already
+            // closed would throw away the answer.
+            var writer = new StreamWriter(pipe, NoBom, 1024, true) { AutoFlush = true };
             using var reader = new StreamReader(pipe, NoBom, false, 1024, true);
             using var greetingDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             greetingDeadline.CancelAfter(GreetingTimeout);
@@ -429,7 +433,7 @@ internal sealed class DaemonRpcClient : IDaemonRpcClient
             }
 
             var greeting = JsonSerializer.Deserialize<DaemonGreeting>(greetingLine, DaemonRpcJson.Options);
-            if (_requiredBuild() is { } build && greeting?.Build != build)
+            if (requiredBuild is not null && greeting?.Build != requiredBuild)
             {
                 return new DaemonRpcAttempt(DaemonRpcAttemptState.OtherBuild, null, DispatchStarted: false)
                 {

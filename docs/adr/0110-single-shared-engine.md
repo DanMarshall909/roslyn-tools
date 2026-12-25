@@ -59,8 +59,9 @@ missing `rt` is a typed error, and the release workflow starts the packaged daem
 before it publishes a package.
 
 **One MSBuild per process.** When a request needs another SDK, the daemon finishes,
-exits and is replaced. With `daemon.autoStart=false` nothing is replaced and the caller
-gets the SDK mismatch as an error.
+exits and is replaced. With `daemon.autoStart=false` an MCP host
+replaces nothing and returns the mismatch as an error. The CLI has the daemon finish and
+runs the command itself.
 
 **The pipe** is named for the user and the state directory. The operating system
 restricts it to the current user (`PipeOptions.CurrentUserOnly`). Off Windows it is a
@@ -86,7 +87,10 @@ off. This also gives up the guarantee: each process then loads its own workspace
   can end it. Being told to terminate does not wait for a running mutation.
 - A daemon started by hand also exits when idle. ADR-0006 kept it until stopped.
 - An `rt` build older than this decision does not take the lock, so update the CLI and
-  the MCP host together and restart open clients.
+  the MCP host together and restart open clients. Off Windows this also applies to the
+  first builds of this decision, which look for the daemon at another socket path.
+- `rt` and the MCP host must be real files in one folder. A link to only one of them makes
+  the two disagree about the build, and calls fail.
 - A daemon that cannot start, for example because of an invalid `global.json`, gives a
   general error. The reason is in `daemon.log`.
 - The lock needs a state directory whose file system supports locking, given as an

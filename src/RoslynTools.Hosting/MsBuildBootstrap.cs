@@ -369,6 +369,8 @@ internal static class MsBuildBootstrap
         if (OperatingSystem.IsWindows())
         {
             roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet"));
+            // Where an arm64 machine keeps the x64 installation.
+            roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "x64"));
             roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "dotnet"));
         }
         else
@@ -376,6 +378,11 @@ internal static class MsBuildBootstrap
             roots.Add("/usr/share/dotnet");
             roots.Add("/usr/local/share/dotnet");
         }
+
+        var dotnet = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+        roots.AddRange((Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(directory => File.Exists(Path.Combine(directory, dotnet))));
 
         return roots
             .Where(static path => !string.IsNullOrWhiteSpace(path))

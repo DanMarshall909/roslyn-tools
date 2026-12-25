@@ -48,6 +48,20 @@ public sealed class DaemonControlClientTests
     }
 
     [Fact]
+    public async Task Stop_ends_when_the_lock_is_free_even_if_the_process_still_looks_alive()
+    {
+        var world = new FakeWorld { Reachable = true, Alive = true, EngineHeld = true };
+        world.OnStopRequested = () =>
+        {
+            world.Reachable = false;
+            world.EngineHeld = false;
+        };
+
+        (await CreateClient(world, notice: Never).StopAsync().WaitAsync(Never))
+            .ShouldBe(DaemonStopOutcome.Stopped);
+    }
+
+    [Fact]
     public async Task Stop_says_that_the_daemon_is_finishing_when_that_takes_a_while()
     {
         var world = new FakeWorld { Reachable = true, Alive = true, EngineHeld = true };
