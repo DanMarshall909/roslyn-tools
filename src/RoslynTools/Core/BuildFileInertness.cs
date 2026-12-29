@@ -20,22 +20,23 @@ internal sealed partial class BuildFileInertness
 
     private static readonly HashSet<string> MessageTasks = Names("Message", "Warning", "Error");
 
-    // Only cleaning, publishing and running tests read these.
-    private static readonly HashSet<string> HarmlessItems = Names(
-        "FileWrites", "ResolvedFileToPublish", "WasmAssembliesToBundle");
+    // Where the SDK puts a file that it copies, relative to the output or publish folder.
+    private static readonly HashSet<string> DestinationMetadata = Names(
+        "Link", "TargetPath", "RelativePath", "DestinationSubPath", "DestinationSubDirectory");
 
-    private static readonly HashSet<string> HarmlessProperties = Names("VSTestTestAdapterPath");
+    // The SDK publishes below one of these. Nothing below them is compiled.
+    private static readonly HashSet<string> OutputFolders = Names("bin", "artifacts");
 
-    // These two targets return the source roots of another project.
+    // The one item of its kind that projects declare. Its targets and properties are checked separately.
+    private const string DeclaredReference = "ProjectReference";
+
+    // Not a word, so it cannot be mistaken for a name.
+    private const string LateValue = "@()";
+
+    // These two targets return the source roots of another project. They are asked of the project's own
+    // references, whose build files are checked as well.
     private static readonly HashSet<string> SourceRootTargets = Names(
         "InitializeSourceRootMappedPaths", "CoverletGetPathMap", "MsCoverageGetPathMap");
-
-    // They are asked of the project's own references, whose build files are checked as well.
-    private const string ReferencedProjects = "@(AnnotatedProjects->'%(FullPath)')";
-    private const string ReferencedFramework = "TargetFramework=%(AnnotatedProjects.NearestTargetFramework)";
-
-    private static readonly HashSet<string> SourceRootQueryAttributes = Names(
-        "Projects", "Targets", "Properties", "BuildInParallel", "SkipNonexistentTargets", "Condition");
 
     // The conditions of the entry point in Microsoft.NET.Test.Sdk 17.8.0 to 18.4.0, and since 18.11.0.
     private static readonly string[] TestEntryPointConditions =
@@ -72,7 +73,8 @@ internal sealed partial class BuildFileInertness
     [
         ("NAME", "name", @"\w+"),
         ("ID", "id", @"[\w.]+"),
-        ("SWITCH", "switch", @"Disable\w+SourceGenerator")
+        ("SWITCH", "switch", @"Disable\w+SourceGenerator"),
+        ("VERSION", "version", @"\d+\.\d+\.\d+")
     ];
 
     // How System.Text.Json and the Microsoft.Extensions packages collect their analyzers. NAME, ID and
@@ -133,6 +135,12 @@ internal sealed partial class BuildFileInertness
     private readonly IReadOnlyCollection<ProjectRootElement> _sdkFiles;
     private readonly Dictionary<string, HashSet<string>> _sdkWords;
     private readonly Dictionary<string, HashSet<string>> _words;
+    private readonly Dictionary<string, HashSet<string>> _wordsOutsideTargets;
+    private readonly Lazy<HashSet<string>> _wordsBesideCoverage;
+    private readonly Lazy<HashSet<string>> _wordsInValues;
+    private readonly Lazy<HashSet<string>> _scheduleProperties;
+    private readonly Lazy<HashSet<string>> _builtItems;
+    private readonly Lazy<HashSet<string>> _filesWithEscapingItems;
 
     // sdkWords is filled when first needed and shared between projects, which use the same SDK files.
     internal BuildFileInertness(
@@ -146,6 +154,14 @@ internal sealed partial class BuildFileInertness
         _sdkFiles = sdkFiles;
         _sdkWords = sdkWords;
         _words = files.ToDictionary(file => file.Key, file => Words(file.Value.ToString()));
+        _wordsOutsideTargets = files.ToDictionary(file => file.Key, file => WordsOutside(file.Value, step => HasName(step, "Target")));
+        _wordsBesideCoverage = new Lazy<HashSet<string>>(() => files.Values
+            .SelectMany(document => WordsOutside(document, ShippedCoverageSteps.IsStep))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase));
+        _wordsInValues = new Lazy<HashSet<string>>(WordsInValues);
+        _scheduleProperties = new Lazy<HashSet<string>>(FindScheduleProperties);
+        _builtItems = new Lazy<HashSet<string>>(FindBuiltItems);
+        _filesWithEscapingItems = new Lazy<HashSet<string>>(FindFilesWithEscapingItems);
         _sdkTargets = sdkFiles.SelectMany(file => file.Targets)
             .Select(target => target.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -179,14 +195,25 @@ internal sealed partial class BuildFileInertness
             if (!element.AncestorsAndSelf().Any(candidate => HasName(candidate, "Target"))
                 && texts.Any(text => DesignTimeRegex().IsMatch(text) || BuildOutputRegex().IsMatch(text)))
                 return "it behaves differently at design time";
+            if (element.Parent is { } parent && HasName(parent, "PropertyGroup")
+                && _scheduleProperties.Value.Contains(element.Name.LocalName))
+                return "it changes which targets a build runs";
+            if (element.Parent is { } group && (HasName(group, "ItemGroup") || HasName(group, "ItemDefinitionGroup"))
+                && _builtItems.Value.Contains(element.Name.LocalName))
+                return "it changes which projects a build runs";
             if (IsPropertyOrMetadata(element) && ContainsMarkup(element))
                 return "it sets a value that contains markup";
         }
+
+        if (_filesWithEscapingItems.Value.Contains(path))
+            return "it copies a file to a place outside the output folder";
 
         var ownTargets = Targets(document).Select(target => Value(target, "Name") ?? "")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (Split(Value(document.Root!, "InitialTargets")).Any(name => !ownTargets.Contains(name)))
             return "it runs another file's target first";
+        if (Split(Value(document.Root!, "DefaultTargets")).Any(name => !Same(name, "Build")))
+            return "it changes which target a build runs";
 
         return Targets(document)
             .Select(target => IsInert(target, document, path)
@@ -209,30 +236,26 @@ internal sealed partial class BuildFileInertness
         if (name.Contains('%') || _sdkTargets.Contains(name))
             return false;
 
-        if (Split(Value(target, "DependsOnTargets")).Any(dependency =>
-                !_otherTargets.Contains(dependency) && dependency != "ResolveProjectReferences"))
+        if (ShippedCoverageSteps.IsTarget(target))
+            return IsUndisturbedCoverageStep(target);
+
+        // The targets of these files are all checked. Any other target could change files.
+        if (Split(Value(target, "DependsOnTargets")).Any(dependency => !_otherTargets.Contains(dependency)))
             return false;
 
         return IsTestEntryPoint(target, document)
                || IsShippedAnalyzerRemoval(target, document, path)
-               || target.Elements().All(element => IsInertStep(element, target, path));
+               || target.Elements().All(element => IsInertStep(element, path));
     }
 
-    private bool IsInertStep(XElement step, XElement target, string path)
+    // An unknown target may only show messages and set what nothing else reads.
+    private bool IsInertStep(XElement step, string path)
     {
         if (HasName(step, "PropertyGroup"))
-            return step.Elements().All(property => IsPrivate(property.Name.LocalName, path)
-                                                   || HarmlessProperties.Contains(property.Name.LocalName));
+            return step.Elements().All(property => IsPrivate(property.Name.LocalName, path));
         if (HasName(step, "ItemGroup"))
-            return step.Elements().All(item => IsPrivate(item.Name.LocalName, path)
-                                               || HarmlessItems.Contains(item.Name.LocalName));
-        if (MessageTasks.Contains(step.Name.LocalName))
-            return !step.HasElements;
-        if (HasName(step, "Copy"))
-            return IsPublishCopy(step, target);
-        if (HasName(step, "WriteLinesToFile"))
-            return IsOutputFileWrite(step, target);
-        return HasName(step, "MSBuild") && IsSourceRootQuery(step, path);
+            return step.Elements().All(item => IsPrivate(item.Name.LocalName, path));
+        return MessageTasks.Contains(step.Name.LocalName) && !step.HasElements;
     }
 
     private bool IsTestEntryPoint(XElement target, XDocument document) =>
@@ -269,47 +292,139 @@ internal sealed partial class BuildFileInertness
         && AnalyzerRemovals.Append(AnalyzerGathering)
             .Any(shape => shape.Match(Canonical([element])).Groups["name"].Value == package);
 
-    // Publishing happens after compilation.
-    private static bool IsPublishCopy(XElement task, XElement target) =>
-        !task.HasElements
-        && task.Attributes().All(attribute =>
-            attribute.Name.LocalName is "SourceFiles" or "DestinationFolder" or "Condition")
-        && Value(task, "DestinationFolder")?.StartsWith("$(PublishDir)", StringComparison.Ordinal) == true
-        && Value(target, "AfterTargets") == "ComputeFilesToPublish"
-        && Value(target, "BeforeTargets") is null;
-
-    // The file name must come from a property set once, in this target, to a plain name in the output folder.
-    private bool IsOutputFileWrite(XElement task, XElement target)
+    // Nothing but the shipped steps may mention the names they use, start them or fill what they read.
+    private bool IsUndisturbedCoverageStep(XElement target)
     {
-        var property = PropertyReferenceRegex().Match(Value(task, "File") ?? "").Groups["name"].Value;
-        var assignments = _files.Values.SelectMany(document => document.Descendants())
-            .Where(element => HasName(element, property))
+        if (ShippedCoverageSteps.SourceRootTarget(target) is { } sourceRootTarget
+            && !SourceRootTargets.Contains(_evaluated.ExpandString(sourceRootTarget)))
+            return false;
+
+        if (ShippedCoverageSteps.RunsAfterPublish(target) && !PublishesToOutputFolder())
+            return false;
+
+        var reserved = ShippedCoverageSteps.ReservedNames(target).ToArray();
+        var untouched = reserved.Concat(ShippedCoverageSteps.RequiredSdkNames(target)).ToArray();
+        return !_sdkFiles.Any(file => SdkWords(file.FullPath).Overlaps(reserved))
+               && !_wordsBesideCoverage.Value.Overlaps(untouched)
+               && !untouched.Any(IsInValue);
+    }
+
+    // Many properties decide the publish folder, so its final value is checked.
+    private bool PublishesToOutputFolder()
+    {
+        var folder = Path.GetFullPath(_evaluated.GetPropertyValue("PublishDir"), _evaluated.DirectoryPath);
+        return FolderNames(Path.GetRelativePath(_evaluated.DirectoryPath, folder)).Any(OutputFolders.Contains);
+    }
+
+    private HashSet<string> FindFilesWithEscapingItems() => _evaluated.Items.SelectMany(item => item.Metadata)
+        .Concat(_evaluated.AllEvaluatedItemDefinitionMetadata)
+        .Where(metadata => DestinationMetadata.Contains(metadata.Name)
+                           && IsFromCheckedFile(metadata.Xml)
+                           && LeavesFolder(metadata.EvaluatedValue))
+        .Select(metadata => Path.GetFullPath(metadata.Xml.ContainingProject.FullPath))
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static bool LeavesFolder(string path) =>
+        Path.IsPathRooted(path) || FolderNames(path).Contains("..");
+
+    private static string[] FolderNames(string path) =>
+        path.Split(['/', '\\'], StringSplitOptions.TrimEntries);
+
+    // The items the SDK gives to its MSBuild tasks, and the items it makes them from.
+    private HashSet<string> FindBuiltItems()
+    {
+        var targets = _sdkFiles.SelectMany(file => file.Targets).ToArray();
+        var includes = targets.SelectMany(target => target.ItemGroups).SelectMany(group => group.Items)
+            .ToLookup(item => item.ItemType, item => item.Include, StringComparer.OrdinalIgnoreCase);
+        var found = FollowReferences(
+            targets.SelectMany(target => target.Tasks).Where(task => task.Name == "MSBuild")
+                .Select(task => task.GetParameter("Projects")),
+            ItemReferenceRegex(),
+            includes);
+        found.Remove(DeclaredReference);
+        return found;
+    }
+
+    private static HashSet<string> WordsOutside(XDocument document, Func<XElement, bool> isLeftOut)
+    {
+        var copy = new XDocument(document);
+        foreach (var element in copy.Root!.Descendants().Where(isLeftOut).ToArray())
+            element.Remove();
+        return Words(copy.ToString());
+    }
+
+    // The SDK reads some names from properties and items, such as CompilerVisibleProperty. A value can
+    // spell a name escaped or in parts, which a search of the file would miss.
+    private bool IsInValue(string name) =>
+        _wordsInValues.Value.Contains(name) || _wordsInValues.Value.Contains(LateValue);
+
+    private HashSet<string> WordsInValues()
+    {
+        var properties = _evaluated.AllEvaluatedProperties
+            .Where(property => IsFromCheckedFile(property.Xml))
+            .Select(property => property.EvaluatedValue)
             .ToArray();
-        return !task.HasElements
-               && assignments.Length == 1
-               && assignments[0].Parent?.Parent == target
-               && OutputFileRegex().IsMatch(assignments[0].Value.Trim());
+        var includes = _evaluated.Items.Where(item => IsFromCheckedFile(item.Xml)).Select(item => item.EvaluatedInclude);
+        var metadata = _evaluated.Items.SelectMany(item => item.Metadata)
+            .Concat(_evaluated.AllEvaluatedItemDefinitionMetadata)
+            .Where(value => IsFromCheckedFile(value.Xml))
+            .Select(value => value.EvaluatedValue);
+        var words = properties.Concat(includes).Concat(metadata).SelectMany(Words)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Items in a property are expanded only when a target uses it, so they could give any name.
+        if (properties.Any(value => value.Contains("@(", StringComparison.Ordinal)
+                                    || value.Contains("%(", StringComparison.Ordinal)))
+            words.Add(LateValue);
+        return words;
     }
 
-    private bool IsSourceRootQuery(XElement task, string path)
+    private bool IsFromCheckedFile(ProjectElement? element) =>
+        element is not null && _files.ContainsKey(Path.GetFullPath(element.ContainingProject.FullPath));
+
+    // The properties the SDK uses to decide which targets run, and the ones their values come from.
+    private HashSet<string> FindScheduleProperties()
     {
-        var targets = Value(task, "Targets") ?? "";
-        return task.Attributes().All(attribute => SourceRootQueryAttributes.Contains(attribute.Name.LocalName))
-               && Value(task, "Projects") == ReferencedProjects
-               && Value(task, "Properties") == ReferencedFramework
-               && SourceRootTargets.Contains(_evaluated.ExpandString(targets).Trim())
-               && Words(targets).All(word => !_assignedInTargets.Contains(word))
-               && task.Elements().All(output => HasName(output, "Output")
-                   && Value(output, "PropertyName") is null
-                   && IsPrivate(Value(output, "ItemName") ?? "", path));
+        var values = _sdkFiles.SelectMany(file => file.Properties)
+            .ToLookup(property => property.Name, property => property.Value, StringComparer.OrdinalIgnoreCase);
+        return FollowReferences(
+            _sdkFiles.SelectMany(file => file.Targets).SelectMany(ScheduleTexts),
+            PropertyReferenceRegex(),
+            values);
     }
 
-    // Private means that no other evaluated file mentions the name, so nothing else can react to it.
+    private static HashSet<string> FollowReferences(
+        IEnumerable<string> texts, Regex reference, ILookup<string, string> values)
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<string>(texts);
+        while (pending.TryDequeue(out var text))
+        {
+            foreach (Match match in reference.Matches(text))
+            {
+                var name = match.Groups["name"].Value;
+                if (!found.Add(name))
+                    continue;
+                foreach (var value in values[name])
+                    pending.Enqueue(value);
+            }
+        }
+
+        return found;
+    }
+
+    private static IEnumerable<string> ScheduleTexts(ProjectTargetElement target) =>
+        target.Tasks.Where(task => task.Name is "CallTarget" or "MSBuild").Select(task => task.GetParameter("Targets"))
+            .Concat([target.DependsOnTargets, target.BeforeTargets, target.AfterTargets]);
+
+    // Private means that nothing outside the targets of its own file mentions the name, so nothing else
+    // can react to it. The targets are all checked.
     // The word search would miss a name that contains a hyphen, so such a name is never private.
     private bool IsPrivate(string name, string path) =>
         PlainNameRegex().IsMatch(name)
         && !_sdkFiles.Any(file => SdkWords(file.FullPath).Contains(name))
-        && !_words.Any(file => file.Key != path && file.Value.Contains(name));
+        && !_words.Any(file => file.Key != path && file.Value.Contains(name))
+        && !_wordsOutsideTargets[path].Contains(name)
+        && !IsInValue(name);
 
     private HashSet<string> SdkWords(string path)
     {
@@ -346,14 +461,16 @@ internal sealed partial class BuildFileInertness
         .Select(match => match.Value)
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    private static string Canonical(IEnumerable<XElement> elements) => string.Concat(elements.Select(element =>
+    private static bool Same(string left, string right) => left.Equals(right, StringComparison.OrdinalIgnoreCase);
+
+    internal static string Canonical(IEnumerable<XElement> elements) => string.Concat(elements.Select(element =>
         $"<{element.Name.LocalName}"
         + string.Concat(element.Attributes().OrderBy(attribute => attribute.Name.LocalName, StringComparer.Ordinal)
             .Select(attribute => $" {attribute.Name.LocalName}=[{attribute.Value.Replace("]", "]]", StringComparison.Ordinal)}]"))
         + $">{(element.HasElements ? Canonical(element.Elements()) : element.Value.Trim())}</>"));
 
     // Matches the canonical form of a target, where each placeholder has one value throughout.
-    private static Regex Shape(string target)
+    internal static Regex Shape(string target)
     {
         var pattern = Regex.Escape(Canonical([XElement.Parse(target)]));
         foreach (var (placeholder, group, value) in ShapePlaceholders)
@@ -385,11 +502,11 @@ internal sealed partial class BuildFileInertness
     [GeneratedRegex(@"\[\s*System\.IO\.(File|Directory)\w*\s*\]|\$\(\s*Registry:|GetRegistryValue|\[\s*System\.Environment\s*\]", RegexOptions.IgnoreCase)]
     private static partial Regex OutsideStateRegex();
 
-    [GeneratedRegex(@"^\$\((?<name>\w+)\)$")]
+    [GeneratedRegex(@"\$\(\s*(?<name>\w+)")]
     private static partial Regex PropertyReferenceRegex();
 
-    [GeneratedRegex(@"^\$\(\[MSBuild\]::EnsureTrailingSlash\('\$\(OutputPath\)'\)\)\.?\w+\$\(AssemblyName\)$")]
-    private static partial Regex OutputFileRegex();
+    [GeneratedRegex(@"[@%]\(\s*(?<name>\w+)")]
+    private static partial Regex ItemReferenceRegex();
 
     [GeneratedRegex(@"^\w+$")]
     private static partial Regex PlainNameRegex();

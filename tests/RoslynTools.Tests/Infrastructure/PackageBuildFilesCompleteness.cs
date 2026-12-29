@@ -78,28 +78,108 @@ public class PackageBuildFilesCompleteness
         </Project>
         """;
 
-    // The shape coverlet.collector and Microsoft.CodeCoverage ship.
-    private const string CoverageTargets =
+    // What coverlet.collector 10.1.1 ships. Version 6.0.0 differs in the copied files and the SDK version.
+    private const string CoverletTargets =
         """
         <Project>
-          <Target Name="CopySampleCollector" AfterTargets="ComputeFilesToPublish">
-            <ItemGroup><SampleCollectorFiles Include="$(MSBuildThisFileDirectory)\*.*" /></ItemGroup>
-            <Copy SourceFiles="@(SampleCollectorFiles)" DestinationFolder="$(PublishDir)%(RecursiveDir)" />
+          <Target Name="CopyCoverletDataCollectorFiles" AfterTargets="ComputeFilesToPublish">
+            <ItemGroup>
+              <CoverletDataCollectorFiles Include="$(MSBuildThisFileDirectory)\**\*.*" />
+              <CoverletDataCollectorFiles Remove="@(ResolvedFileToPublish->'$(MSBuildThisFileDirectory)%(Filename)%(Extension)')" />
+            </ItemGroup>
+            <Copy SourceFiles="@(CoverletDataCollectorFiles)" DestinationFolder="$(PublishDir)%(RecursiveDir)" />
           </Target>
-          <Target Name="SetSampleCollectorPath" BeforeTargets="VSTest">
-            <PropertyGroup><VSTestTestAdapterPath>$(VSTestTestAdapterPath);$(MSBuildThisFileDirectory)</VSTestTestAdapterPath></PropertyGroup>
+          <Target Name="SetXPlatDataCollectorPath" BeforeTargets="VSTest">
+            <PropertyGroup>
+              <VSTestTestAdapterPath>$(VSTestTestAdapterPath);$(MSBuildThisFileDirectory)</VSTestTestAdapterPath>
+            </PropertyGroup>
           </Target>
-          <Target Name="SampleReferencedPathMaps" BeforeTargets="CoreCompile" DependsOnTargets="ResolveProjectReferences" Condition="'$(DesignTimeBuild)' != 'true'">
-            <MSBuild Projects="@(AnnotatedProjects->'%(FullPath)')" Targets="InitializeSourceRootMappedPaths" Properties="TargetFramework=%(AnnotatedProjects.NearestTargetFramework)" BuildInParallel="true" SkipNonexistentTargets="true">
-              <Output TaskParameter="TargetOutputs" ItemName="_sampleSourceRoot" />
+          <PropertyGroup>
+            <_CoverletSdkNETCoreSdkVersion>$(NETCoreSdkVersion)</_CoverletSdkNETCoreSdkVersion>
+            <_CoverletSdkNETCoreSdkVersion Condition="$(_CoverletSdkNETCoreSdkVersion.Contains('-'))">$(_CoverletSdkNETCoreSdkVersion.Split('-')[0])</_CoverletSdkNETCoreSdkVersion>
+            <_CoverletSdkMinVersionWithDependencyTarget>8.0.100</_CoverletSdkMinVersionWithDependencyTarget>
+            <_CoverletSourceRootTargetName>CoverletGetPathMap</_CoverletSourceRootTargetName>
+            <_CoverletSourceRootTargetName Condition="'$([System.Version]::Parse($(_CoverletSdkNETCoreSdkVersion)).CompareTo($([System.Version]::Parse($(_CoverletSdkMinVersionWithDependencyTarget)))))' &gt;= '0' ">InitializeSourceRootMappedPaths</_CoverletSourceRootTargetName>
+          </PropertyGroup>
+          <Target Name="ReferencedPathMaps" BeforeTargets="CoreCompile" DependsOnTargets="ResolveProjectReferences">
+            <MSBuild Projects="@(AnnotatedProjects->'%(FullPath)')" Targets="$(_CoverletSourceRootTargetName)" Properties="TargetFramework=%(AnnotatedProjects.NearestTargetFramework)" SkipNonexistentTargets="true">
+              <Output TaskParameter="TargetOutputs" ItemName="_LocalTopLevelSourceRoot" />
             </MSBuild>
-            <ItemGroup><_sampleMapping Include="@(_sampleSourceRoot->'%(Identity)=%(MappedPath)')" /></ItemGroup>
-            <PropertyGroup><_sampleMappingPath>$([MSBuild]::EnsureTrailingSlash('$(OutputPath)')).sampleMapping_$(AssemblyName)</_sampleMappingPath></PropertyGroup>
-            <WriteLinesToFile File="$(_sampleMappingPath)" Lines="@(_sampleMapping)" Overwrite="true" />
-            <ItemGroup><FileWrites Include="$(_sampleMappingPath)" /></ItemGroup>
+            <ItemGroup>
+              <_byProject Include="@(_LocalTopLevelSourceRoot->'%(MSBuildSourceProjectFile)')" OriginalPath="%(Identity)" />
+              <_mapping Include="@(_byProject->'%(Identity)|%(OriginalPath)=%(MappedPath)')" />
+            </ItemGroup>
+            <PropertyGroup>
+              <_sourceRootMappingFilePath>$([MSBuild]::EnsureTrailingSlash('$(OutputPath)'))CoverletSourceRootsMapping_$(AssemblyName)</_sourceRootMappingFilePath>
+            </PropertyGroup>
+            <WriteLinesToFile File="$(_sourceRootMappingFilePath)" Lines="@(_mapping)" Overwrite="true" Encoding="Unicode" Condition="'@(_mapping)'!=''" WriteOnlyWhenDifferent="true" />
+            <ItemGroup>
+              <FileWrites Include="$(_sourceRootMappingFilePath)" Condition="'@(_mapping)'!=''" />
+            </ItemGroup>
           </Target>
         </Project>
         """;
+
+    // What Microsoft.CodeCoverage 18.11.0 and 18.12.0 ship.
+    private const string CodeCoverageTargets =
+        """
+        <Project>
+          <Target Name="CopyTraceDataCollectorArtifacts" AfterTargets="ComputeFilesToPublish">
+            <ItemGroup>
+              <TraceDataCollectorArtifacts Include="$(MSBuildThisFileDirectory)\**\*.*" />
+              <!-- Keep the layout. -->
+              <ResolvedFileToPublish Include="@(TraceDataCollectorArtifacts)">
+                <RelativePath>Microsoft.CodeCoverage/%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
+                <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+                <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+              </ResolvedFileToPublish>
+            </ItemGroup>
+          </Target>
+          <Target Name="ExcludeTraceDataCollectorArtifactsFromWasmBundle" AfterTargets="_GetDefaultWasmAssembliesToBundle">
+            <ItemGroup>
+              <WasmAssembliesToBundle Remove="$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))Microsoft.CodeCoverage/**/*.dll" />
+            </ItemGroup>
+          </Target>
+          <PropertyGroup Condition="'$(NETCoreSdkVersion)' != '' and '$(DisableMsCoverageReferencedPathMaps)' != 'true'">
+            <_msCoverageSdkNETCoreSdkVersion>$(NETCoreSdkVersion)</_msCoverageSdkNETCoreSdkVersion>
+            <_msCoverageSdkNETCoreSdkVersion Condition="$(_msCoverageSdkNETCoreSdkVersion.Contains('-'))">$(_msCoverageSdkNETCoreSdkVersion.Split('-')[0])</_msCoverageSdkNETCoreSdkVersion>
+            <_msCoverageSdkMinVersionWithDependencyTarget>6.0.100</_msCoverageSdkMinVersionWithDependencyTarget>
+            <_msCoverageSourceRootTargetName>MsCoverageGetPathMap</_msCoverageSourceRootTargetName>
+            <_msCoverageSourceRootTargetName Condition="'$([System.Version]::Parse($(_msCoverageSdkNETCoreSdkVersion)).CompareTo($([System.Version]::Parse($(_msCoverageSdkMinVersionWithDependencyTarget)))))' &gt;= '0' ">InitializeSourceRootMappedPaths</_msCoverageSourceRootTargetName>
+          </PropertyGroup>
+          <Target Condition="'$(NETCoreSdkVersion)' != '' and '$(DisableMsCoverageReferencedPathMaps)' != 'true' and '$(DesignTimeBuild)' != 'true'" Name="MsCoverageReferencedPathMaps" BeforeTargets="CoreCompile" DependsOnTargets="ResolveProjectReferences">
+            <MSBuild Projects="@(AnnotatedProjects->'%(FullPath)')" Targets="$(_msCoverageSourceRootTargetName)" Properties="TargetFramework=%(AnnotatedProjects.NearestTargetFramework)" BuildInParallel="true" SkipNonexistentTargets="true">
+              <Output TaskParameter="TargetOutputs" ItemName="_msCoverageLocalTopLevelSourceRoot" />
+            </MSBuild>
+            <ItemGroup>
+              <_msCoverageByProject Include="@(_msCoverageLocalTopLevelSourceRoot->'%(MSBuildSourceProjectFile)')" OriginalPath="%(Identity)" />
+              <_msCoverageMapping Include="@(_msCoverageByProject->'%(Identity)|%(OriginalPath)=%(MappedPath)')" />
+            </ItemGroup>
+            <PropertyGroup>
+              <_msCoverageSourceRootMappingFilePath>$([MSBuild]::EnsureTrailingSlash('$(OutputPath)')).msCoverageSourceRootsMapping_$(AssemblyName)</_msCoverageSourceRootMappingFilePath>
+            </PropertyGroup>
+            <WriteLinesToFile File="$(_msCoverageSourceRootMappingFilePath)" Lines="@(_msCoverageMapping)" Overwrite="true" Encoding="Unicode" Condition="'@(_msCoverageMapping)'!=''" WriteOnlyWhenDifferent="true" />
+            <ItemGroup>
+              <FileWrites Include="$(_msCoverageSourceRootMappingFilePath)" Condition="'@(_msCoverageMapping)'!=''" />
+            </ItemGroup>
+          </Target>
+        </Project>
+        """;
+
+    // What Microsoft.CodeCoverage ships up to 18.4.0. Version 17.8.0 has only this target.
+    private const string OlderCodeCoverageTargets =
+        """
+        <Project>
+          <Target Name="CopyTraceDataCollectorArtifacts" AfterTargets="ComputeFilesToPublish">
+            <ItemGroup>
+              <TraceDataCollectorArtifacts Include="$(MSBuildThisFileDirectory)\**\*.*" />
+            </ItemGroup>
+            <Copy SourceFiles="@(TraceDataCollectorArtifacts)" DestinationFolder="$(PublishDir)%(RecursiveDir)" />
+          </Target>
+        </Project>
+        """;
+
+    private const string DesignTimeCondition = " and '$(DesignTimeBuild)' != 'true'";
 
     static PackageBuildFilesCompleteness()
     {
@@ -210,10 +290,169 @@ public class PackageBuildFilesCompleteness
         ShouldBePartialBecauseOf(loaded, project.TargetsPath);
     }
 
-    [Fact]
-    public async Task coverage_collector_targets_are_complete()
+    [Theory]
+    [InlineData(CoverletTargets, "8.0.100", "8.0.100")]
+    [InlineData(CoverletTargets, @"\**\*.*", @"\*.*")]
+    [InlineData(CoverletTargets, "8.0.100", "3.1.300")]
+    [InlineData(CodeCoverageTargets, "6.0.100", "6.0.100")]
+    [InlineData(CodeCoverageTargets, DesignTimeCondition, "", " BuildInParallel=\"true\"")]
+    [InlineData(OlderCodeCoverageTargets, "", "")]
+    public async Task coverage_collector_targets_are_complete(
+        string targets, string shipped, string otherVersion, string removed = "")
     {
-        using var project = await RestoredPackageProject.CreateAsync(targets: CoverageTargets);
+        targets.ShouldContain(shipped);
+        targets.ShouldContain(removed);
+        if (shipped.Length > 0)
+            targets = targets.Replace(shipped, otherVersion, StringComparison.Ordinal);
+        if (removed.Length > 0)
+            targets = targets.Replace(removed, "", StringComparison.Ordinal);
+        using var project = await RestoredPackageProject.CreateAsync(targets: targets);
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBeComplete(loaded);
+    }
+
+    [Theory]
+    [InlineData("Lines=\"@(_mapping)\"", "Lines=\"class Extra {}\"")]
+    [InlineData("BeforeTargets=\"CoreCompile\"", "BeforeTargets=\"BeforeBuild\"")]
+    [InlineData("DependsOnTargets=\"ResolveProjectReferences\"", "DependsOnTargets=\"ResolveProjectReferences\" Condition=\"'$(DesignTimeBuild)' != 'true'\"")]
+    [InlineData("%(Identity)|%(OriginalPath)=%(MappedPath)", "class Extra {}")]
+    [InlineData("CoverletSourceRootsMapping_$(AssemblyName)", "SampleMapping_$(AssemblyName)")]
+    [InlineData("SourceFiles=\"@(CoverletDataCollectorFiles)\"", "SourceFiles=\"$(MSBuildThisFileDirectory)Extra.cs\"")]
+    [InlineData("$(PublishDir)%(RecursiveDir)", "$(PublishDir)../%(RecursiveDir)")]
+    [InlineData(">CoverletGetPathMap<", ">InitializeSourceRootMappedPaths<")]
+    [InlineData("</Project>", "<ItemGroup><AnnotatedProjects Include=\"$(MSBuildThisFileDirectory)generate.proj\" /></ItemGroup></Project>")]
+    [InlineData("</Project>", "<PropertyGroup><BuildDependsOn>CopyCoverletDataCollectorFiles;$(BuildDependsOn)</BuildDependsOn></PropertyGroup></Project>")]
+    [InlineData("</Project>", "<PropertyGroup><PublishDir>$(MSBuildProjectDirectory)/</PublishDir></PropertyGroup></Project>")]
+    [InlineData("</Project>", "<PropertyGroup><PublishDirName>../../..</PublishDirName></PropertyGroup></Project>")]
+    [InlineData("</Project>", "<PropertyGroup><BuildDependsOn>ComputeAndCopyFilesToPublishDirectory;$(BuildDependsOn)</BuildDependsOn></PropertyGroup></Project>")]
+    [InlineData("</Project>", "<PropertyGroup><BuildDependsOn>ComputeFilesToPublish;$(BuildDependsOn)</BuildDependsOn></PropertyGroup></Project>")]
+    [InlineData("</Project>", "<Target Name=\"SampleFill\" BeforeTargets=\"CoreCompile\"><ItemGroup><_mapping Include=\"class Extra {}\" /></ItemGroup></Target></Project>")]
+    public async Task a_coverage_target_that_is_not_as_shipped_is_partial(string shipped, string changed)
+    {
+        CoverletTargets.ShouldContain(shipped);
+        using var project = await RestoredPackageProject.CreateAsync(
+            targets: CoverletTargets.Replace(shipped, changed, StringComparison.Ordinal));
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.TargetsPath);
+    }
+
+    [Theory]
+    [InlineData(CoverletTargets, "Copy%43overletDataCollectorFiles")]
+    [InlineData(CoverletTargets, "CopyCoverlet$(SampleNothing)DataCollectorFiles")]
+    [InlineData(CoverletTargets, "Compute%46ilesToPublish")]
+    [InlineData(AnalyzerTargets, "%5FSample_BuildRemoveAnalyzers")]
+    public async Task a_shipped_target_that_a_property_starts_under_a_disguised_name_is_partial(
+        string targets, string name)
+    {
+        using var project = await RestoredPackageProject.CreateAsync(targets: targets.Replace(
+            "</Project>",
+            $"<PropertyGroup><CoreCompileDependsOn>{name};$(CoreCompileDependsOn)</CoreCompileDependsOn></PropertyGroup></Project>",
+            StringComparison.Ordinal));
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.TargetsPath);
+    }
+
+    [Theory]
+    [InlineData("<Project><Target Name=\"Sample\" AfterTargets=\"ComputeFilesToPublish\"><Copy SourceFiles=\"Extra.txt\" DestinationFolder=\"$(PublishDir)\" /></Target></Project>")]
+    [InlineData("<Project><Target Name=\"Sample\" BeforeTargets=\"BeforeBuild\"><ItemGroup><FileWrites Include=\"Extra.cs\" /></ItemGroup></Target></Project>")]
+    [InlineData("<Project><Target Name=\"Sample\" BeforeTargets=\"BeforeBuild\"><ItemGroup><ResolvedFileToPublish Include=\"Extra.cs\" /></ItemGroup></Target></Project>")]
+    [InlineData("<Project><Target Name=\"Sample\" BeforeTargets=\"BeforeBuild\"><PropertyGroup><VSTestTestAdapterPath>Extra</VSTestTestAdapterPath></PropertyGroup></Target></Project>")]
+    [InlineData("<Project><Target Name=\"Sample\" BeforeTargets=\"BeforeBuild\" DependsOnTargets=\"ResolveProjectReferences\"><Message Text=\"early\" /></Target></Project>")]
+    [InlineData("<Project DefaultTargets=\"Sample\"><Target Name=\"Sample\"><Message Text=\"instead\" /></Target></Project>")]
+    public async Task an_unknown_target_that_does_more_than_private_work_is_partial(string targets)
+    {
+        using var project = await RestoredPackageProject.CreateAsync(targets: targets);
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.TargetsPath);
+    }
+
+    // The SDK passes these to source generators. It reads the names from items and properties.
+    [Theory]
+    [InlineData("<ItemGroup><CompilerVisibleProperty Include=\"SampleMode\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><CompilerVisibleProperty Include=\"Sample%4Dode\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><CompilerVisibleItemMetadata Include=\"AdditionalFiles\" MetadataName=\"Sample%4Dode\" /></ItemGroup>")]
+    [InlineData("<PropertyGroup><AdditionalFileItemNames>$(AdditionalFileItemNames);SampleFiles</AdditionalFileItemNames></PropertyGroup>")]
+    [InlineData("<ItemGroup><Part Include=\"Files\" /></ItemGroup><PropertyGroup><AdditionalFileItemNames>@(Part->'Sample%(Identity)')</AdditionalFileItemNames></PropertyGroup>")]
+    public async Task a_target_that_sets_what_the_compiler_is_told_to_read_is_partial(string declaration)
+    {
+        using var project = await RestoredPackageProject.CreateAsync(targets:
+            $"<Project>{declaration}<Target Name=\"SampleSet\" BeforeTargets=\"BeforeBuild\" Condition=\"'$(DesignTimeBuild)' != 'true'\"><PropertyGroup><SampleMode>real</SampleMode></PropertyGroup><ItemGroup><SampleFiles Include=\"Extra.txt\" /></ItemGroup></Target></Project>");
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.TargetsPath);
+    }
+
+    // A real build runs these projects, or copies these files, before it compiles another project.
+    [Theory]
+    [InlineData("<ItemGroup><_MSBuildProjectReferenceExistent Include=\"$(MSBuildThisFileDirectory)generate.proj\" BuildReference=\"true\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><ProjectReferenceWithConfiguration Include=\"$(MSBuildThisFileDirectory)generate.proj\" BuildReference=\"false\" /></ItemGroup>")]
+    [InlineData("<ItemDefinitionGroup><_MSBuildProjectReferenceExistent><Targets>Publish</Targets></_MSBuildProjectReferenceExistent></ItemDefinitionGroup>")]
+    [InlineData("<ItemGroup><None Include=\"$(MSBuildThisFileFullPath)\" Link=\"../../../../Lib/Value.cs\" CopyToOutputDirectory=\"Always\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><None Include=\"$(MSBuildThisFileFullPath)\" Link=\"%2E%2E/Value.cs\" CopyToOutputDirectory=\"Always\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><ContentWithTargetPath Include=\"$(MSBuildThisFileFullPath)\" TargetPath=\"$(MSBuildProjectDirectory)/Value.cs\" CopyToOutputDirectory=\"Always\" /></ItemGroup>")]
+    [InlineData("<ItemDefinitionGroup><None><Link>../Value.cs</Link></None></ItemDefinitionGroup>")]
+    public async Task a_package_item_that_writes_outside_the_output_folder_is_partial(string content)
+    {
+        using var project = await RestoredPackageProject.CreateAsync(targets: $"<Project>{content}</Project>");
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.TargetsPath);
+    }
+
+    [Fact]
+    public async Task a_package_file_copied_into_the_output_folder_is_complete()
+    {
+        using var project = await RestoredPackageProject.CreateAsync(
+            targets: "<Project><ItemGroup><None Include=\"$(MSBuildThisFileFullPath)\" Link=\"tools/Sample.txt\" CopyToOutputDirectory=\"Always\" /></ItemGroup></Project>");
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBeComplete(loaded);
+    }
+
+    // The package never names the publish folder, but moves the folders the SDK builds it from.
+    [Theory]
+    [InlineData("<BaseOutputPath>$(MSBuildProjectDirectory)/../Lib/</BaseOutputPath>")]
+    [InlineData("<UseArtifactsOutput>true</UseArtifactsOutput><_ArtifactsPathSetEarly>true</_ArtifactsPathSetEarly><ArtifactsPath>$(MSBuildProjectDirectory)/..</ArtifactsPath><ArtifactsPublishOutputName>Lib</ArtifactsPublishOutputName><IncludeProjectNameInArtifactsPaths>false</IncludeProjectNameInArtifactsPaths><ArtifactsPivots>.</ArtifactsPivots>")]
+    public async Task a_coverage_copy_to_a_moved_publish_folder_is_partial(string properties)
+    {
+        using var project = await RestoredPackageProject.CreateAsync(
+            props: $"<Project><PropertyGroup>{properties}</PropertyGroup></Project>",
+            targets: OlderCodeCoverageTargets);
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.TargetsPath);
+    }
+
+    [Theory]
+    [InlineData("<BuildDependsOn>Publish;$(BuildDependsOn)</BuildDependsOn>")]
+    [InlineData("<PrepareForBuildDependsOn>$(PrepareForBuildDependsOn);Publish</PrepareForBuildDependsOn>")]
+    public async Task a_package_that_changes_which_targets_a_build_runs_is_partial(string property)
+    {
+        using var project = await RestoredPackageProject.CreateAsync(
+            targets: $"<Project><PropertyGroup>{property}</PropertyGroup></Project>");
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.TargetsPath);
+    }
+
+    [Fact]
+    public async Task an_unknown_target_that_does_only_private_work_is_complete()
+    {
+        using var project = await RestoredPackageProject.CreateAsync(
+            targets: "<Project DefaultTargets=\"Build\"><Target Name=\"SampleFirst\"><PropertyGroup><SampleNote>text</SampleNote></PropertyGroup></Target><Target Name=\"Sample\" BeforeTargets=\"BeforeBuild\" DependsOnTargets=\"SampleFirst\"><ItemGroup><SampleNotes Include=\"$(SampleNote)\" /></ItemGroup><Message Text=\"@(SampleNotes)\" /></Target></Project>");
 
         var loaded = await project.LoadAsync();
 
@@ -345,6 +584,7 @@ public class PackageBuildFilesCompleteness
     [Theory]
     [InlineData("<PropertyGroup><PostBuildEvent>generate</PostBuildEvent></PropertyGroup>")]
     [InlineData("<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" ReferenceOutputAssembly=\"false\" AdditionalProperties=\"Flavor=X\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" ReferenceOutputAssembly=\"false\" Targets=\"Compute%46ilesToPublish;Build\" /></ItemGroup>")]
     public async Task a_project_setting_that_only_a_real_build_applies_is_partial(string projectXml)
     {
         using var project = await RestoredPackageProject.CreateAsync(projectXml: projectXml);

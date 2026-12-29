@@ -8,7 +8,7 @@ namespace RoslynTools.Core;
 
 /// <summary>
 ///     Finds settings that a real build applies from outside the project and that a load does not:
-///     response files, the solution's configuration mapping and properties passed to references.
+///     response files, the solution's configuration mapping and how references are built.
 /// </summary>
 internal static partial class RealBuildSettings
 {
@@ -16,8 +16,10 @@ internal static partial class RealBuildSettings
     private const string FolderResponseFileName = "MSBuild.rsp";
     private const string AnyPlatform = "AnyCPU";
 
+    // Targets names what a real build runs in the reference. A load asks only for the output path.
     private static readonly string[] ReferenceProperties =
     [
+        "Targets",
         "AdditionalProperties", "Properties", "UndefineProperties", "GlobalPropertiesToRemove",
         "SetConfiguration", "SetPlatform", "SetTargetFramework"
     ];
@@ -48,7 +50,7 @@ internal static partial class RealBuildSettings
     private static bool PassesOptions(string path) =>
         File.ReadLines(path).Any(line => line.Trim() is { Length: > 0 } text && text[0] != '#');
 
-    internal static bool PassesPropertiesToReferences(Project evaluated) => evaluated.GetItems("ProjectReference")
+    internal static bool BuildsReferencesDifferently(Project evaluated) => evaluated.GetItems("ProjectReference")
         .Any(item => ReferenceProperties.Any(name => item.GetMetadataValue(name).Length > 0));
 
     /// <summary>True when the solution builds a project with another configuration or platform.</summary>

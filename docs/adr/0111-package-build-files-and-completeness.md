@@ -46,30 +46,55 @@ SDK 10.0.405 used the project or solution folder too. A file with only comments 
 
 A file is inert when nothing in it can make a real build compile something the load did not see.
 It must not test properties that only a load, the command line or a solution build sets.
-For targets this is an allow-list. The known safe steps are messages, copies to the publish
-folder, one kind of write to the output folder, items and properties no other file mentions, and the exact steps
-that Microsoft.NET.Test.Sdk, coverage packages and analyzer packages use. Anything else is a
-doubt and keeps the workspace `Partial`. The `workspace:input-set` detail names the file and the
-reason.
+Outside targets it must not:
 
-Two of those steps change what is compiled, so an indirect test must not reach them either, such as
-a property that another target copies from `DesignTimeBuild`:
+- set a property that the SDK uses to decide which targets run, such as `BuildDependsOn`;
+- add the items the SDK makes from project references to decide which projects to build;
+- give an item a destination, such as `Link`, that is rooted or contains `..`, because the copy could
+  replace the source of a project that is built later.
+
+The names in the first two come from the SDK's own targets.
+
+For targets this is an allow-list. An unknown target may only show messages, set items and properties
+that nothing outside the targets of its own file mentions, and depend on other targets in the checked
+files. It may not write or copy files, call a target, or depend on an SDK target. A target that does
+more is accepted only when the whole target is one that a known package ships, including its schedule
+and condition. Anything else is a doubt and keeps the workspace `Partial`. The `workspace:input-set`
+detail names the file and the reason.
+
+The shipped targets are:
 
 - the test entry point is accepted only with a condition and body that Microsoft.NET.Test.Sdk
   ships, and only when no other target mentions what it reads;
 - an analyzer removal is accepted only when its whole target is one of the three that
   System.Text.Json and the Microsoft.Extensions packages ship, apart from the package's own names.
   The target that collects the analyzers must match too, nothing else may mention their names, and
-  no target may set the switch that turns the removal on.
+  no target may set the switch that turns the removal on;
+- a coverage target is accepted only when it is one that coverlet.collector 6.0.0, 10.0.0 or 10.1.1,
+  or Microsoft.CodeCoverage 17.8.0, 18.4.0, 18.11.0 or 18.12.0, ships. These copy the collector when
+  the project is published, and write one list of source folders beside the compiled output. The
+  properties that choose which target they run must be as shipped too, and nothing else may mention
+  the names they use or add to the list of referenced projects they ask. The evaluated publish folder
+  must be inside a `bin` or `artifacts` folder, because many properties can move it.
+
+The SDK reads some names from properties and items, such as the properties it passes to source
+generators. A value can give a name escaped, so the values that these files give to properties, items
+and metadata are searched as well as their text. A property value that contains items is not known
+until a target uses it, so it counts as mentioning every name.
+
+A reference with its own `Targets` or properties is a doubt too, because a real build runs those
+targets in the referenced project and a load does not.
 
 Whether another file mentions a name is decided by comparing whole words. MSBuild names may contain
 a hyphen, which splits a word, so a name with a hyphen always counts as mentioned.
 
-Properties and conditions outside targets cannot be listed in the same way, because packages may
-define any. They are refused when they name a setting known to differ: design-time and solution
+Other properties, items and conditions outside targets cannot be listed in the same way, because
+packages may define any. They are refused when they name a setting known to differ: design-time and solution
 properties, properties of the build process, a test for a file in an output folder, and files, the
 registry or the environment. A difference that is not on that list is not noticed. For example, a
-test for build output is not recognised when its path comes from another property or a wildcard.
+test for build output is not recognised when its path comes from another property or a wildcard. Nor
+is a property that moves the output folder of an ordinary build, or a condition that makes the SDK
+publish as part of a build.
 
 The other conditions do not change. Every imported build file is hashed as a required input
 before it is read, all captures must agree, and the check that runs after semantic work accepts a
@@ -95,8 +120,10 @@ applied, so they are not accepted.
 - Ordinary test projects and `netstandard2.0` libraries can be `Complete`.
 - A package with a build step that is not on the list keeps its projects `Partial`, even when the
   step is harmless. Supporting it means adding the step and a test.
-- A new version of Microsoft.NET.Test.Sdk that changes its entry-point target, or of an analyzer
-  package that changes how it removes analyzers, gives `Partial` until the new steps are added.
+- A new version of Microsoft.NET.Test.Sdk or of a coverage or analyzer package that changes one of
+  these targets gives `Partial` until the new form is added.
+- Packages that declare their own build task, such as coverlet.msbuild and Shouldly, keep their
+  projects `Partial`.
 - Projects with package build files still load again for each request.
 - These checks apply only when package build files are what prevents reuse. A project without them
   is judged as before, so changed central versions, response files, solution mappings and similar

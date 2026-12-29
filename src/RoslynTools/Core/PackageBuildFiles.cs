@@ -84,8 +84,8 @@ internal sealed class PackageBuildFiles
         if (evaluated.GetPropertyValue("PreBuildEvent").Trim().Length > 0
             || evaluated.GetPropertyValue("PostBuildEvent").Trim().Length > 0)
             _doubts.TryAdd(projectPath, "a build event runs a command");
-        if (RealBuildSettings.PassesPropertiesToReferences(evaluated))
-            _doubts.TryAdd(projectPath, "it builds a referenced project with other properties");
+        if (RealBuildSettings.BuildsReferencesDifferently(evaluated))
+            _doubts.TryAdd(projectPath, "it builds a referenced project with other properties or targets");
         ObserveResponseFiles(evaluated.DirectoryPath);
         AddResponseFileDoubt(RealBuildSettings.FindFolderResponseFile(FindToolsPath(evaluated)));
     }
