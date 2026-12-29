@@ -62,8 +62,9 @@ a hyphen, which splits a word, so a name with a hyphen always counts as mentione
 
 Properties and conditions outside targets cannot be listed in the same way, because packages may
 define any. They are refused when they name a setting known to differ: design-time and solution
-properties, properties of the build process, build output that may or may not exist yet, and files,
-the registry or the environment. A difference that is not on that list would not be noticed.
+properties, properties of the build process, a test for a file in an output folder, and files, the
+registry or the environment. A difference that is not on that list is not noticed. For example, a
+test for build output is not recognised when its path comes from another property or a wildcard.
 
 The other conditions do not change. Every imported build file is hashed as a required input
 before it is read, all captures must agree, and the check that runs after semantic work accepts a

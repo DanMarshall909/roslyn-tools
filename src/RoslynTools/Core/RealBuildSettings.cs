@@ -57,13 +57,14 @@ internal static partial class RealBuildSettings
 
     private static bool TextSolutionMaps(string solution, string configuration)
     {
-        var allMappings = MappingRegex().Matches(solution);
-        var mappings = allMappings
-            .Where(match => Same(match.Groups["solution"].Value, configuration))
-            .ToArray();
-        if (mappings.Length == 0 && allMappings.Count > 0)
+        if (LacksConfiguration(
+                DeclaredRegex().Matches(solution).Select(match => match.Groups["name"].Value).ToArray(),
+                configuration))
             return true;
 
+        var mappings = MappingRegex().Matches(solution)
+            .Where(match => Same(match.Groups["solution"].Value, configuration))
+            .ToArray();
         var defaultPlatform = DefaultPlatform(mappings.Select(match => match.Groups["platform"].Value));
         return mappings.Any(match =>
             (defaultPlatform is null || Same(match.Groups["platform"].Value, defaultPlatform))
@@ -73,11 +74,10 @@ internal static partial class RealBuildSettings
 
     private static bool XmlSolutionMaps(XDocument solution, string configuration)
     {
-        // A real build uses the first configuration when the solution does not declare this one.
         var configurations = solution.Descendants("Configurations").Elements("BuildType")
             .Select(element => (string?)element.Attribute("Name") ?? "")
             .ToArray();
-        if (configurations.Length > 0 && !configurations.Any(name => Same(name, configuration)))
+        if (LacksConfiguration(configurations, configuration))
             return true;
 
         var platforms = solution.Descendants("Configurations").Elements("Platform")
@@ -92,6 +92,10 @@ internal static partial class RealBuildSettings
                        || (rule.Name == "Platform" && !IsAnyPlatform(target)));
         });
     }
+
+    // A real build uses the first configuration when the solution does not declare this one.
+    private static bool LacksConfiguration(string[] declared, string configuration) =>
+        declared.Length > 0 && !declared.Any(name => Same(name, configuration));
 
     // A rule applies to "configuration|platform", where either side can be an asterisk.
     private static bool Applies(string? filter, string configuration, string? defaultPlatform)
@@ -115,6 +119,10 @@ internal static partial class RealBuildSettings
     private static bool IsAnyPlatform(string platform) => Same(platform.Replace(" ", ""), AnyPlatform);
 
     private static bool Same(string left, string right) => left.Equals(right, StringComparison.OrdinalIgnoreCase);
+
+    // A line of the SolutionConfigurationPlatforms section, such as "Debug|Any CPU = Debug|Any CPU".
+    [GeneratedRegex(@"^\s*(?<name>[^{|=\r\n]+)\|[^=\r\n]+=\s*\k<name>\|", RegexOptions.Multiline)]
+    private static partial Regex DeclaredRegex();
 
     [GeneratedRegex(
         @"^\s*\{[^}]+\}\.(?<solution>[^|\r\n]+)\|(?<platform>[^=\r\n]+)\.ActiveCfg\s*=\s*(?<project>[^|\r\n]+)\|(?<projectPlatform>[^\r\n]+?)\s*$",

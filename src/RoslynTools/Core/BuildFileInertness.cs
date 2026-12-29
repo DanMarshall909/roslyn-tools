@@ -179,6 +179,8 @@ internal sealed partial class BuildFileInertness
             if (!element.AncestorsAndSelf().Any(candidate => HasName(candidate, "Target"))
                 && texts.Any(text => DesignTimeRegex().IsMatch(text) || BuildOutputRegex().IsMatch(text)))
                 return "it behaves differently at design time";
+            if (IsPropertyOrMetadata(element) && element.Nodes().Any(node => node is XElement or XProcessingInstruction))
+                return "it sets a value that contains markup";
         }
 
         var ownTargets = Targets(document).Select(target => Value(target, "Name") ?? "")
@@ -318,6 +320,11 @@ internal sealed partial class BuildFileInertness
 
     private static IEnumerable<XElement> Targets(XDocument document) =>
         document.Descendants().Where(element => HasName(element, "Target"));
+
+    private static bool IsPropertyOrMetadata(XElement element) =>
+        element.Parent is { } parent
+        && (HasName(parent, "PropertyGroup")
+            || (parent.Parent is { } group && (HasName(group, "ItemGroup") || HasName(group, "ItemDefinitionGroup"))));
 
     // MSBuild keeps text beside a child element as part of a property's value.
     private static string OwnText(XElement element) =>

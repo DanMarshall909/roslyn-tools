@@ -359,6 +359,9 @@ public class PackageBuildFilesCompleteness
     [InlineData("<PropertyGroup Condition=\"'$(MSBUILD_EXE_PATH)' == ''\">" + Defines + "</PropertyGroup>")]
     [InlineData("<PropertyGroup Condition=\"!Exists('$(IntermediateOutputPath)marker')\">" + Defines + "</PropertyGroup>")]
     [InlineData("<PropertyGroup><SampleMode>$(DesignTimeBuild)<b /></SampleMode></PropertyGroup><PropertyGroup Condition=\"!$(SampleMode.StartsWith('true'))\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup><SampleMode><b /><!--$(DesignTimeBuild)--></SampleMode></PropertyGroup><PropertyGroup Condition=\"!$(SampleMode.Contains('true'))\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup><SampleMode><?x $(DesignTimeBuild)?></SampleMode></PropertyGroup><PropertyGroup Condition=\"!$(SampleMode.Contains('true'))\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<ItemDefinitionGroup><Compile><SampleMode><b /><!--$(DesignTimeBuild)--></SampleMode></Compile></ItemDefinitionGroup>")]
     [InlineData("<Target Name=\"Core%43ompile\"><Message Text=\"replaced\" /></Target>")]
     [InlineData("<Target Name=\"Mode\"><PropertyGroup><SampleLoad>$(DesignTimeBuild)</SampleLoad></PropertyGroup></Target><Target Name=\"Trim\" AfterTargets=\"ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets\" DependsOnTargets=\"Mode\"><ItemGroup><Analyzer Remove=\"@(Analyzer)\" Condition=\"'$(SampleLoad)' == 'true'\" /></ItemGroup></Target>")]
     [InlineData("<Target Name=\"Map\" BeforeTargets=\"CoreCompile\"><MSBuild Projects=\"$(MSBuildThisFileDirectory)generate.proj\" Targets=\"CoverletGetPathMap\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"SampleMapped\" /></MSBuild></Target>")]
@@ -465,6 +468,7 @@ public class PackageBuildFilesCompleteness
     [Theory]
     [InlineData("Debug|Any CPU.ActiveCfg = Debug|Any CPU", "Debug|Any CPU.ActiveCfg = Release|Any CPU")]
     [InlineData("Debug|Any CPU", "Release|Any CPU")]
+    [InlineData("Debug|Any CPU = Debug|Any CPU", "Release|Any CPU = Release|Any CPU")]
     public async Task a_solution_that_builds_another_configuration_is_partial(string mapped, string changed)
     {
         using var project = await RestoredPackageProject.CreateAsync();
