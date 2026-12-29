@@ -34,7 +34,9 @@ Each project is evaluated twice with MSBuild: with the properties the load uses,
 real build of the solution uses. The two are compared: property values, item definitions, items and
 imports. What the SDK's own files do differently for a load is expected, so a property, item
 definition or import counts only when it comes from another file. Any difference in items counts. For
-a project with several target frameworks the outer evaluation and each framework are compared.
+a project with several target frameworks the outer evaluation and each framework are compared. A
+shared file that sets a default for a property is no difference when the other evaluation was given
+that same value.
 
 This compares results, so it needs no list of the properties that differ. It replaces the list of
 design-time and solution properties that this decision first used.
@@ -46,18 +48,21 @@ causes are therefore checked as well:
   the last restore, or the project does not import a build file the restore gave it;
 - a response file passes an option that can change the build. Options that only choose what is shown or
   how many processes run are accepted;
-- the solution cannot be read, or builds a project with another configuration or platform;
+- the solution cannot be read, builds a project with another configuration, or does not build every
+  project for one platform;
 - `Directory.Solution.props`, `Directory.Solution.targets`, or a `before.` or `after.` targets file
   beside the solution does more than show messages and set its own properties;
 - a project passes `Targets`, properties, a configuration or a platform to a referenced project. A
   `SetTargetFramework` that names only a target framework is accepted;
+- a project removes the configuration, the platform or a solution property from what a referenced
+  project is given;
 - a project has a build event;
 - a file of the project itself has a target that does more than show messages and set what nothing else
   reads, or that replaces an SDK target that is not empty;
 - a condition outside a target tests for a file in an output folder of the project, or its compiler
   items come from there;
-- a project copies a C# file to where a project compiles it, or into a project folder outside that
-  project's output.
+- a project copies a C# file to where a project compiles it, or into a project folder outside the
+  output of the project nearest to it.
 
 A cause keeps the workspace `Partial`, and the `workspace:input-set` detail names the file and the
 reason. Ordinary projects have none of them. The stricter rules below are not applied to every project,
@@ -65,7 +70,10 @@ because they reject any build step they do not know.
 
 A load also passes `Configuration` and `Platform`, as a solution build does. Without them, a
 `Directory.Build.props` that tests the configuration was loaded wrongly, because the SDK sets its
-default later.
+default later. The configuration is `Debug` unless the environment sets another. The platform is the
+one the solution gives its C# projects, for the solution platform that the environment selects or
+else the default one. A load gives every project the same platform, so a solution that mixes them is
+loaded as `AnyCPU` and is `Partial`.
 
 ### Projects with package build files: everything must be known
 
@@ -134,6 +142,8 @@ process agree on those, so the comparison cannot find them.
 
 - Options the user gives on the command line of the real build, such as `-p:Extra=true` or
   `-c Release`.
+- `Configuration` or `Platform` set only in the shell that sends a request. The shared daemon uses the
+  environment it was started with.
 - In a project without package build files, a condition that reads the environment, or a file outside
   the project's output folders.
 - An `Analyzer` item, reference or import that points at the output of another project.

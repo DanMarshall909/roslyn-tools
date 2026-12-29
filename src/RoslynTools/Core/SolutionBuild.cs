@@ -8,9 +8,11 @@ namespace RoslynTools.Core;
 /// <summary>Knows how a real build of a solution evaluates each of its projects.</summary>
 internal sealed class SolutionBuild
 {
-    /// <summary>The configuration and platform that a load uses when nothing else is asked for.</summary>
+    /// <summary>The configuration and platform that a load uses when neither the environment nor the solution selects another.</summary>
     internal const string DefaultConfiguration = "Debug";
     internal const string DefaultPlatform = "AnyCPU";
+
+    private const string CSharpProjectExtension = ".csproj";
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
@@ -25,17 +27,24 @@ internal sealed class SolutionBuild
     /// <summary>False when MSBuild cannot read the solution, so that nothing else here is known.</summary>
     internal bool IsReadable { get; private init; }
 
+    /// <summary>The platform that a load must use to see what a real build of the solution compiles.</summary>
+    internal string Platform { get; private set; } = DefaultPlatform;
+
     /// <summary>True when a real build gives a project another configuration or platform than a load does.</summary>
     internal bool ChangesConfiguration { get; private set; }
 
-    internal static SolutionBuild Read(string solutionPath, string configuration)
+    /// <summary>Reads what a real build gives each project of a solution.</summary>
+    /// <param name="solutionPath">The solution to read.</param>
+    /// <param name="configuration">The configuration a load uses.</param>
+    /// <param name="requestedPlatform">The solution platform that the environment selects, if any.</param>
+    internal static SolutionBuild Read(string solutionPath, string configuration, string? requestedPlatform)
     {
         var fullPath = Path.GetFullPath(solutionPath);
         try
         {
             var solution = SolutionFile.Parse(fullPath);
             var build = new SolutionBuild(fullPath) { IsReadable = true };
-            build.ReadConfigurations(solution, configuration);
+            build.ReadConfigurations(solution, configuration, requestedPlatform);
             return build;
         }
         catch (Exception exception) when (exception is InvalidProjectFileException
@@ -80,13 +89,16 @@ internal sealed class SolutionBuild
         return properties;
     }
 
-    private void ReadConfigurations(SolutionFile solution, string configuration)
+    private void ReadConfigurations(SolutionFile solution, string configuration, string? requestedPlatform)
     {
         // A real build uses the first configuration when the solution does not declare this one.
         var isDeclared = solution.SolutionConfigurations.Any(declared => Same(declared.ConfigurationName, configuration));
         var built = isDeclared ? configuration : solution.GetDefaultConfigurationName();
         ChangesConfiguration = !Same(built, configuration);
-        var platform = solution.GetDefaultPlatformName();
+        var platform = solution.SolutionConfigurations
+                           .Select(declared => declared.PlatformName)
+                           .FirstOrDefault(declared => Same(declared, requestedPlatform ?? ""))
+                       ?? solution.GetDefaultPlatformName();
         foreach (var project in solution.ProjectsInOrder)
         {
             var mapping = project.ProjectConfigurations
@@ -95,9 +107,18 @@ internal sealed class SolutionBuild
                 continue;
 
             _projects[Path.GetFullPath(project.AbsolutePath)] = mapping;
-            ChangesConfiguration |= !Same(mapping.ConfigurationName, configuration)
-                                    || !Same(mapping.PlatformName, DefaultPlatform);
         }
+
+        // A load gives every project the same platform, so it can follow the solution only when that does too.
+        var platforms = _projects
+            .Where(project => Same(Path.GetExtension(project.Key), CSharpProjectExtension))
+            .Select(project => project.Value.PlatformName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (platforms.Length == 1)
+            Platform = platforms[0];
+        ChangesConfiguration |= _projects.Values.Any(mapping =>
+            !Same(mapping.ConfigurationName, configuration) || !Same(mapping.PlatformName, Platform));
     }
 
     private static bool Same(string left, string right) => left.Equals(right, StringComparison.OrdinalIgnoreCase);

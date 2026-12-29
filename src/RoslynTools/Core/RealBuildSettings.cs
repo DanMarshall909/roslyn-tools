@@ -62,9 +62,13 @@ internal static class RealBuildSettings
         return option[0] is '-' or '/' && HarmlessOptions.Contains(name) && !option.Contains('"');
     }
 
-    /// <summary>True when a real build gives a referenced project other properties or targets than a load does.</summary>
+    /// <summary>
+    ///     True when a real build gives a referenced project other properties or targets than a load does,
+    ///     or keeps from it one that a solution build passes.
+    /// </summary>
     internal static bool BuildsReferencesDifferently(Project evaluated) => evaluated.GetItems("ProjectReference")
         .Any(item => ReferenceProperties.Any(name => item.GetMetadataValue(name).Length > 0)
+                     || RemovedReferenceProperties.Any(name => item.GetMetadataValue(name).Split(';').Any(IsPassedToProjects))
                      || !IsOnlyTargetFramework(item.GetMetadataValue("SetTargetFramework")));
 
     /// <summary>True when a reference keeps properties away from the referenced project.</summary>
@@ -108,12 +112,12 @@ internal static class RealBuildSettings
         }
     }
 
-    // A solution build passes only these properties on to the projects.
+    private static bool IsPassedToProjects(string property) =>
+        PassedToProjects.Contains(property.Trim()) || property.Contains("Solution", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsHarmless(XElement element) =>
         BuildFileInertness.HasName(element, "PropertyGroup")
-            ? element.Elements().All(property =>
-                !PassedToProjects.Contains(property.Name.LocalName)
-                && !property.Name.LocalName.Contains("Solution", StringComparison.OrdinalIgnoreCase))
+            ? element.Elements().All(property => !IsPassedToProjects(property.Name.LocalName))
             : BuildFileInertness.HasName(element, "Target") && element.Elements().All(BuildFileInertness.IsMessage);
 
     private static string? FindUpwards(string directory, string name)

@@ -18,7 +18,7 @@ internal sealed partial class BuildOutputUse
         : StringComparison.Ordinal;
 
     private static readonly string[] OutputProperties =
-        ["BaseIntermediateOutputPath", "IntermediateOutputPath", "BaseOutputPath", "OutputPath", "OutDir"];
+        ["BaseIntermediateOutputPath", "IntermediateOutputPath", "BaseOutputPath", "OutputPath", "OutDir", "ArtifactsPath"];
 
     private static readonly HashSet<string> CompilerItems = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -30,7 +30,9 @@ internal sealed partial class BuildOutputUse
     private readonly HashSet<string> _outputFolders = new(StringComparer.FromComparison(PathComparison));
 
     /// <summary>Records one real evaluation, and gives the first file in it that reads build output.</summary>
-    internal (string Path, string Reason)? Observe(Project evaluated, IEnumerable<ProjectRootElement> files)
+    /// <param name="evaluated">The project as a real build evaluates it.</param>
+    /// <param name="files">The build files that are not part of the SDK or written by the restore.</param>
+    internal (string Path, string Reason)? Observe(Project evaluated, IReadOnlyCollection<ProjectRootElement> files)
     {
         var projectFolder = Path.GetFullPath(evaluated.DirectoryPath);
         // An output folder that holds the project itself would make every source file look like output.
@@ -46,7 +48,12 @@ internal sealed partial class BuildOutputUse
         if (evaluated.GetPropertyValue("OutDir") is { Length: > 0 } outputFolder)
             _outputFolders.Add(Path.GetFullPath(outputFolder, projectFolder));
         foreach (var item in evaluated.Items.Where(IsCopiedSource))
-            _copiedSource.Add((Path.GetFullPath(item.Xml.ContainingProject.FullPath), DestinationOf(item, projectFolder)));
+        {
+            // The SDK adds the source files, and the project then says what to do with one.
+            var origin = files.Contains(item.Xml.ContainingProject) ? item.Xml.ContainingProject : evaluated.Xml;
+            _copiedSource.Add((Path.GetFullPath(origin.FullPath), DestinationOf(item, projectFolder)));
+        }
+
 
         return FindRead(evaluated, files, outputFolders);
     }
@@ -55,12 +62,19 @@ internal sealed partial class BuildOutputUse
     internal IEnumerable<string> FilesThatReplaceSource() => _copiedSource
         .Where(copy => _outputFolders
             .Select(folder => Path.GetFullPath(copy.Destination, folder))
-            .Any(destination => _projects.Any(project =>
-                project.Sources.Contains(destination)
-                || (IsWithin(destination, project.Folder)
-                    && !project.OutputFolders.Any(folder => IsWithin(destination, folder))))))
+            .Any(destination => _projects.Any(project => project.Sources.Contains(destination))
+                                || IsAmongSource(destination)))
         .Select(copy => copy.File)
         .Distinct();
+
+    // A project can hold the folders of others, so the nearest one says whether this is its output.
+    private bool IsAmongSource(string destination)
+    {
+        var nearest = _projects.Where(project => IsWithin(destination, project.Folder))
+            .GroupBy(project => project.Folder.Length)
+            .MaxBy(projects => projects.Key);
+        return nearest?.Any(project => project.OutputFolders.Any(folder => IsWithin(destination, folder))) == false;
+    }
 
     private static (string, string)? FindRead(
         Project evaluated, IEnumerable<ProjectRootElement> files, string[] outputFolders)

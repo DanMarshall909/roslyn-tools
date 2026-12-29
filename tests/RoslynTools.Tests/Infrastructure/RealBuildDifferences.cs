@@ -1,3 +1,4 @@
+using Microsoft.Build.Evaluation;
 using RoslynTools.Core;
 using Shouldly;
 
@@ -103,6 +104,76 @@ public class RealBuildDifferences
         loaded.Solution.Projects.Single().ParseOptions!.PreprocessorSymbolNames.ShouldContain("REAL_BUILD");
     }
 
+    [Fact]
+    public async Task the_platform_that_the_solution_gives_its_projects_is_loaded()
+    {
+        using var project = await CreateAsync();
+        await ReplaceAsync(project.SolutionPath,
+            "Debug|Any CPU.ActiveCfg = Debug|Any CPU", "Debug|Any CPU.ActiveCfg = Debug|x64");
+        await File.WriteAllTextAsync(Path.Combine(project.RootDir, "Directory.Build.props"),
+            "<Project><PropertyGroup Condition=\"'$(Platform)' == 'x64'\">" + Defines + "</PropertyGroup></Project>");
+
+        var loaded = await project.LoadAsync();
+
+        loaded.Completeness.State.ShouldBe(WorkspaceCompletenessState.Complete, InputSet(loaded).Detail);
+        loaded.Solution.Projects.Single().ParseOptions!.PreprocessorSymbolNames.ShouldContain("REAL_BUILD");
+    }
+
+    // MSBuild gives a project that the solution does not list no configuration.
+    [Fact]
+    public void a_default_that_sets_what_a_load_passes_is_no_difference()
+    {
+        using var files = new WorkspaceLoaderTestProject();
+        var path = Path.Combine(files.RootDir, "Lib.proj");
+        File.WriteAllText(path,
+            "<Project><PropertyGroup><Configuration Condition=\"'$(Configuration)' == ''\">Debug</Configuration></PropertyGroup></Project>");
+        using var collection = new ProjectCollection();
+        var real = collection.LoadProject(path, new Dictionary<string, string>(), null);
+
+        Differences("Debug").ShouldBeEmpty();
+        Differences("Release").ShouldNotBeEmpty();
+
+        IEnumerable<(string, string)> Differences(string configuration) => EvaluationComparison.Differences(
+            real,
+            collection.LoadProject(path, new Dictionary<string, string> { ["Configuration"] = configuration }, null),
+            _ => false);
+    }
+
+    [Theory]
+    [InlineData("Version=\"1.0.0\"", true)]
+    [InlineData("Version=\"2.0.0\"", false)]
+    public async Task a_package_declared_twice_must_match_the_restore(string version, bool same)
+    {
+        using var project = await CreateAsync(
+            $"<ItemGroup><PackageReference Include=\"Sample.Build\" {version} /></ItemGroup>");
+
+        var loaded = await project.LoadAsync();
+
+        if (same)
+            ShouldHaveNoDifference(loaded);
+        else
+            ShouldBePartialBecauseOf(loaded, project.ProjectPath);
+    }
+
+    [Theory]
+    [InlineData("GlobalPropertiesToRemove", "Configuration", true)]
+    [InlineData("UndefineProperties", "Flavor;Platform", true)]
+    [InlineData("GlobalPropertiesToRemove", "SolutionDir", true)]
+    [InlineData("GlobalPropertiesToRemove", "TargetFramework;RuntimeIdentifier", false)]
+    public async Task a_reference_is_partial_when_it_removes_what_a_solution_build_passes(
+        string metadata, string names, bool partial)
+    {
+        using var project = await CreateAsync(
+            $"<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" ReferenceOutputAssembly=\"false\" {metadata}=\"{names}\" /></ItemGroup>");
+
+        var loaded = await project.LoadAsync();
+
+        if (partial)
+            ShouldBePartialBecauseOf(loaded, project.ProjectPath);
+        else
+            ShouldHaveNoDifference(loaded);
+    }
+
     [Theory]
     [InlineData("<PropertyGroup><PostBuildEvent>generate</PostBuildEvent></PropertyGroup>")]
     [InlineData("<PropertyGroup><PreBuildEvent>generate</PreBuildEvent></PropertyGroup>")]
@@ -182,7 +253,6 @@ public class RealBuildDifferences
 
     [Theory]
     [InlineData("Debug|Any CPU.ActiveCfg = Debug|Any CPU", "Debug|Any CPU.ActiveCfg = Release|Any CPU")]
-    [InlineData("Debug|Any CPU.ActiveCfg = Debug|Any CPU", "Debug|Any CPU.ActiveCfg = Debug|x64")]
     [InlineData("Debug|Any CPU", "Release|Any CPU")]
     public async Task a_solution_that_builds_another_configuration_is_partial(string mapped, string changed)
     {
@@ -233,6 +303,34 @@ public class RealBuildDifferences
             ShouldBePartialBecauseOf(loaded, project.ProjectPath);
         else
             ShouldHaveNoDifference(loaded);
+    }
+
+    [Theory]
+    [InlineData("bin/", false)]
+    [InlineData("../out/", true)]
+    [InlineData("../lib/", true)]
+    [InlineData("../lib/generated/", true)]
+    [InlineData("../lib/bin/", false)]
+    public void a_nested_project_replaces_source_only_outside_every_output_folder(string outputFolder, bool replaces)
+    {
+        using var files = new WorkspaceLoaderTestProject();
+        using var collection = new ProjectCollection();
+        var use = new BuildOutputUse();
+        Observe("", "<PropertyGroup><OutDir>bin/</OutDir></PropertyGroup><ItemGroup><Compile Include=\"Marker.cs\" /></ItemGroup>");
+        Observe("lib", "<PropertyGroup><OutDir>bin/</OutDir></PropertyGroup><ItemGroup><Compile Include=\"Marker.cs\" /></ItemGroup>");
+        var tests = Observe("tests", $"<PropertyGroup><OutDir>{outputFolder}</OutDir></PropertyGroup>"
+                                     + "<ItemGroup><None Include=\"Sample.cs\" CopyToOutputDirectory=\"Always\" /></ItemGroup>");
+
+        use.FilesThatReplaceSource().ShouldBe(replaces ? [tests] : []);
+
+        string Observe(string folder, string content)
+        {
+            var path = Path.Combine(Directory.CreateDirectory(Path.Combine(files.RootDir, folder)).FullName, "Sample.proj");
+            File.WriteAllText(path, $"<Project>{content}</Project>");
+            var project = collection.LoadProject(path);
+            use.Observe(project, [project.Xml]);
+            return path;
+        }
     }
 
     [Theory]

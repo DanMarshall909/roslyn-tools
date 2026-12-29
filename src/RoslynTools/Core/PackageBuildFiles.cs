@@ -110,7 +110,8 @@ internal sealed class PackageBuildFiles
         if (RealBuildSettings.RemovesReferenceProperties(evaluated))
             _doubts.TryAdd(projectPath, "it keeps properties from a referenced project");
         var projectFiles = files.Where(file => Path.GetFullPath(file.FullPath) is var path
-                                               && !IsSdkFile(path) && !_generatedFiles.Contains(path));
+                                               && !IsSdkFile(path) && !_generatedFiles.Contains(path))
+            .ToArray();
         if (_buildOutput.Observe(evaluated, projectFiles) is { } use)
             _causes.TryAdd(use.Path, use.Reason);
         ObserveResponseFiles(evaluated.DirectoryPath);

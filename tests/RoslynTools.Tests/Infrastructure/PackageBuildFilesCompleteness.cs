@@ -748,7 +748,8 @@ public class PackageBuildFilesCompleteness
     [InlineData("<Project Path=\"App.csproj\"><Platform Solution=\"*|x64\" Project=\"x64\" /></Project>", false)]
     [InlineData("<Project Path=\"App.csproj\"><BuildType Solution=\"Debug|*\" Project=\"Release\" /></Project>", true)]
     [InlineData("<Project Path=\"App.csproj\"><BuildType Project=\"Release\" /></Project>", true)]
-    [InlineData("<Project Path=\"App.csproj\"><Platform Project=\"x64\" /></Project>", true)]
+    [InlineData("<Project Path=\"App.csproj\"><Platform Project=\"x64\" /></Project>", false)]
+    [InlineData("<Project Path=\"App.csproj\"><Platform Project=\"x64\" /></Project><Project Path=\"Lib.csproj\" />", true)]
     [InlineData("<Configurations><BuildType Name=\"Release\" /></Configurations><Project Path=\"App.csproj\" />", true)]
     [InlineData("<Configurations><BuildType Name=\"Release\" /><BuildType Name=\"Debug\" /></Configurations><Project Path=\"App.csproj\" />", false)]
     public void an_xml_solution_shows_whether_it_maps_the_debug_configuration(string content, bool maps)
@@ -757,7 +758,25 @@ public class PackageBuildFilesCompleteness
         var path = Path.Combine(files.RootDir, "Sample.slnx");
         File.WriteAllText(path, $"<Solution>{content}</Solution>");
 
-        SolutionBuild.Read(path, "Debug").ChangesConfiguration.ShouldBe(maps);
+        SolutionBuild.Read(path, "Debug", null).ChangesConfiguration.ShouldBe(maps);
+    }
+
+    [Theory]
+    [InlineData(null, "AnyCPU")]
+    [InlineData("x64", "x64")]
+    [InlineData("ARM64", "AnyCPU")]
+    public void a_load_uses_the_platform_that_the_environment_selects_in_the_solution(string? requested, string expected)
+    {
+        using var files = new WorkspaceLoaderTestProject();
+        var path = Path.Combine(files.RootDir, "Sample.slnx");
+        File.WriteAllText(path,
+            "<Solution><Configurations><Platform Name=\"Any CPU\" /><Platform Name=\"x64\" /></Configurations>"
+            + "<Project Path=\"App.csproj\"><Platform Solution=\"*|x64\" Project=\"x64\" /></Project></Solution>");
+
+        var build = SolutionBuild.Read(path, "Debug", requested);
+
+        build.Platform.ShouldBe(expected);
+        build.ChangesConfiguration.ShouldBeFalse();
     }
 
     [Fact]

@@ -13,8 +13,11 @@ internal static class EvaluationComparison
     internal static IEnumerable<(string Path, string Reason)> Differences(
         Project real, Project loaded, Func<string, bool> isSdkFile)
     {
-        foreach (var (property, _) in Changed(Assignments(real, isSdkFile), Assignments(loaded, isSdkFile)))
-            yield return (FileOf(property), $"a real build gives '{property.Name}' another value");
+        foreach (var (property, value) in Changed(Assignments(real, isSdkFile), Assignments(loaded, isSdkFile)))
+        {
+            if (!IsPassed(real, property.Name, value) && !IsPassed(loaded, property.Name, value))
+                yield return (FileOf(property), $"a real build gives '{property.Name}' another value");
+        }
 
         foreach (var (metadata, _) in Changed(Defaults(real, isSdkFile), Defaults(loaded, isSdkFile)))
             yield return (FileOf(metadata),
@@ -36,6 +39,11 @@ internal static class EvaluationComparison
                 $"a real build has other '{itemType}' items");
         }
     }
+
+    // One evaluation can set a default that the other was given from outside. The value is then the same.
+    private static bool IsPassed(Project project, string name, string value) =>
+        project.GlobalProperties.TryGetValue(name, out var passed)
+        && passed.Equals(value, StringComparison.OrdinalIgnoreCase);
 
     // Both evaluations share the parsed files, so the same element is the same object in both.
     private static HashSet<T> Changed<T>(HashSet<T> real, HashSet<T> loaded)
