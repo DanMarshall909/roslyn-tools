@@ -291,11 +291,16 @@ internal static class MsBuildBootstrap
             WorkingDirectory = startDirectory ?? Environment.CurrentDirectory,
             DiscoveryTypes = DiscoveryType.DotNetSdk
         };
-        return MSBuildLocator.QueryVisualStudioInstances(options)
-            .Where(i => i.DiscoveryType == DiscoveryType.DotNetSdk)
-            .OrderByDescending(i => i.Version)
-            .FirstOrDefault();
+        return SelectPreferredInstance(MSBuildLocator.QueryVisualStudioInstances(options));
     }
+
+    /// <summary>
+    ///     Takes the first .NET SDK and does not sort. MSBuildLocator lists the SDK that dotnet
+    ///     resolves for the directory, global.json included, before the rest, newest first. It
+    ///     leaves out an SDK that needs a newer runtime than this process has.
+    /// </summary>
+    internal static VisualStudioInstance? SelectPreferredInstance(IEnumerable<VisualStudioInstance> instances) =>
+        instances.FirstOrDefault(instance => instance.DiscoveryType == DiscoveryType.DotNetSdk);
 
     /// <summary>
     ///     MSBuildLocator calls the .NET host resolver, hostfxr, to find SDKs. On Windows it expects
