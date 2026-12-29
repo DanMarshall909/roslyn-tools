@@ -45,7 +45,7 @@ internal sealed class ReplaceWithConstantCommand : IRtCommand, IRefactorCommand
         };
         var reviewedOpt = new Option<string?>("--reviewed")
         {
-            Description = "The review token from the dry run; required to apply, and refused if the candidates changed since"
+            Description = "The review token from a dry run with the same options; required to apply, and refused if the candidates or the choices changed since"
         };
         var allowPartialOpt = new Option<bool>("--allow-partial")
         {

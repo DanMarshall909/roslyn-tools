@@ -74,8 +74,10 @@ internal sealed class ReplaceWithConstantOperation
                 var loadFailures = await LoadFailuresAsync(workspace, solution, cancellationToken);
                 if (!request.DryRun && !string.Equals(request.Reviewed, prepared.ReviewToken, StringComparison.OrdinalIgnoreCase))
                 {
+                    // The token this apply would need is left out: it would let the apply go ahead
+                    // without anyone reading the dry run it stands for.
                     return Invalid(
-                        $"The candidates changed since the review (token {prepared.ReviewToken}, reviewed {request.Reviewed}). Run the dry run again and review it.");
+                        $"This apply is not what was reviewed with token {request.Reviewed}: the candidates changed since, or --constant, --path, --include or --exclude differ from that dry run. Run the dry run again with the options you mean to apply, review it, and apply with its token.");
                 }
 
                 if (!request.DryRun && loadFailures.Count > 0 && !request.AllowPartial)
@@ -151,12 +153,12 @@ internal static class ReplaceWithConstantCommandDefinition
         "refactor",
         Aliases: ["rwc"],
         WhenToUse:
-        "Use this instead of manual Edit when an existing const string should replace the literals that repeat its value across the solution or under a path. The same text does not always mean the same thing, so the dry run lists every candidate with an id and a review token: review it, keep the right ones with --include or drop the wrong ones with --exclude (ids, or a file or folder), then apply with --reviewed <token>. Apply refuses if the code changed since the review.",
+        "Use this instead of manual Edit when an existing const string should replace the literals that repeat its value across the solution or under a path. The same text does not always mean the same thing, so the dry run lists every candidate with an id and a review token: review it, keep the right ones with --include or drop the wrong ones with --exclude (ids, or a file or folder), then run the dry run once more with those choices and apply the same command with --reviewed <token>. Apply refuses if the candidates or the choices changed since the review.",
         Examples:
         [
             "rt refactor replace-with-constant --constant Sample.WordXml.ParagraphProperties --solution App.slnx",
             "rt refactor rwc --constant Sample.Status.Submitted --path src/Orders --exclude \"src/Orders/Legacy.cs:Legacy.Read#1\" --solution App.slnx",
-            "rt refactor replace-with-constant --constant Sample.Status.Submitted --reviewed 3f9c0a1b2c3d4e5f --dry-run false --solution App.slnx"
+            "rt refactor rwc --constant Sample.Status.Submitted --path src/Orders --exclude \"src/Orders/Legacy.cs:Legacy.Read#1\" --reviewed 3f9c0a1b2c3d4e5f --dry-run false --solution App.slnx"
         ]);
 
     internal static ApplicationCommandDefinition Definition { get; } = new(

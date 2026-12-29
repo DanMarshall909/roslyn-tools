@@ -161,10 +161,180 @@ public sealed class ReplaceWithConstant
 
             ErrorMessage(await operation.ExecuteAsync(new ReplaceWithConstantRequest(Constant, DryRun: false)))
                 .ShouldContain("needs --reviewed", Case.Sensitive);
-            ErrorMessage(await operation.ExecuteAsync(
-                    new ReplaceWithConstantRequest(Constant, Reviewed: StaleToken, DryRun: false)))
-                .ShouldContain("changed since the review", Case.Sensitive);
+            var current = (await DryRunAsync(workspace, solution, new ReplaceWithConstantRequest(Constant))).ReviewToken;
+            var refusal = ErrorMessage(await operation.ExecuteAsync(
+                new ReplaceWithConstantRequest(Constant, Reviewed: StaleToken, DryRun: false)));
+            refusal.ShouldContain("not what was reviewed", Case.Sensitive);
+            refusal.ShouldNotContain(current, Case.Insensitive, "a refusal that gives the valid token invites applying without a review");
             writer.NewSolution.ShouldBeNull();
+        }
+    }
+
+    [Fact]
+    public async Task applying_other_choices_than_the_reviewed_ones_is_refused()
+    {
+        using var project = Fixture();
+        var (workspace, solution) = project.Build();
+        using (workspace)
+        {
+            var all = await DryRunAsync(workspace, solution, new ReplaceWithConstantRequest(Constant));
+            var first = all.Replaced.Single(s => s.MemberName == "First").Id;
+            var second = all.Replaced.Single(s => s.MemberName == "Second").Id;
+            var onlyFirst = (await DryRunAsync(workspace, solution,
+                new ReplaceWithConstantRequest(Constant, Includes: [first]))).ReviewToken;
+            var withoutSecond = (await DryRunAsync(workspace, solution,
+                new ReplaceWithConstantRequest(Constant, Excludes: [second]))).ReviewToken;
+            var same = all.Replaced.Single(s => s.MemberName == "Same").Id;
+            (await DryRunAsync(workspace, solution, new ReplaceWithConstantRequest(Constant, Excludes: [second, same])))
+                .ReviewToken.ShouldBe(onlyFirst, "an exclude list that leaves the same literals is the same review");
+            var writer = new CapturingSolutionChangeWriter();
+            var operation = Operation(workspace, solution, writer);
+
+            // Dropping an --include or --exclude between the review and the apply would write
+            // literals the reviewer ruled out.
+            ErrorMessage(await operation.ExecuteAsync(
+                    new ReplaceWithConstantRequest(Constant, Reviewed: onlyFirst, DryRun: false)))
+                .ShouldContain("not what was reviewed", Case.Sensitive);
+            ErrorMessage(await operation.ExecuteAsync(
+                    new ReplaceWithConstantRequest(Constant, Reviewed: withoutSecond, DryRun: false)))
+                .ShouldContain("not what was reviewed", Case.Sensitive);
+            writer.NewSolution.ShouldBeNull();
+
+            (await operation.ExecuteAsync(new ReplaceWithConstantRequest(
+                    Constant, Includes: [first], Reviewed: onlyFirst, DryRun: false)))
+                .Unwrap().Value!.Replaced.ShouldHaveSingleItem().Id.ShouldBe(first);
+        }
+    }
+
+    [Fact]
+    public async Task an_excluded_folder_leaves_every_literal_under_it_alone()
+    {
+        using var project = Fixture();
+        var (workspace, solution) = project.Build();
+        using (workspace)
+        {
+            // The full path, so that a folder called App above the checkout cannot match.
+            var result = await DryRunAsync(workspace, solution, new ReplaceWithConstantRequest(
+                Constant, Excludes: [Path.Combine(project.Directory, "App")]));
+
+            result.Replaced.ShouldHaveSingleItem().MemberName.ShouldBe("Same");
+            result.Skipped.Where(s => s.Reason == ConstantReplacementService.ExcludedReason)
+                .Select(s => s.Line).ShouldBe([7, 8], ignoreOrder: true);
+        }
+    }
+
+    [Fact]
+    public async Task a_file_the_replacement_would_break_in_another_project_is_skipped()
+    {
+        // App may read Lib's internals and App2 may not, and both compile Reader.cs.
+        var builder = new AdhocProjectBuilder("Lib").AddSource("Tags.cs", """
+                                                                         [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("App")]
+
+                                                                         namespace Lib;
+
+                                                                         internal static class Tags
+                                                                         {
+                                                                             public const string Row = "tr";
+                                                                         }
+                                                                         """);
+        builder.AddProject("App").ReferenceProject("Lib").AddSource("Reader.cs", """
+                                                                                namespace App;
+
+                                                                                public class Reader
+                                                                                {
+                                                                                    public string Row() => "tr";
+                                                                                }
+                                                                                """);
+        builder.AddProject("App2").ReferenceProject("Lib").AddSource("Placeholder.cs", "namespace App2;\n");
+        using var project = builder;
+        var (workspace, solution) = project.Build();
+        using (workspace)
+        {
+            solution = await WithSameFileAsync(solution, "Reader.cs", "App2");
+
+            var result = await DryRunAsync(workspace, solution, new ReplaceWithConstantRequest("Lib.Tags.Row"));
+
+            result.Replaced.ShouldBeEmpty();
+            result.Skipped.ShouldHaveSingleItem().Reason.ShouldBe(ConstantReplacementService.DoesNotCompileReason);
+        }
+    }
+
+    [Fact]
+    public async Task an_exclude_by_line_number_is_refused()
+    {
+        using var project = Fixture();
+        var (workspace, solution) = project.Build();
+        using (workspace)
+        {
+            // The earlier form. Read as a path it matches nothing, and the literal would be replaced.
+            var result = await Operation(workspace, solution, new CapturingSolutionChangeWriter())
+                .ExecuteAsync(new ReplaceWithConstantRequest(Constant, Excludes: ["App/Reader.cs:7"]));
+
+            ErrorMessage(result).ShouldContain("not a line number", Case.Sensitive);
+        }
+    }
+
+    [Fact]
+    public async Task projects_built_for_two_frameworks_and_those_that_reference_either_are_replaced()
+    {
+        // A project built for two frameworks loads as two projects that hold the same files.
+        using var project = Fixture();
+        project.AddProject("Lib(net10.0)").AddSource("Placeholder.cs", "namespace Lib.Placeholder;\n");
+        project.AddProject("App(net10.0)").ReferenceProject("Lib(net10.0)")
+            .AddSource("Placeholder.cs", "namespace App.Placeholder;\n");
+        project.AddProject("Tool").ReferenceProject("Lib(net10.0)").AddSource("Tool.cs", """
+                                                                                         namespace Tool;
+
+                                                                                         public class Runner
+                                                                                         {
+                                                                                             public string Tag() => "pPr";
+                                                                                         }
+                                                                                         """);
+        var (workspace, solution) = project.Build();
+        using (workspace)
+        {
+            solution = await WithSameFileAsync(solution, "WordXml.cs", "Lib(net10.0)");
+            solution = await WithSameFileAsync(solution, "Reader.cs", "App(net10.0)");
+            var writer = new CapturingSolutionChangeWriter();
+
+            var result = (await ApplyAsync(workspace, solution, writer, new ReplaceWithConstantRequest(Constant))).Value!;
+
+            result.Replaced.Select(s => s.MemberName).ShouldBe(["Same", "First", "Second", "Tag"], ignoreOrder: true);
+            result.Skipped.ShouldHaveSingleItem().Reason.ShouldBe(ConstantReplacementService.ConstDeclarationReason);
+            writer.NewSolution!.GetChanges(solution).GetProjectChanges()
+                .SelectMany(p => p.GetChangedDocuments())
+                .Count().ShouldBe(3, "each file on disk is written once, whichever framework's project holds it");
+        }
+    }
+
+    [Fact]
+    public async Task a_constant_with_another_value_in_another_project_is_refused()
+    {
+        using var project = Fixture();
+        project.AddProject("LibCopy").AddSource("WordXml.cs", WordXmlSource.Replace("\"pPr\"", "\"rPr\"", StringComparison.Ordinal));
+        var (workspace, solution) = project.Build();
+        using (workspace)
+        {
+            var result = await Operation(workspace, solution, new CapturingSolutionChangeWriter())
+                .ExecuteAsync(new ReplaceWithConstantRequest(Constant));
+
+            ErrorMessage(result).ShouldContain("does not have the same value", Case.Sensitive);
+        }
+    }
+
+    [Fact]
+    public async Task a_constant_that_is_not_const_in_another_project_is_refused()
+    {
+        using var project = Fixture();
+        project.AddProject("LibCopy").AddSource("WordXml.cs", WordXmlSource.Replace(
+            "public const string ParagraphProperties", "public static string ParagraphProperties", StringComparison.Ordinal));
+        var (workspace, solution) = project.Build();
+        using (workspace)
+        {
+            var result = await Operation(workspace, solution, new CapturingSolutionChangeWriter())
+                .ExecuteAsync(new ReplaceWithConstantRequest(Constant));
+
+            ErrorMessage(result).ShouldContain("is not a const string", Case.Sensitive);
         }
     }
 
@@ -397,6 +567,15 @@ public sealed class ReplaceWithConstant
         builder.AddProject("App").ReferenceProject("Lib").AddSource("Reader.cs", ReaderSource);
         builder.AddProject("Unrelated").AddSource("Elsewhere.cs", UnrelatedSource);
         return builder;
+    }
+
+    /// <summary>Makes another project compile a file that is already in the solution, at the same path.</summary>
+    private static async Task<Solution> WithSameFileAsync(Solution solution, string fileName, string projectName)
+    {
+        var file = solution.Projects.SelectMany(p => p.Documents).Single(d => d.Name == fileName);
+        var project = solution.Projects.Single(p => p.Name == projectName);
+        return solution.AddDocument(
+            DocumentId.CreateNewId(project.Id), fileName, await file.GetTextAsync(), filePath: file.FilePath);
     }
 
     private static async Task<ReplaceWithConstantResult> DryRunAsync(

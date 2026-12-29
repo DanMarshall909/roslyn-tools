@@ -51,7 +51,8 @@ internal sealed record ConstantReplacementScope(
 /// Replaces string literals across a solution with an existing <c>const string</c> of the same value.
 /// A literal with the same text does not always mean the same thing, so every candidate is listed with a
 /// stable id for review, and the reviewer includes or excludes candidates by id. The review token is a
-/// hash of the candidates, so an apply can refuse when the code changed after the review.
+/// hash of the candidates and of which ones are replaced, so an apply can refuse when the candidates or
+/// the choices changed after the review.
 /// </summary>
 [SuppressMessage("Performance", "CA1822:Mark members as static",
     Justification = "Resolved from dependency injection like the other IRtService services.")]
@@ -76,15 +77,19 @@ internal sealed class ConstantReplacementService : IRtService
         ConstantReplacementScope scope,
         CancellationToken cancellationToken = default)
     {
-        var (field, owner) = await FindConstantAsync(solution, constant, cancellationToken);
+        var (field, owners) = await FindConstantAsync(solution, constant, cancellationToken);
         var value = (string)field.ConstantValue!;
         var fieldId = field.GetDocumentationCommentId()!;
+        var displayName = field.ContainingType.ToDisplayString() + "." + field.Name;
         var qualifiedName = field.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + field.Name;
         var rtIgnore = RtIgnore.ForSolution(solution);
         var solutionDirectory = Path.GetDirectoryName(solution.FilePath);
-        var dependents = solution.GetProjectDependencyGraph()
-            .GetProjectsThatTransitivelyDependOnThisProject(owner.Id)
-            .Append(owner.Id)
+
+        // A project built for several frameworks loads as one project per framework, each declaring
+        // the constant. All of them, and everything that references any of them, can see it.
+        var graph = solution.GetProjectDependencyGraph();
+        var dependents = owners
+            .SelectMany(o => graph.GetProjectsThatTransitivelyDependOnThisProject(o.Id).Append(o.Id))
             .ToHashSet();
 
         var files = solution.Projects
@@ -152,7 +157,6 @@ internal sealed class ConstantReplacementService : IRtService
             }
         }
 
-        var reviewToken = ReviewToken(constant, value, candidates);
         var chosen = Choose(candidates, scope);
         var replaced = new List<ConstantReplacementSite>();
         var skipped = chosen.Where(c => c.Reason is not null).Select(c => c.Candidate.ToSkip(c.Reason!)).ToList();
@@ -188,9 +192,9 @@ internal sealed class ConstantReplacementService : IRtService
 
         return new PreparedConstantReplacement(
             updated,
-            field.ContainingType.ToDisplayString() + "." + field.Name,
+            displayName,
             value,
-            reviewToken,
+            ReviewToken(displayName, value, candidates, replaced),
             replaced,
             skipped.OrderBy(s => s.File, StringComparer.Ordinal).ThenBy(s => s.Line).ToList());
     }
@@ -259,6 +263,14 @@ internal sealed class ConstantReplacementService : IRtService
         IReadOnlyList<Candidate> candidates,
         ConstantReplacementScope scope)
     {
+        var lines = scope.Excludes.Where(IsFileAndLine).ToList();
+        if (lines.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "--exclude takes a candidate id from a dry run, or a file or folder, not a line number: "
+                + string.Join(", ", lines.Select(l => $"'{l}'")) + ".");
+        }
+
         var ids = candidates.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
         var unknown = scope.Includes.Concat(scope.Excludes.Where(IsCandidateId))
             .Where(id => !ids.Contains(id))
@@ -284,16 +296,39 @@ internal sealed class ConstantReplacementService : IRtService
 
     private static bool IsCandidateId(string text) => text.Contains(IdOrdinalSeparator, StringComparison.Ordinal);
 
-    /// <summary>
-    /// A short hash of every candidate's id and line text, taken before the reviewer's choices, so the
-    /// same token serves any include or exclude list and changes when the code under review changes.
-    /// </summary>
-    private static string ReviewToken(string constant, string value, IEnumerable<Candidate> candidates)
+    /// <summary>The earlier <c>file:line</c> form. Read as a path it would match nothing and exclude nothing.</summary>
+    private static bool IsFileAndLine(string text)
     {
+        var colon = text.LastIndexOf(':');
+        return colon > 0
+            && colon < text.Length - 1
+            && !IsCandidateId(text)
+            && text.AsSpan(colon + 1).IndexOfAnyExceptInRange('0', '9') < 0;
+    }
+
+    /// <summary>
+    /// A short hash of every candidate's id and line text, and of what is done with it: replaced by the
+    /// short name, replaced by the full name, or left. It changes when a candidate's line changes, when
+    /// a candidate appears or goes, and when the choices do, so an apply writes the literals the dry run
+    /// listed and no others. Why a literal is left alone is not hashed: an include list and an exclude
+    /// list that pick the same replacements among the same candidates give the same token.
+    /// </summary>
+    private static string ReviewToken(
+        string constant,
+        string value,
+        IEnumerable<Candidate> candidates,
+        IEnumerable<ConstantReplacementSite> replaced)
+    {
+        var outcomes = replaced.ToDictionary(
+            r => r.Id,
+            r => r.FullyQualified ? "replace in full" : "replace",
+            StringComparer.Ordinal);
         var builder = new StringBuilder().Append(constant).Append('\n').Append(value).Append('\n');
         foreach (var candidate in candidates.OrderBy(c => c.Id, StringComparer.Ordinal))
         {
-            builder.Append(candidate.Id).Append('\t').Append(candidate.Text).Append('\n');
+            builder.Append(candidate.Id).Append('\t')
+                .Append(outcomes.GetValueOrDefault(candidate.Id, "leave")).Append('\t')
+                .Append(candidate.Text).Append('\n');
         }
 
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())))[..ReviewTokenLength]
@@ -322,13 +357,17 @@ internal sealed class ConstantReplacementService : IRtService
         return path.Replace('\\', '/');
     }
 
-    private static async Task<(IFieldSymbol Field, Project Owner)> FindConstantAsync(
+    /// <summary>
+    /// The constant, and every project that declares it: one per target framework for a project built
+    /// for several, and each project that compiles a shared source file.
+    /// </summary>
+    private static async Task<(IFieldSymbol Field, IReadOnlyList<Project> Owners)> FindConstantAsync(
         Solution solution,
         string constant,
         CancellationToken cancellationToken)
     {
         var name = constant[(constant.LastIndexOf('.') + 1)..];
-        var matches = new Dictionary<string, (IFieldSymbol Field, Project Owner)>(StringComparer.Ordinal);
+        var matches = new Dictionary<string, List<(IFieldSymbol Field, Project Owner)>>(StringComparer.Ordinal);
 
         foreach (var project in solution.Projects.Where(p => p.Language == LanguageNames.CSharp))
         {
@@ -344,7 +383,13 @@ internal sealed class ConstantReplacementService : IRtService
                 if (field.Locations.Any(l => l.IsInSource)
                     && (full == constant || full.EndsWith("." + constant, StringComparison.Ordinal)))
                 {
-                    matches.TryAdd(field.GetDocumentationCommentId()!, (field, project));
+                    var id = field.GetDocumentationCommentId()!;
+                    if (!matches.TryGetValue(id, out var declared))
+                    {
+                        matches[id] = declared = [];
+                    }
+
+                    declared.Add((field, project));
                 }
             }
         }
@@ -358,17 +403,29 @@ internal sealed class ConstantReplacementService : IRtService
         {
             throw new InvalidOperationException(
                 $"'{constant}' names more than one field: "
-                + string.Join(", ", matches.Values.Select(m => m.Field.ContainingType.ToDisplayString() + "." + m.Field.Name))
+                + string.Join(", ", matches.Values.Select(m => m[0].Field.ContainingType.ToDisplayString() + "." + m[0].Field.Name))
                 + ". Give the fully qualified name.");
         }
 
-        var (found, owner) = matches.Values.Single();
-        if (!found.IsConst || found.Type.SpecialType != SpecialType.System_String || found.ConstantValue is not string)
+        var declarations = matches.Values.Single();
+        if (declarations.Any(d => !d.Field.IsConst
+                || d.Field.Type.SpecialType != SpecialType.System_String
+                || d.Field.ConstantValue is not string))
         {
             throw new InvalidOperationException($"'{constant}' is not a const string.");
         }
 
-        return (found, owner);
+        var found = declarations[0].Field;
+        var value = (string)found.ConstantValue!;
+        if (declarations.Any(d => (string)d.Field.ConstantValue! != value))
+        {
+            throw new InvalidOperationException(
+                $"'{constant}' does not have the same value in every project that declares it ("
+                + string.Join(", ", declarations.Select(d => d.Owner.Name))
+                + "), so one literal cannot stand for it everywhere.");
+        }
+
+        return (found, declarations.Select(d => d.Owner).ToList());
     }
 
     private static bool IsDeclarationOf(IFieldSymbol field, SyntaxNode literal) =>
