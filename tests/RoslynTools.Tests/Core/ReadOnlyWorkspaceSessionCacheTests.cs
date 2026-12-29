@@ -917,6 +917,101 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
         result.Reusable.ShouldBeFalse();
     }
 
+    [Theory]
+    [InlineData("""
+        <Target Name="DispatchToInnerBuildsWithVSTestTarget" Returns="@(InnerOutput)">
+          <MSBuild Projects="$(MSBuildProjectFile)" Condition="'$(TargetFrameworks)' != '' " Targets="$(InnerVSTestTargets)" Properties="TargetFramework=%(_TargetFramework.Identity);VSTestNoBuild=true" ContinueOnError="ErrorAndContinue" />
+        </Target>
+        """)]
+    [InlineData("""
+        <Target Name="_GetTestsProject" DependsOnTargets="_ComputeTargetFrameworkItems">
+          <CallTarget Condition="$(IsTestProject) == 'true' OR '$(IsTestingPlatformApplication)' == 'true'" Targets="Build" />
+          <CallTarget Targets="DispatchToInnerBuildsWithTestProjectTarget" />
+        </Target>
+        """)]
+    [InlineData("""
+        <Target Name="_MTPBuild">
+          <MSBuild Projects="$(MSBuildProjectFullPath)" />
+        </Target>
+        """)]
+    public async Task the_cross_targeting_test_hook_of_each_supported_sdk_is_reusable(string sdkTargets) =>
+        (await CaptureWithCrossTargetingHookAsync(sdkTargets)).Reusable.ShouldBeTrue();
+
+    [Fact]
+    public async Task the_test_project_task_of_the_dotnet_9_sdk_is_reusable()
+    {
+        const string sdkHook = """
+            <UsingTask TaskName="GetTestsProject" AssemblyFile="$(MicrosoftNETBuildTasksDirectory)Microsoft.NET.Build.Tasks.dll" />
+            <Target Name="_GetTestsProject" Condition=" $(IsTestProject) == 'true' OR '$(IsTestingPlatformApplication)' == 'true' ">
+              <GetTestsProject TargetPath="$(TargetPath)" GetTestsProjectPipeName="$(GetTestsProjectPipeName)" ProjectFullPath="$(MSBuildProjectFullPath)" />
+            </Target>
+            """;
+
+        (await CaptureWithImportAfterHookAsync(sdkHook)).Reusable.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("<UsingTask TaskName=\"GetTestsProject\" AssemblyFile=\"/external/Tasks.dll\" />")]
+    [InlineData("<UsingTask TaskName=\"Injected\" AssemblyFile=\"$(MicrosoftNETBuildTasksDirectory)Microsoft.NET.Build.Tasks.dll\" />")]
+    [InlineData("<Target Name=\"Injected\"><GetTestsProject /></Target>")]
+    [InlineData("<Target Name=\"_GetTestsProject\" BeforeTargets=\"CoreCompile\"><GetTestsProject /></Target>")]
+    public async Task an_altered_test_project_task_is_not_claimed_reusable(string alteredHook) =>
+        (await CaptureWithImportAfterHookAsync(alteredHook)).Reusable.ShouldBeFalse();
+
+    [Theory]
+    [InlineData("<Target Name=\"DispatchToInnerBuildsWithVSTestTarget\"><MSBuild Projects=\"Injected.csproj\" /></Target>")]
+    [InlineData("<Target Name=\"_GetTestsProject\" DependsOnTargets=\"Injected\"><CallTarget Targets=\"Build\" /></Target>")]
+    [InlineData("<Target Name=\"_GetTestsProject\" BeforeTargets=\"CoreCompile\" DependsOnTargets=\"_ComputeTargetFrameworkItems\"><CallTarget Targets=\"Build\" /></Target>")]
+    [InlineData("<Target Name=\"_GetTestsProject\"><Exec Command=\"injected\" /></Target>")]
+    [InlineData("<Target Name=\"Injected\" DependsOnTargets=\"_ComputeTargetFrameworkItems\"><CallTarget Targets=\"Build\" /></Target>")]
+    public async Task an_altered_cross_targeting_test_hook_is_not_claimed_reusable(string alteredTargets) =>
+        (await CaptureWithCrossTargetingHookAsync(alteredTargets)).Reusable.ShouldBeFalse();
+
+    private static Task<WorkspaceInputFingerprintResult> CaptureWithCrossTargetingHookAsync(string content) =>
+        CaptureWithSystemHookAsync(
+            "Microsoft.Common.CrossTargeting.targets",
+            "Microsoft.TestPlatform.CrossTargeting.targets",
+            content);
+
+    private static Task<WorkspaceInputFingerprintResult> CaptureWithImportAfterHookAsync(string content) =>
+        CaptureWithSystemHookAsync(
+            "Microsoft.Common.targets",
+            "Microsoft.TestPlatform.ImportAfter.targets",
+            content);
+
+    private static async Task<WorkspaceInputFingerprintResult> CaptureWithSystemHookAsync(
+        string family,
+        string fileName,
+        string content)
+    {
+        using var root = new TemporaryDirectory();
+        using var userExtensions = new TemporaryDirectory();
+        using var systemExtensions = new TemporaryDirectory();
+        var solutionPath = System.IO.Path.Combine(root.Path, "App.slnx");
+        File.WriteAllText(solutionPath, "<Solution><Project Path=\"App.csproj\" /></Solution>");
+        File.WriteAllText(System.IO.Path.Combine(root.Path, "App.csproj"), "<Project />");
+        var hookDirectory = Directory.CreateDirectory(System.IO.Path.Combine(
+            systemExtensions.Path,
+            "Current",
+            family,
+            "ImportAfter"));
+        File.WriteAllText(
+            System.IO.Path.Combine(hookDirectory.FullName, fileName),
+            $"<Project>{content}</Project>");
+        var variables = new Dictionary<string, string?>
+        {
+            ["MSBuildToolsVersion"] = "Current",
+            ["MSBuildUserExtensionsPath"] = userExtensions.Path,
+            ["MSBuildExtensionsPath"] = systemExtensions.Path
+        };
+        var fingerprint = (IWorkspaceInputFingerprint)new WorkspaceInputFingerprint(
+            new StubEnvironmentIdentity(),
+            name => variables.GetValueOrDefault(name));
+        var identity = new TrustedWorkspaceIdentity(solutionPath, "repository", root.Path);
+
+        return await fingerprint.CaptureAsync(identity, solution: null, CancellationToken.None);
+    }
+
     [Fact]
     public async Task unknown_sdk_declaration_is_not_claimed_reusable()
     {
