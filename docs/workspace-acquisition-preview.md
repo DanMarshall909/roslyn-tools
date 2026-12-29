@@ -22,9 +22,15 @@ requested solution was fully acquired.
   immutable receipt is attached.
 - Immutable receipts bind evidence to the exact Roslyn solution snapshot and source
   fingerprint. Duplicate, undeclared, missing, or mismatching outcomes fail closed.
+- One difference is accepted: an analyzer that the .NET SDK supplies may be loaded from another
+  SDK version in the same .NET installation. The outcome detail names both versions.
 - Whole-input fingerprints bracket both manifest discovery and Roslyn loading. Stable membership
   and snapshot agreement are mandatory, so new default-glob files or build configuration that
   appears in either window cannot inherit earlier `Complete` evidence.
+- Build files that packages add no longer make a workspace `Partial` by themselves. They must be
+  present, unchanged and known not to affect what is compiled; otherwise the outcome detail names
+  the file and the reason. Such a workspace is still never cached. See
+  [ADR-0111](adr/0111-package-build-files-and-completeness.md).
 - Closed manifests are cross-checked against observed contexts, documents, and references;
   required stages need affirmative completion or an explicitly valid exclusion. Physical
   source, import, analyzer, and metadata-reference changes invalidate the receipt.

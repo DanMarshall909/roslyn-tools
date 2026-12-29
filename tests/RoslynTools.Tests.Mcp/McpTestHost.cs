@@ -85,7 +85,7 @@ internal static class McpTestHost
 
     private sealed class UnavailableDaemonLauncher : IDaemonLauncher
     {
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default)
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default)
         {
             return Task.FromResult(false);
         }

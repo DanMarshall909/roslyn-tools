@@ -6,6 +6,10 @@ namespace RoslynTools.Configuration;
 
 internal static class HostConfigurationEnvironment
 {
+    /// <summary>
+    ///     "0" or "false" opts out of the shared daemon, and "1" or "true" overrides a file that
+    ///     does. The name is kept from when the daemon was an opt-in experiment.
+    /// </summary>
     internal const string DaemonEnabled = "RT_DAEMON_EXPERIMENT";
     internal const string DaemonAutoStart = "RT_DAEMON_AUTO_START";
     internal const string DaemonIdleTimeoutSeconds = "RT_DAEMON_IDLE_TIMEOUT_SECONDS";
@@ -21,6 +25,12 @@ internal sealed record HostConfigurationFileState(
     bool IsValid,
     string? Error = null);
 
+/// <summary>
+///     Daemon settings after every layer is applied. The daemon is enabled by default because it
+///     is what keeps one loaded workspace per user: opting out, with <c>daemon.enabled</c> false
+///     or <c>RT_DAEMON_EXPERIMENT=0</c>, also gives up that single-instance guarantee, and each rt
+///     process then loads a workspace of its own.
+/// </summary>
 internal sealed record EffectiveDaemonConfiguration(
     bool Enabled,
     string EnabledSource,
@@ -56,7 +66,7 @@ internal sealed record EffectiveHostConfiguration(
 {
     internal static EffectiveHostConfiguration Default { get; } = new(
         new EffectiveDaemonConfiguration(
-            Enabled: false,
+            Enabled: HostConfigurationLoader.DaemonEnabledByDefault,
             EnabledSource: HostConfigurationLoader.DefaultSource,
             AutoStart: true,
             AutoStartSource: HostConfigurationLoader.DefaultSource,
@@ -92,6 +102,7 @@ internal sealed class HostConfigurationLoader(
     Func<string, bool>? isGitMarker = null)
 {
     internal const string DefaultSource = "default";
+    internal const bool DaemonEnabledByDefault = true;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = false,
@@ -155,7 +166,7 @@ internal sealed class HostConfigurationLoader(
         HostConfigurationDocument? global,
         HostConfigurationDocument? repository)
     {
-        var enabled = false;
+        var enabled = DaemonEnabledByDefault;
         var enabledSource = DefaultSource;
         var autoStart = true;
         var autoStartSource = DefaultSource;

@@ -262,7 +262,7 @@ internal sealed class DoctorOperation(
         .Concat(diagnostics)
         .ToArray();
 
-    private static string[] DiscoverCandidates(string root, string? solution)
+    internal static string[] DiscoverCandidates(string root, string? solution)
     {
         if (!string.IsNullOrWhiteSpace(solution))
         {

@@ -10,6 +10,14 @@ namespace RoslynTools.Daemon.Rpc;
 /// <summary>Executes one typed daemon request and maps its terminal response to CLI output.</summary>
 internal static class DaemonCommandExecutor
 {
+    // Repository trust given on the command line does not count: the client sends it with the
+    // request and the daemon honours it for that request alone.
+    private static bool MustRunInThisProcess =>
+        IWorkspaceSessionFactory.HasAmbientOverride
+        || DaemonRuntime.IsDisabled
+        // The loader prints these warnings as it goes, and only this process has the user's terminal.
+        || RtContext.ShowWorkspaceWarnings;
+
     internal static async Task<Result<TResponse, RtError>> ExecuteTypedAsync<TRequest, TResponse>(
         DaemonRpcRecoveryCoordinator recovery,
         CommandApplicationPort<TRequest, TResponse> port,
@@ -19,15 +27,14 @@ internal static class DaemonCommandExecutor
         where TResponse : class
     {
         var invocationDirectory = Directory.GetCurrentDirectory();
+        request = SelectOnlySolutionForDoctor(request);
         if (port.Definition.ExecutionPlacement == CommandExecutionPlacement.InProcess)
             return await port.ExecuteAsync(request, cancellationToken);
         if (IsLocalDiagnosticDoctor(request))
             return await port.ExecuteAsync(request, cancellationToken);
 
         request = NormalizeInvocationRelativeReadOnlyRequest(request, invocationDirectory);
-        if (RepositoryTrustContext.TrustedRepositoryRoot is not null
-            || IWorkspaceSessionFactory.HasAmbientOverride
-            || DaemonRuntime.IsDisabled)
+        if (MustRunInThisProcess)
             return await port.ExecuteAsync(request, cancellationToken);
 
         var recoveryResult = await recovery.ExecuteAsync(
@@ -42,34 +49,9 @@ internal static class DaemonCommandExecutor
 
         if (!recoveryResult.ShouldFallback)
             return Result<TResponse, RtError>.Err(RtError.ExternalToolFailure(
-                "The daemon accepted this request but its result is indeterminate; "
-                + "inspect the target before retrying."));
+                DaemonRpcRecoveryResult.LostResponseMessage(port.Definition.Safety)));
 
         return await port.ExecuteAsync(request, cancellationToken);
-    }
-
-    internal static async Task ExecuteAsync<TRequest>(
-        DaemonRpcClient daemon,
-        string commandName,
-        TRequest request,
-        RtInvocationContext context)
-    {
-        var safety = DaemonOwnedCommands.All.FirstOrDefault(command =>
-            string.Equals(command.Name, commandName, StringComparison.Ordinal))?.Safety
-            ?? CommandSafety.ReadOnly;
-        var attempt = await daemon.ExecuteAsync(
-            commandName,
-            JsonSerializer.SerializeToElement(request),
-            safety,
-            CancellationToken.None);
-        if (attempt.Response is null)
-        {
-            RtLog.Error("The experimental daemon is unavailable. Start it with `rt maintainer daemon start` and retry.");
-            context.ExitCode = 1;
-            return;
-        }
-
-        RenderResponse(attempt.Response, context);
     }
 
     internal static async Task ExecuteAsync<TRequest>(
@@ -81,6 +63,7 @@ internal static class DaemonCommandExecutor
     {
         var cancellationToken = context.GetCancellationToken();
         var invocationDirectory = Directory.GetCurrentDirectory();
+        request = SelectOnlySolutionForDoctor(request);
         if (port.Definition.ExecutionPlacement == CommandExecutionPlacement.InProcess)
         {
             await ExecuteLocalAsync(port, request, context, cancellationToken);
@@ -93,9 +76,7 @@ internal static class DaemonCommandExecutor
         }
 
         request = NormalizeInvocationRelativeReadOnlyRequest(request, invocationDirectory);
-        if (RepositoryTrustContext.TrustedRepositoryRoot is not null
-            || IWorkspaceSessionFactory.HasAmbientOverride
-            || DaemonRuntime.IsDisabled)
+        if (MustRunInThisProcess)
         {
             await ExecuteLocalAsync(port, request, context, cancellationToken);
             return;
@@ -113,14 +94,27 @@ internal static class DaemonCommandExecutor
 
         if (!result.ShouldFallback)
         {
-            RtLog.Error(
-                "The daemon accepted this request but its result is indeterminate; inspect the target before retrying.");
+            RtLog.Error("{Message}", DaemonRpcRecoveryResult.LostResponseMessage(port.Definition.Safety));
             context.ExitCode = 1;
             return;
         }
 
         await ExecuteLocalAsync(port, request, context, cancellationToken);
     }
+
+    /// <summary>
+    ///     Doctor loads the repository's only solution when none is named. Naming it here lets the
+    ///     daemon answer, so a health check does not stop the engine that others are using.
+    /// </summary>
+    private static TRequest SelectOnlySolutionForDoctor<TRequest>(TRequest request)
+        where TRequest : class =>
+        request is DoctorRequest { InstallationOnly: false } doctor
+        && string.IsNullOrWhiteSpace(doctor.Solution)
+        && Path.IsPathFullyQualified(doctor.Directory)
+        && DoctorOperation.DiscoverCandidates(doctor.Directory, solution: null) is [var only]
+        && RepositoryTrustContext.IsExplicitlyTrustedFor(only)
+            ? (TRequest)(object)(doctor with { Solution = only })
+            : request;
 
     private static TRequest NormalizeInvocationRelativeReadOnlyRequest<TRequest>(
         TRequest request,

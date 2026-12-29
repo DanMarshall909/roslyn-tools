@@ -20,10 +20,10 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
-        // Internal mode: spawned by `rt maintainer daemon start`, runs as the background pipe server.
+        // Internal mode: spawned by the daemon launcher, runs as the background pipe server.
         // The daemon handles typed RPC without terminal rendering, so do not pre-register Spectre.
         if (args.Length > 0 && args[0] == "--daemon-serve")
-            return await DaemonServer.RunAsync(DaemonServer.ParseIdleTimeout(args));
+            return await DaemonServer.RunAsync(DaemonServer.ParseIdleTimeout(args), DaemonServer.ParseSdkDirectory(args));
 
         // Install the CLI-side Spectre.Console adapter so every RtConsole call from
         // here on renders with colour + syntax highlighting. The override propagates

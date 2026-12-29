@@ -332,7 +332,7 @@ public sealed class MigrateToIOptions
 
     private sealed class UnavailableLauncher : IDaemonLauncher
     {
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default) => Task.FromResult(false);
     }
 
     private sealed class TestFixture : IDisposable

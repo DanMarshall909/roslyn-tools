@@ -697,7 +697,7 @@ public sealed class AnalyzeInterface : IClassFixture<RtServicesFixture>, IDispos
 
     private sealed class UnavailableDaemonLauncher : IDaemonLauncher
     {
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default) =>
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(false);
     }
 }

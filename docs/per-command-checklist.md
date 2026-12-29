@@ -86,7 +86,7 @@ Companion documents:
 - [ ] Thin CLI exit/rendering test.
 - [ ] Generic MCP structured success/error test.
 - [ ] Transparent-daemon/in-process parity for daemon-eligible read-only commands;
-  apply-capable commands remain in-process during the current hardening phase.
+  CLI apply commands run in process; MCP sends them to the daemon (ADR-0110).
 - [ ] Mutations cover all supported review/dry-run/apply/no-op states and prove preview
   and the omitted/default path perform no write.
 - [ ] Line/branch coverage and in-scope Stryker threshold pass.

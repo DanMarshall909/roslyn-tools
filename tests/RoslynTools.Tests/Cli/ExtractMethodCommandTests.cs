@@ -77,7 +77,7 @@ public sealed class ExtractMethodCommandTests
 
     private sealed class ThrowingDaemonLauncher : IDaemonLauncher
     {
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default) =>
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("A completed daemon request must not start a daemon.");
     }
 

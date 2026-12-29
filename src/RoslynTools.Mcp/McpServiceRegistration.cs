@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RoslynTools.Core;
+using RoslynTools.Daemon.Rpc;
 using RoslynTools.Mcp.Tools;
 
 namespace RoslynTools.Mcp;
@@ -22,6 +23,7 @@ internal static class McpServiceRegistration
         HostServiceRegistration.RegisterApplicationCatalog(services);
         AdapterServiceRegistration.RegisterCoreApplicationServices(services);
         services.Replace(ServiceDescriptor.Singleton<ISolutionWriteOutput>(NullSolutionWriteOutput.Instance));
+        services.AddSingleton<IWorkspaceLoadAdmission, DaemonOnlyEngineAdmission>();
         return services.AddMcpServices(input, output, hostOptions);
     }
 

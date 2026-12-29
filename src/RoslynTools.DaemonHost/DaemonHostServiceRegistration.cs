@@ -18,5 +18,6 @@ internal static class DaemonHostServiceRegistration
         AdapterServiceRegistration.RegisterCoreApplicationServices(services);
         services.AddSingleton<IDaemonSdkContextGuard>(
             new DaemonMsBuildCompatibility(registeredIdentity));
+        services.AddSingleton<IDaemonProcessContext, DaemonProcessContext>();
     }
 }

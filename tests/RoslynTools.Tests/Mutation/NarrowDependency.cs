@@ -142,7 +142,7 @@ public sealed class NarrowDependencyOperationTests
     }
 
     [Fact]
-    public async Task daemon_rejects_the_in_process_mutation_port()
+    public async Task daemon_previews_the_mutation_without_writing()
     {
         using var project = BuildWideFacadeProject();
         var (workspace, solution) = project.Build();
@@ -159,10 +159,8 @@ public sealed class NarrowDependencyOperationTests
             NarrowDependencyCommandDefinition.Definition.Name,
             arguments.RootElement.Clone()));
 
-        response.Error.ShouldNotBeNull();
-        response.Error.Code.ShouldBe(DaemonRpcErrorCodes.CommandNotFound);
-        response.Error.Message.ShouldContain("in-process only", Case.Sensitive);
-        response.Result.ShouldBeNull();
+        response.Error.ShouldBeNull();
+        response.Result.ShouldNotBeNull();
         writer.NewSolution.ShouldBeNull();
     }
 

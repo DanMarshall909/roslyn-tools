@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Text;
 using System.Text.Json;
 
@@ -18,6 +19,11 @@ namespace RoslynTools.Tests.Mcp.Handlers;
 [Collection("mcp-bridge")]
 public sealed class ReadOnlyWorkspaceReuseTests
 {
+    /// <summary>
+    /// Solutions open one at a time across the process, so an open can wait for one in a parallel test.
+    /// </summary>
+    private static readonly TimeSpan OpenStartTimeout = TimeSpan.FromSeconds(60);
+
     [Fact]
     public async Task sequential_semantic_tools_open_one_solution_and_share_one_revision()
     {
@@ -77,24 +83,32 @@ public sealed class ReadOnlyWorkspaceReuseTests
         using var provider = McpTestHost.CreateProvider(new McpHostOptions(fixture.Root));
         var tools = provider.GetRequiredService<ToolRegistry>();
 
-        var outlineTask = InvokeAsync(tools, "outline", new
+        try
         {
-            target = fixture.SourcePath,
-            solution = fixture.SolutionPath
-        });
-        await fixture.FirstOpenStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var searchTask = InvokeAsync(tools, "search_symbols", new
+            var outlineTask = InvokeAsync(tools, "outline", new
+            {
+                target = fixture.SourcePath,
+                solution = fixture.SolutionPath
+            });
+            await fixture.FirstOpenStarted.Task.WaitAsync(OpenStartTimeout);
+            var searchTask = InvokeAsync(tools, "search_symbols", new
+            {
+                query = "Widget",
+                solution = fixture.SolutionPath
+            });
+
+            releaseOpen.SetResult();
+            var results = await Task.WhenAll(outlineTask, searchTask);
+
+            results.ShouldAllBe(result => !result.isError);
+            fixture.OpenCount.ShouldBe(1);
+            Revision(results[0]).ShouldBe(Revision(results[1]));
+        }
+        finally
         {
-            query = "Widget",
-            solution = fixture.SolutionPath
-        });
-
-        releaseOpen.SetResult();
-        var results = await Task.WhenAll(outlineTask, searchTask);
-
-        results.ShouldAllBe(result => !result.isError);
-        fixture.OpenCount.ShouldBe(1);
-        Revision(results[0]).ShouldBe(Revision(results[1]));
+            // Disposing the provider waits for the open, so a failed assertion must still release it.
+            releaseOpen.TrySetResult();
+        }
     }
 
     [Fact]
@@ -125,6 +139,47 @@ public sealed class ReadOnlyWorkspaceReuseTests
         second.isError.ShouldBeFalse();
         fixture.OpenCount.ShouldBe(2);
         Revision(second).ShouldNotBe(Revision(first));
+    }
+
+    [Fact]
+    public async Task non_reusable_environment_override_reopens_the_solution_on_every_call()
+    {
+        using var fixture = SemanticFixture.Create("OverrideApp");
+        using var daemon = DaemonRuntime.UseExperimentOverride(false);
+        using var open = fixture.OverrideSolutionOpen();
+        // Inject the override through the fingerprint's environment seam; the test process's
+        // own environment is isolated from inherited overrides (WorkspaceEnvironmentIsolation).
+        var environment = Environment.GetEnvironmentVariables()
+            .Cast<DictionaryEntry>()
+            .ToDictionary(
+                entry => (string)entry.Key,
+                entry => entry.Value?.ToString(),
+                StringComparer.Ordinal);
+        environment["GIT_CEILING_DIRECTORIES"] = fixture.Root;
+        using var provider = McpTestHost.CreateProvider(
+            new McpHostOptions(fixture.Root),
+            services => services.AddSingleton<IWorkspaceInputFingerprint>(sp => new WorkspaceInputFingerprint(
+                sp.GetRequiredService<IWorkspaceEnvironmentIdentity>(),
+                sp.GetRequiredService<IWorkspaceLoadConfiguration>(),
+                environment.GetValueOrDefault,
+                () => MsBuildBootstrap.GetRegisteredSdkIdentity()?.MSBuildPath,
+                () => environment)));
+        var tools = provider.GetRequiredService<ToolRegistry>();
+
+        var first = await InvokeAsync(tools, "search_symbols", new
+        {
+            query = "Widget",
+            solution = fixture.SolutionPath
+        });
+        var second = await InvokeAsync(tools, "search_symbols", new
+        {
+            query = "Widget",
+            solution = fixture.SolutionPath
+        });
+
+        first.isError.ShouldBeFalse();
+        second.isError.ShouldBeFalse();
+        fixture.OpenCount.ShouldBe(2);
     }
 
     [Fact]
@@ -159,29 +214,27 @@ public sealed class ReadOnlyWorkspaceReuseTests
     public async Task relative_solution_resolves_under_explicit_trusted_root_not_process_directory()
     {
         using var fixture = SemanticFixture.Create("RelativeApp");
-        using var unrelated = new TemporaryDirectory();
         using var daemon = DaemonRuntime.UseExperimentOverride(false);
         using var open = fixture.OverrideSolutionOpen();
         using var provider = McpTestHost.CreateProvider(new McpHostOptions(fixture.Root));
         var tools = provider.GetRequiredService<ToolRegistry>();
-        var originalDirectory = Directory.GetCurrentDirectory();
+        var relativeSolution = Path.GetRelativePath(fixture.Root, fixture.SolutionPath);
 
-        try
-        {
-            Directory.SetCurrentDirectory(unrelated.Path);
-            var result = await InvokeAsync(tools, "outline", new
-            {
-                target = fixture.SourcePath,
-                solution = Path.GetRelativePath(fixture.Root, fixture.SolutionPath)
-            });
+        // Read the process directory; never change it. Tests in this assembly run in
+        // parallel and share it, and every child process they start meanwhile inherits it.
+        // On Windows a live process's current directory cannot be deleted. The relative
+        // path must name nothing under the process directory, so resolving it there instead
+        // of under the trusted root fails.
+        File.Exists(Path.GetFullPath(relativeSolution)).ShouldBeFalse();
 
-            result.isError.ShouldBeFalse();
-            fixture.OpenCount.ShouldBe(1);
-        }
-        finally
+        var result = await InvokeAsync(tools, "outline", new
         {
-            Directory.SetCurrentDirectory(originalDirectory);
-        }
+            target = fixture.SourcePath,
+            solution = relativeSolution
+        });
+
+        result.isError.ShouldBeFalse();
+        fixture.OpenCount.ShouldBe(1);
     }
 
     [Fact]

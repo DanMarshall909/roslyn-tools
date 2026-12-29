@@ -28,7 +28,8 @@ internal static class HostServiceRegistration
         services.AddSingleton(typeof(ILogger<>), typeof(RtConsoleLogger<>));
         services.AddSingleton(sp => new WorkspaceLoader(
             sp.GetRequiredService<ILogger<WorkspaceLoader>>(),
-            () => RtContext.ShowWorkspaceWarnings));
+            () => RtContext.ShowWorkspaceWarnings,
+            sp.GetService<IWorkspaceLoadAdmission>()));
         services.AddSingleton<IWorkspaceSessionFactory>(sp => sp.GetRequiredService<WorkspaceLoader>());
         services.AddSingleton<IWorkspaceSnapshotLoader>(sp => sp.GetRequiredService<WorkspaceLoader>());
         services.AddSingleton<IWorkspaceLoadConfiguration>(sp => sp.GetRequiredService<WorkspaceLoader>());
@@ -101,7 +102,8 @@ internal static class HostServiceRegistration
         services.AddSingleton(provider => new DaemonCommandDispatcher(
             provider.GetServices<ICommandApplicationPort>(),
             provider.GetRequiredService<RepositoryTrustRegistry>(),
-            provider.GetService<IDaemonSdkContextGuard>()));
+            provider.GetService<IDaemonSdkContextGuard>(),
+            provider.GetService<IDaemonProcessContext>()));
         services.AddSingleton<ISymbolResolutionService, SymbolResolutionService>();
         services.AddSingleton<IDocumentLocatorService, DocumentLocatorService>();
         services.AddSingleton<ParameterChangeHelper>();

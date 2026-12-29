@@ -19,7 +19,8 @@ internal sealed record WorkspaceAcquisitionDiscovery(
     string Configuration,
     ImmutableArray<string> TargetFrameworks,
     string SdkIdentity,
-    bool IsClosed);
+    bool IsClosed,
+    PackageBuildFiles? PackageBuildFiles = null);
 
 /// <summary>
 /// Evaluates the requested MSBuild projects independently of the Roslyn projects that happen to
@@ -39,9 +40,14 @@ internal static class WorkspaceAcquisitionCollector
     private static string DescribeNonReusableBuildInputs(
         string repositoryRoot,
         IEnumerable<string> projectPaths,
+        PackageBuildFiles? packageBuildFiles,
         params WorkspaceInputFingerprintResult[] captures)
     {
         const string detail = "Workspace input discovery found state that cannot be reused safely.";
+        // Say why package build files were not accepted only when they are what stands in the way.
+        var doubts = packageBuildFiles?.Explains(captures) == true
+            ? DescribeDoubts(packageBuildFiles)
+            : "";
         var declaredProjects = projectPaths.Select(Path.GetFullPath).ToHashSet(PathComparer);
         var paths = captures
             .SelectMany(capture => capture.NonReusableBuildInputPaths ?? [])
@@ -52,7 +58,7 @@ internal static class WorkspaceAcquisitionCollector
             .ThenBy(path => path, PathComparer)
             .ToArray();
         if (paths.Length == 0)
-            return detail;
+            return detail + doubts;
 
         const int limit = 8;
         const int maxPathListLength = 320;
@@ -73,7 +79,19 @@ internal static class WorkspaceAcquisitionCollector
         var remainder = paths.Length > displayedPaths.Count
             ? $" (+{paths.Length - displayedPaths.Count} more)"
             : "";
-        return $"{detail} Known non-reusable build inputs: {string.Join(", ", displayedPaths)}{remainder}.";
+        return $"{detail} Known non-reusable build inputs: {string.Join(", ", displayedPaths)}{remainder}.{doubts}";
+    }
+
+    private static string DescribeDoubts(PackageBuildFiles packageBuildFiles)
+    {
+        const int limit = 3;
+        var described = packageBuildFiles.Doubts
+            .Take(limit)
+            .Select(doubt => $"{Path.GetFileName(doubt.Key)} ({doubt.Value})");
+        var remainder = packageBuildFiles.Doubts.Count > limit
+            ? $" (+{packageBuildFiles.Doubts.Count - limit} more)"
+            : "";
+        return $" Build files that may change what is compiled: {string.Join(", ", described)}{remainder}.";
     }
 
     private static bool IsWithinRepository(string path, string repositoryRoot)
@@ -97,6 +115,9 @@ internal static class WorkspaceAcquisitionCollector
             ? configured
             : Environment.GetEnvironmentVariable("Configuration") ?? "Debug";
         var sdkIdentities = new HashSet<string>(StringComparer.Ordinal);
+        var packageBuildFiles = new PackageBuildFiles();
+        if (seed.Manifest.SolutionPath is { } solutionPath)
+            packageBuildFiles.ObserveSolution(solutionPath, configuration);
         var isClosed = seed.Diagnostics.All(diagnostic => diagnostic.Impact == CompletenessDiagnosticImpact.None);
 
         foreach (var input in seed.Manifest.Inputs.Where(input => !input.Id.StartsWith("scope:", StringComparison.Ordinal)))
@@ -135,6 +156,9 @@ internal static class WorkspaceAcquisitionCollector
                 var contexts = GetTargetFrameworks(outerProject);
                 if (contexts.Length == 0)
                     contexts = [string.Empty];
+                // A project with several target frameworks also has an outer build, with its own imports.
+                if (string.IsNullOrWhiteSpace(outerProject.GetPropertyValue("TargetFramework")))
+                    await AddEvaluatedBuildFilesAsync(outerProject, cancellationToken);
 
                 foreach (var targetFramework in contexts)
                 {
@@ -180,13 +204,7 @@ internal static class WorkspaceAcquisitionCollector
                         diagnostics.Add(Failure("acquisition.sdk", "MSBuild did not expose an SDK identity.", sdkId, projectPath));
                     }
 
-                    await AddBuildInputAsync(projectPath, cancellationToken);
-                    foreach (var import in evaluated.Imports.Select(import => import.ImportedProject.FullPath)
-                                 .Where(path => !string.IsNullOrWhiteSpace(path))
-                                 .Distinct(PathComparer))
-                    {
-                        await AddBuildInputAsync(import, cancellationToken);
-                    }
+                    await AddEvaluatedBuildFilesAsync(evaluated, cancellationToken);
 
                     await AddDocumentsAsync(evaluated, "Compile", SemanticInputKind.SourceDocument, contextKey, cancellationToken);
                     await AddDocumentsAsync(evaluated, "AdditionalFiles", SemanticInputKind.AdditionalDocument, contextKey, cancellationToken);
@@ -255,7 +273,22 @@ internal static class WorkspaceAcquisitionCollector
             configuration,
             targetFrameworks.Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray(),
             sdkIdentities.Count == 0 ? "Unknown" : string.Join("; ", sdkIdentities.Order(StringComparer.Ordinal)),
-            isClosed);
+            isClosed,
+            packageBuildFiles);
+
+        async Task AddEvaluatedBuildFilesAsync(BuildProject project, CancellationToken token)
+        {
+            await AddBuildInputAsync(project.FullPath, token);
+            foreach (var import in project.Imports.Select(import => import.ImportedProject.FullPath)
+                         .Where(path => !string.IsNullOrWhiteSpace(path))
+                         .Distinct(PathComparer))
+            {
+                await AddBuildInputAsync(import, token);
+            }
+
+            // After hashing, so that a later change to a file read here is noticed.
+            packageBuildFiles.Observe(project);
+        }
 
         void AddInput(ExpectedSemanticInput input) => inputs.TryAdd(input.Id, input);
 
@@ -726,13 +759,20 @@ internal static class WorkspaceAcquisitionCollector
                 outcomes[input.Id] = MergeCollectorOutcome(outcomes[input.Id], metadataOutcome);
                 continue;
             }
+            if (input.Kind == SemanticInputKind.AnalyzerReference)
+            {
+                var (analyzerOutcome, loadedIdentity) = ObserveAnalyzerReference(input, project);
+                if (loadedIdentity is not null)
+                    inputs[input.Id] = input with { Path = loadedIdentity };
+                outcomes[input.Id] = MergeCollectorOutcome(outcomes[input.Id], analyzerOutcome);
+                continue;
+            }
             var observed = input.Kind switch
             {
                 SemanticInputKind.SourceDocument => ObserveDocument(input, project.Documents),
                 SemanticInputKind.AdditionalDocument => ObserveDocument(input, project.AdditionalDocuments),
                 SemanticInputKind.AnalyzerConfigDocument => ObserveDocument(input, project.AnalyzerConfigDocuments),
                 SemanticInputKind.ProjectReference => ObserveProjectReference(input, project, solution),
-                SemanticInputKind.AnalyzerReference => ObserveAnalyzerReference(input, project),
                 _ => outcomes[input.Id]
             };
             outcomes[input.Id] = MergeCollectorOutcome(outcomes[input.Id], observed);
@@ -849,11 +889,14 @@ internal static class WorkspaceAcquisitionCollector
                     workspaceIdentity,
                     projectPaths,
                     cancellationToken);
+                WorkspaceInputFingerprintResult[] captures =
+                    [beforeInputSet, afterRepositoryInputSet, inputSet, finalRepositoryInputSet];
+                // "Reusable" asks whether a loaded workspace may be cached. Completeness asks only
+                // whether this load is right, so build files known to be harmless do not count here.
+                var inputsAccepted = captures.All(capture =>
+                    discovery.PackageBuildFiles?.AllowCompleteness(capture) ?? capture.Reusable);
                 var stable = discoveryWindowStable
-                    && beforeInputSet.Reusable
-                    && afterRepositoryInputSet.Reusable
-                    && inputSet.Reusable
-                    && finalRepositoryInputSet.Reusable
+                    && inputsAccepted
                     && inputSet.SnapshotConsistent
                     && string.Equals(
                         beforeInputSet.Value,
@@ -882,15 +925,12 @@ internal static class WorkspaceAcquisitionCollector
                             ? "Repository inputs changed while the declared semantic-input manifest was being discovered."
                             : !inputSet.SnapshotConsistent
                             ? "The loaded solution disagrees with the current input snapshot."
-                            : !beforeInputSet.Reusable || !afterRepositoryInputSet.Reusable
-                                || !inputSet.Reusable || !finalRepositoryInputSet.Reusable
+                            : !inputsAccepted
                                 ? DescribeNonReusableBuildInputs(
                                     workspaceIdentity.WorktreeRoot,
                                     projectPaths,
-                                    beforeInputSet,
-                                    afterRepositoryInputSet,
-                                    inputSet,
-                                    finalRepositoryInputSet)
+                                    discovery.PackageBuildFiles,
+                                    captures)
                                 : "Repository inputs changed during solution load.");
             }
             catch (Exception exception) when (exception is IOException
@@ -971,13 +1011,21 @@ internal static class WorkspaceAcquisitionCollector
                 Detail: loaded ? null : "The evaluated project reference is absent from the loaded Roslyn context.");
         }
 
-        static SemanticInputOutcome ObserveAnalyzerReference(ExpectedSemanticInput input, RoslynProject project)
+        static (SemanticInputOutcome Outcome, string? LoadedIdentity) ObserveAnalyzerReference(
+            ExpectedSemanticInput input,
+            RoslynProject project)
         {
-            var loaded = project.AnalyzerReferences.Select((reference, index) =>
-                    WorkspaceCompleteness.AnalyzerReferenceIdentity(reference, index))
-                .Any(identity => PathComparer.Equals(identity, input.Path));
-            return new SemanticInputOutcome(input.Id, loaded ? SemanticInputState.Resolved : SemanticInputState.Failed,
-                Detail: loaded ? null : "The evaluated analyzer reference is absent from the loaded Roslyn context.");
+            var identities = project.AnalyzerReferences
+                .Select(WorkspaceCompleteness.AnalyzerReferenceIdentity)
+                .ToArray();
+            if (identities.Any(identity => PathComparer.Equals(identity, input.Path)))
+                return (new SemanticInputOutcome(input.Id, SemanticInputState.Resolved), null);
+
+            return SdkAnalyzerSubstitution.Find(input.Path, identities) is { } substitution
+                ? (new SemanticInputOutcome(input.Id, SemanticInputState.Resolved, Detail: substitution.Detail),
+                    substitution.LoadedIdentity)
+                : (new SemanticInputOutcome(input.Id, SemanticInputState.Failed,
+                    Detail: "The evaluated analyzer reference is absent from the loaded Roslyn context."), null);
         }
 
         static (SemanticInputOutcome Outcome, string? CanonicalPath) ObserveMetadataReference(

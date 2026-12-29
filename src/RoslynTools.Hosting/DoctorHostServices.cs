@@ -356,12 +356,18 @@ internal sealed class DoctorEnvironmentProbe(
     private static bool IsExecutableFile(string? path) =>
         !string.IsNullOrWhiteSpace(path) && File.Exists(path);
 
-    private static string? ResolveSiblingMcp(string? cliPath)
+    // Release archives rename the MCP host to roslyn-tools-mcp; source builds
+    // (the rt.ps1/rt.sh wrappers) keep the project's RoslynTools.Mcp name.
+    internal static string? ResolveSiblingMcp(string? cliPath)
     {
         var directory = Path.GetDirectoryName(cliPath);
-        return string.IsNullOrWhiteSpace(directory)
-            ? null
-            : Path.Combine(directory, OperatingSystem.IsWindows() ? "roslyn-tools-mcp.exe" : "roslyn-tools-mcp");
+        if (string.IsNullOrWhiteSpace(directory))
+            return null;
+
+        var extension = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        var release = Path.Combine(directory, "roslyn-tools-mcp" + extension);
+        var sourceBuild = Path.Combine(directory, "RoslynTools.Mcp" + extension);
+        return !File.Exists(release) && File.Exists(sourceBuild) ? sourceBuild : release;
     }
 
     private static string ResolveBuildHostDirectory()

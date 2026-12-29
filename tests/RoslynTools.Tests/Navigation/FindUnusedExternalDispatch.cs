@@ -210,6 +210,50 @@ public sealed class FindUnusedExternalDispatch
             && finding.FilePath.EndsWith("Sibling.cs", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task a_nested_implementation_is_told_apart_from_its_outer_type_by_the_reported_line()
+    {
+        const int outerDeadLine = 3;
+        const int nestedLiveLine = 6;
+        using var builder = new AdhocProjectBuilder();
+        builder.AddSource("Nested.cs", """
+            public class Outer
+            {
+                public void Write(char value) { }
+                private sealed class Pipe : System.IO.StringWriter
+                {
+                    public override void Write(char value) { }
+                }
+                public object Open() => new Pipe();
+            }
+            """);
+
+        var findings = await AnalyzeMethodsAsync(builder);
+
+        findings.Where(finding => finding.Name == "Write").Select(finding => finding.Line).ShouldBe([outerDeadLine]);
+        findings.ShouldNotContain(finding => finding.Line == nestedLiveLine);
+    }
+
+    [Fact]
+    public async Task the_reference_search_includes_callers_that_exist_only_in_generated_source()
+    {
+        using var builder = new AdhocProjectBuilder("App");
+        builder.AddSource("Factory.cs", "public static class Factory { public static int Create() => 1; }");
+        builder.AddProject("App").AddGeneratedSource(
+            "Caller.g.cs",
+            "public static class GeneratedCaller { public static int Run() => Factory.Create(); }");
+        var (workspace, solution) = builder.Build();
+        using (workspace)
+        {
+            var compilation = (await solution.Projects.Single().GetCompilationAsync()).ShouldNotBeNull();
+            var factory = compilation.GetTypeByMetadataName("Factory").ShouldNotBeNull();
+
+            var searched = await new ReferenceSearchScope(solution).ForAsync(factory, CancellationToken.None);
+
+            searched.ShouldContain(document => document is SourceGeneratedDocument && document.Name == "Caller.g.cs");
+        }
+    }
+
     private static async Task<List<UnusedSymbol>> AnalyzeMethodsAsync(AdhocProjectBuilder builder)
     {
         var (workspace, solution) = builder.Build();

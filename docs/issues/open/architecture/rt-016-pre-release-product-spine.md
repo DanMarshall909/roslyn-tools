@@ -59,8 +59,9 @@ The workspace input fingerprint now recognizes the repository's structurally
 checked diagnostic-only dependency validation target and still hashes it. A
 fixture with the target reports `Complete`; adding an unrecognized task remains
 nonreusable. The full roslyn-tools checkout still reports `Partial`: authored
-CLI tool targets, off-solution build inputs, and a test SDK target with compiler
-input effects need separate proof before a complete claim. Input-set failure
+CLI tool targets and off-solution build inputs need separate proof before a
+complete claim. The test SDK target that adds a compiler input is now recognized,
+as are other harmless package build files (ADR-0111). Input-set failure
 detail now gives a bounded list of known non-reusable build files, prioritizing
 declared projects and retaining the `Partial` state (ADR-0081).
 Normal Debug builds no longer run CLI formatting, command-reference, or

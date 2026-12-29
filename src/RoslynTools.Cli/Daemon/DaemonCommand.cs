@@ -1,6 +1,4 @@
 using System.CommandLine;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using RoslynTools.Core;
@@ -20,8 +18,8 @@ internal static class DaemonCommand
     {
         var cmd = new Command(
             "daemon",
-            "Manage the experimental background daemon (enable command routing with "
-            + $"daemon.enabled in host configuration or {DaemonRuntime.ExperimentEnvironmentVariable}=1)");
+            "Manage the background daemon that holds the one loaded workspace (opt out with "
+            + $"daemon.enabled=false in host configuration or {DaemonRuntime.ExperimentEnvironmentVariable}=0)");
         cmd.Subcommands.Add(BuildStart());
         cmd.Subcommands.Add(BuildStop());
         cmd.Subcommands.Add(BuildStatus());
@@ -31,108 +29,54 @@ internal static class DaemonCommand
 
     private static Command BuildStart()
     {
-        var cmd = new Command("start", "Start the daemon (loads workspace in background)");
-        cmd.SetHandler(async () =>
+        var cmd = new Command("start", "Start the daemon and wait until it accepts requests");
+        cmd.SetHandler(async context =>
         {
-            var state = DaemonState.TryRead();
-            if (state is not null && DaemonState.IsAlive(state))
+            var outcome = await Resolve<DaemonClient>(context).StartAsync(context.GetCancellationToken());
+            if (outcome == DaemonStartOutcome.Failed)
             {
-                RtLog.Info("Daemon already running (PID {Pid}).", state.Pid);
+                RtLog.Error("The daemon did not start. See `rt maintainer daemon logs`.");
+                context.ExitCode = 1;
                 return;
             }
 
-            // No (valid) state file. Before spawning, see if an orphan daemon already owns
-            // the pipe — spawning a second one would just crash on the pipe-bind check.
-            if (await DaemonClient.IsPipeReachableAsync())
+            var summary = outcome == DaemonStartOutcome.Ready ? "Daemon ready" : "Daemon already running";
+            if (Resolve<IDaemonProbe>(context).FindDaemon() is { } daemon)
             {
-                RtLog.Warning("A daemon is already running but its state file is missing. Run `rt maintainer daemon stop` first.");
-                return;
+                RtLog.Info("{Summary} (PID {Pid}).", summary, daemon.Pid);
             }
-
-            var exe = Environment.ProcessPath
-                      ?? throw new InvalidOperationException(
-                          "Cannot locate rt executable — use a published binary to start the daemon.");
-
-            Process.Start(new ProcessStartInfo(exe, "--daemon-serve")
+            else
             {
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
-
-            // Poll until daemon.json appears — the server writes it after MSBuild + DI init,
-            // so its presence is a real readiness signal, not just "process spawned".
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-            while (DateTimeOffset.UtcNow < deadline)
-            {
-                await Task.Delay(100);
-                var fresh = DaemonState.TryRead();
-                if (fresh is not null && DaemonState.IsAlive(fresh))
-                {
-                    RtLog.Info("Daemon ready. PID {Pid}", fresh.Pid);
-                    return;
-                }
+                RtLog.Info("{Summary}.", summary);
             }
-
-            RtLog.Warning("Daemon did not start within 10 seconds.");
         });
         return cmd;
     }
 
     private static Command BuildStop()
     {
-        var cmd = new Command("stop", "Stop the running daemon");
-        cmd.SetHandler(async ctx =>
+        var cmd = new Command("stop", "Let the daemon finish its current work, then stop it");
+        cmd.SetHandler(async context =>
         {
-            var sp = ctx.Services;
-            var client = sp?.GetService<DaemonClient>();
-            var state = DaemonState.TryRead();
-
-            // Always try a clean pipe-based stop first — works for both tracked daemons and
-            // orphans (state file missing but process alive). TryStopDirectAsync ignores state.
-            // Only treat exit code 0 as success; anything else (e.g. a BOM-mismatched daemon
-            // returning 1 on deserialize failure) means the daemon is broken — fall through
-            // to the kill-by-PID path below.
-            if (client is not null)
+            switch (await Resolve<DaemonClient>(context).StopAsync(context.GetCancellationToken()))
             {
-                var exitCode = await client.TryStopDirectAsync();
-                if (exitCode == 0)
-                {
-                    await WaitForProcessExitAsync(state?.Pid);
-                    DaemonState.Remove();
+                case DaemonStopOutcome.NotRunning:
+                    RtLog.Info("No daemon running.");
+                    break;
+                case DaemonStopOutcome.EngineInUse:
+                    RtLog.Info("No daemon running. Another rt command is using the engine.");
+                    break;
+                case DaemonStopOutcome.Stopped:
                     RtLog.Info("Daemon stopped.");
-                    return;
-                }
+                    break;
+                case DaemonStopOutcome.Killed:
+                    RtLog.Warning("The daemon did not answer, so its process was ended.");
+                    break;
+                case DaemonStopOutcome.Unresponsive:
+                    RtLog.Error("The daemon did not answer and its process could not be ended.");
+                    context.ExitCode = 1;
+                    break;
             }
-
-            if (state is null)
-            {
-                RtLog.Info("No daemon running.");
-                return;
-            }
-
-            if (!DaemonState.IsAlive(state))
-            {
-                DaemonState.Remove();
-                RtLog.Info("Daemon was not running. Cleaned up stale state.");
-                return;
-            }
-
-            // State file present, process alive, pipe didn't respond — kill by PID.
-            try
-            {
-                using var proc = Process.GetProcessById(state.Pid);
-                using var killCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                proc.Kill();
-                await proc.WaitForExitAsync(killCts.Token);
-                RtLog.Info("Daemon (PID {Pid}) killed.", state.Pid);
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception
-                                           or NotSupportedException)
-            {
-                RtLog.Warning("Could not kill PID {Pid}: {Reason}.", state.Pid, ex.Message);
-            }
-
-            DaemonState.Remove();
         });
         return cmd;
     }
@@ -140,55 +84,34 @@ internal static class DaemonCommand
     private static Command BuildStatus()
     {
         var cmd = new Command("status", "Show daemon status");
-        cmd.SetHandler(() =>
+        cmd.SetHandler(async context =>
         {
-            var state = DaemonState.TryRead();
-            if (state is null)
+            var probe = Resolve<IDaemonProbe>(context);
+            var isReachable = await probe.IsReachableAsync(context.GetCancellationToken());
+            if (!isReachable && !probe.IsEngineHeld())
             {
-                RtLog.Info("Daemon: STOPPED");
+                RtLog.Info("Daemon:   STOPPED");
                 return;
             }
 
-            var alive = DaemonState.IsAlive(state);
-            var uptime = DateTimeOffset.UtcNow - state.StartedAt;
-            var status = alive ? "RUNNING" : "STOPPED (stale)";
+            RtLog.Info(
+                "Daemon:   {Status}",
+                isReachable
+                    ? "RUNNING"
+                    : "NOT ACCEPTING REQUESTS (starting, stopping, or another rt command is using the engine)");
+            if (probe.FindDaemon() is not { } daemon)
+            {
+                return;
+            }
 
-            RtLog.Info("Daemon:   {Status}", status);
-            RtLog.Info("PID:      {Pid}", state.Pid);
-            RtLog.Info("Pipe:     {Pipe}", DaemonEncoding.DisplayPipePath(state.PipeName));
+            var uptime = DateTimeOffset.UtcNow - daemon.StartedAt;
+            RtLog.Info("PID:      {Pid}", daemon.Pid);
+            RtLog.Info("Pipe:     {Pipe}", DaemonEncoding.DisplayPipePath(daemon.PipeName));
             RtLog.Info("Uptime:   {Hours}h {Minutes}m {Seconds}s", (int)uptime.TotalHours, uptime.Minutes,
                 uptime.Seconds);
-            if (state.Solution is not null) RtLog.Info("Solution: {Solution}", state.Solution);
-            RtLog.Info("Version:  {Version}", state.RtVersion);
-
-            if (!alive)
-                RtLog.Warning("State file exists but process is not running.");
+            RtLog.Info("Version:  {Version}", daemon.RtVersion);
         });
         return cmd;
-    }
-
-    // Waits up to 5 seconds for the given PID to exit. Returns silently if the PID is unknown,
-    // already gone, or doesn't exit in time — caller will report success based on its own
-    // protocol-level signal (the daemon ACK'd the stop). The wait matters because the daemon's
-    // exe is the SAME file rt clients run from; rebuilds racing the daemon's actual exit see
-    // "file in use" errors.
-    private static async Task WaitForProcessExitAsync(int? pid)
-    {
-        if (pid is null) return;
-        try
-        {
-            using var proc = Process.GetProcessById(pid.Value);
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await proc.WaitForExitAsync(cts.Token);
-        }
-        catch (ArgumentException)
-        {
-            /* already gone */
-        }
-        catch (OperationCanceledException)
-        {
-            /* timed out — caller still reports success */
-        }
     }
 
     private static Command BuildLogs()
@@ -208,4 +131,9 @@ internal static class DaemonCommand
         });
         return cmd;
     }
+
+    private static T Resolve<T>(RtInvocationContext context)
+        where T : notnull =>
+        (context.Services ?? throw new InvalidOperationException("Daemon commands need the rt host services."))
+        .GetRequiredService<T>();
 }

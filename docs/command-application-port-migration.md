@@ -463,7 +463,7 @@ snapshot, or project file in parallel.
 5. CLI exit and renderer projection.
 6. MCP structured success/error through the generic adapter.
 7. Transparent-daemon and in-process parity for daemon-eligible read-only commands;
-   apply-capable commands remain in-process until separately approved safety gates pass.
+   CLI apply commands run in process; MCP sends them to the daemon (ADR-0110).
 8. Mutations only: review/dry-run/apply/no-op as applicable, complete changed-path list,
    no write during preview, and proof that omitted execution mode takes the non-writing
    review/dry-run path.

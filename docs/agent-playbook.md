@@ -118,6 +118,36 @@ CI runs the complete Release gate; documentation and build-purity feedback use
 the fast lane. `npm run test:lanes` and `npm run test:mutation-driver` verify the
 selection and evidence controls without launching Native mutation work.
 
+## Completion reviews
+
+A completion review is an independent check of a finished change by a reviewer
+who did not write it. Two rules keep it from becoming an open-ended search.
+
+**Review the whole change once, then only what changed.** The first review
+covers the full difference from `main`. Record the reviewed commit on the
+ticket. A follow-up review uses one reviewer and covers the commits since that
+one, plus the code that they affect. Review the whole change again only when its
+design changes or the owner asks.
+
+**Go round again only for findings that matter.** Ask the reviewer to reproduce
+each finding and to say how likely it is in real code. A finding needs a fix and
+a follow-up review when it is reproduced and either:
+
+- code that people really write would fail to compile, behave differently or
+  lose data; or
+- the change misses an acceptance criterion.
+
+Other findings do not start another round:
+
+- Contrived cases: document them as known limits in the ADR or user guide that
+  covers the feature.
+- Test gaps, wrong documentation and cleanup: fix them, or record them on a
+  ticket, and rely on the ordinary gates.
+
+When it is unclear whether a case is contrived, treat it as real. Give the owner
+the full list, including what was not fixed and why. These rules limit repeat
+reviews only; tests, coverage, formatting and publication gates still apply.
+
 ## Continuous reflection
 
 Apply the shared Reflection rule and `reflect` procedure throughout the task.

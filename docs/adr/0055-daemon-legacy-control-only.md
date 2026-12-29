@@ -1,6 +1,6 @@
 # ADR-0055: Daemon legacy envelope is control only
 
-- Status: Accepted
+- Status: Accepted; the legacy envelope is superseded in part by [ADR-0110](0110-single-shared-engine.md)
 - Date: 2026-09-28
 - Related issue: [#53](https://github.com/DanMarshall909/roslyn-tools/issues/53)
 - Supersedes: The remaining argv receiver described in [ADR-0054](0054-cli-typed-daemon-dispatch-only.md)

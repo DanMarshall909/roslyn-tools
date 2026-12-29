@@ -98,7 +98,8 @@ internal readonly record struct WorkspaceInputFingerprintResult(
     string Value,
     bool Reusable = true,
     bool SnapshotConsistent = true,
-    IReadOnlyList<string>? NonReusableBuildInputPaths = null);
+    IReadOnlyList<string>? NonReusableBuildInputPaths = null,
+    bool HasUnattributedReuseBlocker = false);
 
 internal interface IWorkspaceEnvironmentIdentity
 {
@@ -278,6 +279,14 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         "UsingMicrosoftNETSdk",
         "VSTestTaskAssemblyFile"
     ];
+
+    /// <summary>
+    ///     Environment variables whose presence, in any letter case, makes every snapshot
+    ///     non-reusable. Test assemblies remove inherited copies so reuse assertions do not
+    ///     depend on the shell that started the run.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> NonReusableEnvironmentOverrideNames =
+        Array.AsReadOnly(NonReusableEnvironmentOverrides);
 
     private static readonly string[] EnvironmentVariables =
     [
@@ -635,7 +644,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             Convert.ToHexString(hash.GetHashAndReset()),
             discovery.Reusable,
             snapshotConsistent,
-            discovery.NonReusableBuildInputPaths);
+            discovery.NonReusableBuildInputPaths,
+            discovery.HasUnattributedReuseBlocker);
     }
 
     private async Task<SemanticInputDiscovery> DiscoverSemanticInputsAsync(
@@ -713,6 +723,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             paths,
             opaqueBuildInputs,
             canSkipLegacySdkExtensionImports);
+        // Everything found so far applies to the whole workspace. Later reasons name a build file.
+        var hasUnattributedReuseBlocker = !reusable;
 
         var buildInputs = new Queue<string>();
         foreach (var path in paths.Where(path => IsBuildInput(path)
@@ -763,7 +775,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             gitInputs.Values,
             nonReusableBuildInputPaths.Count == 0
                 ? null
-                : nonReusableBuildInputPaths.OrderBy(path => path, PathComparer).ToArray());
+                : nonReusableBuildInputPaths.OrderBy(path => path, PathComparer).ToArray(),
+            hasUnattributedReuseBlocker);
     }
 
     private bool AddDefaultMsBuildWildcardHookInputs(
@@ -1178,7 +1191,11 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                     || IsUnprovenTargetFrameworkAssignment(element)
                     || IsSdkQualifiedImport(element)
                     || (IsTaskImplementationOrSchedulingCustomization(element)
-                        && !isKnownTestPlatformTaskInput)
+                        && !isKnownTestPlatformTaskInput
+                        && !IsGetTestsProjectTaskRegistration(
+                            hookPath,
+                            systemExtensionsRoot,
+                            element))
                     || (IsUnprovenAuthoredTaskSchedulingCustomization(element)
                         && !IsKnownSafeSystemHookScheduling(
                             hookPath,
@@ -1377,6 +1394,28 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         return true;
     }
 
+    /// <summary>The extra test target and its task, which only the .NET 9 SDK ships.</summary>
+    private const string GetTestsProjectTargetName = "_GetTestsProject";
+    private const string GetTestsProjectTaskName = "GetTestsProject";
+
+    /// <summary>
+    ///     The task runs only when tests are requested, never while a project is loaded, and its
+    ///     assembly belongs to the SDK whose identity is already part of the fingerprint.
+    /// </summary>
+    private static bool IsGetTestsProjectTaskRegistration(
+        string hookPath,
+        string systemExtensionsRoot,
+        XElement element) =>
+        IsExpectedWildcardHookPath(
+            hookPath,
+            systemExtensionsRoot,
+            "Microsoft.Common.targets",
+            "Microsoft.TestPlatform.ImportAfter.targets")
+        && HasName(element, "UsingTask")
+        && GetAttributeValue(element, "TaskName") == GetTestsProjectTaskName
+        && GetAttributeValue(element, "AssemblyFile")
+        == "$(MicrosoftNETBuildTasksDirectory)Microsoft.NET.Build.Tasks.dll";
+
     private static bool IsKnownSafeSystemHookTargetTask(
         string hookPath,
         string systemExtensionsRoot,
@@ -1389,7 +1428,10 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 "Microsoft.TestPlatform.ImportAfter.targets"))
         {
             return HasName(element, "MSBuild")
-                   && GetAttributeValue(element, "Projects") == "$(MSBuildProjectFullPath)";
+                   && GetAttributeValue(element, "Projects") == "$(MSBuildProjectFullPath)"
+                   || HasName(element, GetTestsProjectTaskName)
+                   && element.Parent is { } target
+                   && GetAttributeValue(target, "Name") == GetTestsProjectTargetName;
         }
 
         if (IsExpectedWildcardHookPath(
@@ -1404,12 +1446,13 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             if (HasName(element, "MSBuild"))
             {
                 var projects = GetAttributeValue(element, "Projects");
-                return projects == "@(_ProjectToTestWithTFM)"
-                       || projects == "$(MSBuildProjectFullPath)";
+                return projects is "@(_ProjectToTestWithTFM)"
+                    or "$(MSBuildProjectFullPath)"
+                    or "$(MSBuildProjectFile)";
             }
 
             return HasName(element, "CallTarget")
-                       && targetName is "VSTest" or "BuildProject"
+                       && targetName is "VSTest" or "BuildProject" or GetTestsProjectTargetName
                    || HasName(element, "Microsoft.TestPlatform.Build.Tasks.VSTestLogsTask")
                        && targetName == "BuildProject";
         }
@@ -1710,8 +1753,9 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         string systemExtensionsRoot,
         XElement element)
     {
+        var targetName = GetAttributeValue(element, "Name");
         if (!HasName(element, "Target")
-            || GetAttributeValue(element, "Name") != "VSTest"
+            || targetName is not ("VSTest" or GetTestsProjectTargetName)
             || element.Attributes().Any(attribute =>
                 attribute.Name.LocalName is "BeforeTargets" or "AfterTargets"))
         {
@@ -1723,6 +1767,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                     hookPath,
                     systemExtensionsRoot,
                     "Microsoft.TestPlatform.targets")
+                && targetName == "VSTest"
                 && dependsOnTargets == "ShowInfoMessageIfProjectHasNoIsTestProjectProperty")
                || (IsExpectedWildcardHookPath(
                        hookPath,
@@ -3352,7 +3397,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         IReadOnlyList<string> Paths,
         bool Reusable,
         IReadOnlyList<string>? Values = null,
-        IReadOnlyList<string>? NonReusableBuildInputPaths = null);
+        IReadOnlyList<string>? NonReusableBuildInputPaths = null,
+        bool HasUnattributedReuseBlocker = false);
 
     private enum GitRepositoryInputState
     {

@@ -75,23 +75,21 @@ public class WorkspaceLoaderSmoke
     }
 
     [SkippableFact]
-    public async Task a_different_sdk_cannot_satisfy_the_registered_sdk_analyzer_inputs()
+    public async Task the_same_analyzers_from_a_different_sdk_are_accepted_and_recorded()
     {
         var registeredSdk = GetRegisteredSdkPath();
         var sdkRoot = Path.GetDirectoryName(registeredSdk).ShouldNotBeNull();
-        var sdkMajorPrefix = Path.GetFileName(registeredSdk).Split('.')[0] + ".";
+        var registeredMajor = SdkMajor(registeredSdk);
         var paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var analyzerNames = new[]
         {
             "Microsoft.CodeAnalysis.CSharp.NetAnalyzers.dll",
             "Microsoft.CodeAnalysis.NetAnalyzers.dll"
         };
-        var alternate = MSBuildLocator.QueryVisualStudioInstances()
-            .Where(instance => instance.DiscoveryType == DiscoveryType.DotNetSdk)
-            .Select(instance => Path.TrimEndingDirectorySeparator(instance.MSBuildPath))
-            .Where(path => paths.Equals(Path.GetDirectoryName(path), sdkRoot)
-                && !paths.Equals(path, registeredSdk)
-                && Path.GetFileName(path).StartsWith(sdkMajorPrefix, StringComparison.Ordinal)
+        // Read from disk, because MSBuildLocator hides an SDK that is too new for this process.
+        var alternate = Directory.EnumerateDirectories(sdkRoot)
+            .Where(path => !paths.Equals(path, registeredSdk)
+                && SdkMajor(path) >= registeredMajor
                 && File.Exists(Path.Combine(path, "MSBuild.dll"))
                 && analyzerNames.All(name => File.Exists(Path.Combine(
                     path, "Sdks", "Microsoft.NET.Sdk", "analyzers", name))))
@@ -108,7 +106,9 @@ public class WorkspaceLoaderSmoke
 
         var loaded = await loader.LoadWorkspaceResultAsync(solution.SolutionPath, CancellationToken.None);
 
-        loaded.Completeness.State.ShouldBe(WorkspaceCompletenessState.Partial);
+        loaded.Completeness.State.ShouldBe(
+            WorkspaceCompletenessState.Complete,
+            string.Join(Environment.NewLine, loaded.Completeness.Diagnostics));
         var acquisition = loaded.Completeness.Acquisition.ShouldNotBeNull();
         acquisition.Manifest.DiscoveryState.ShouldBe(ManifestDiscoveryState.Closed);
         var observed = loaded.Solution.Projects.ShouldHaveSingleItem().AnalyzerReferences
@@ -122,12 +122,19 @@ public class WorkspaceLoaderSmoke
             var input = acquisition.Manifest.Inputs.Where(input =>
                     input.Kind == SemanticInputKind.AnalyzerReference
                     && input.Path?.Split(':', 3) is ["analyzer", _, var path]
-                    && paths.Equals(path, expected))
+                    && paths.Equals(path, foreign))
                 .ShouldHaveSingleItem();
             input.Required.ShouldBeTrue();
-            acquisition.Outcomes.Where(outcome => outcome.InputId == input.Id)
-                .ShouldHaveSingleItem().State.ShouldBe(SemanticInputState.Failed);
+            var outcome = acquisition.Outcomes.Where(outcome => outcome.InputId == input.Id)
+                .ShouldHaveSingleItem();
+            outcome.State.ShouldBe(SemanticInputState.Resolved);
+            var detail = outcome.Detail.ShouldNotBeNull();
+            detail.ShouldContain(Path.GetFileName(registeredSdk));
+            detail.ShouldContain(Path.GetFileName(alternateSdk));
         }
+
+        static int SdkMajor(string sdkPath) =>
+            int.TryParse(Path.GetFileName(sdkPath).Split('.')[0], out var major) ? major : 0;
     }
 
     [Fact]

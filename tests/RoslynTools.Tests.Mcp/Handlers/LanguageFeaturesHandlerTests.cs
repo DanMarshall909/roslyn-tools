@@ -127,7 +127,7 @@ public sealed class LanguageFeaturesHandlerTests
 
     private sealed class UnavailableLauncher : IDaemonLauncher
     {
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default) =>
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(false);
     }
 }

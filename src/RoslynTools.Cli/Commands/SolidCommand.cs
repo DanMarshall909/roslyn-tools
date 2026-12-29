@@ -115,30 +115,23 @@ internal sealed class SolidCommand(
             return 1;
         }
 
-        var effectiveLoader = loader ?? IWorkspaceSessionFactory.CreateDefault();
-        try
-        {
-            var operation = new SolidOperation(effectiveLoader);
-            var result = await operation.ExecuteAsync(
-                new SolidRequest(solution, principle, minMethods, minDeps, minMembers, minBranches));
-            return result.Match(
-                value =>
-                {
-                    RtResultRenderer.Write(RtResult<Commands.Results.SolidResult>.Ok(
-                        StaticAnalyzerResultAdapters.Solid(value)));
-                    return 0;
-                },
-                error =>
-                {
-                    RtLog.Error("{Message}", error.Message);
-                    return 1;
-                });
-        }
-        finally
-        {
-            if (loader is null && effectiveLoader is IDisposable disposable)
-                disposable.Dispose();
-        }
+        // No default loader: one created here would load a workspace beside the daemon's.
+        ArgumentNullException.ThrowIfNull(loader);
+        var operation = new SolidOperation(loader);
+        var result = await operation.ExecuteAsync(
+            new SolidRequest(solution, principle, minMethods, minDeps, minMembers, minBranches));
+        return result.Match(
+            value =>
+            {
+                RtResultRenderer.Write(RtResult<Commands.Results.SolidResult>.Ok(
+                    StaticAnalyzerResultAdapters.Solid(value)));
+                return 0;
+            },
+            error =>
+            {
+                RtLog.Error("{Message}", error.Message);
+                return 1;
+            });
     }
 
     private sealed record SolidCliRequest(

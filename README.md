@@ -284,20 +284,36 @@ sources with `rt config --json`; this command also reports an invalid file witho
 starting MSBuild or the daemon. Configuration can narrow the MCP surface but cannot
 grant repository trust or hide CLI commands.
 
-The experimental daemon is disabled by default; CLI and MCP operations run through
-their canonical in-process application ports. Set `daemon.enabled` or
-`RT_DAEMON_EXPERIMENT=1` to opt in. When enabled, a daemon-preferred read-only call
-starts the sibling `rt` daemon when needed unless `daemon.autoStart` or
-`RT_DAEMON_AUTO_START` disables lazy startup. It remains warm for ten minutes after the
-latest request by default; use `daemon.idleTimeoutSeconds` or
-`RT_DAEMON_IDLE_TIMEOUT_SECONDS` to change that period. Manage an explicit resident
-instance with `rt maintainer daemon start`, `status`, and `stop`.
+### One shared engine
 
-Build and run it from the repository root:
+A background daemon holds the loaded solutions, up to four at a time, and it is on by
+default. At most one `rt` process per user holds a loaded workspace
+([ADR-0110](docs/adr/0110-single-shared-engine.md)).
+
+- MCP hosts never load a solution. They send workspace commands, previews and mutations
+  included, to the daemon. If the daemon is unavailable, the call returns an error.
+- CLI read-only commands use the daemon. A CLI command that must run in its own process
+  first asks the daemon to finish and stop. That includes `rt ci check`, `probe-di`,
+  `semantic-diff` and any command given `--show-workspace-warnings`.
+- The daemon runs one operation at a time, so a slow load delays other clients.
+- The MCP host and `rt` must be in the same folder and come from the same build. A client
+  replaces a daemon left over from another build.
+
+The first call that needs the daemon starts it, unless `daemon.autoStart` or
+`RT_DAEMON_AUTO_START` turns that off. It stops after ten idle minutes. Change that with
+`daemon.idleTimeoutSeconds` or `RT_DAEMON_IDLE_TIMEOUT_SECONDS`. Control it with
+`rt maintainer daemon start`, `status`, `stop` and `logs`.
+
+To opt out, set `daemon.enabled` to `false` or `RT_DAEMON_EXPERIMENT=0`. Each `rt`
+process then loads its own copy of the solution.
+
+Build it from the repository root. Publish both programs into one folder, because the MCP
+host starts the `rt` beside it as the daemon:
 
 ```powershell
-dotnet build RoslynTools.slnx -c Release
-dotnet run --project src/RoslynTools.Mcp/RoslynTools.Mcp.csproj -c Release --no-build
+dotnet publish src/RoslynTools.Cli -c Release -o artifacts/rt
+dotnet publish src/RoslynTools.Mcp -c Release -o artifacts/rt
+artifacts/rt/RoslynTools.Mcp
 ```
 
 Configure an MCP client to launch that command and communicate over stdin/stdout. A host

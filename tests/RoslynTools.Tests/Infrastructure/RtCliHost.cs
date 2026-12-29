@@ -60,7 +60,18 @@ internal static class RtCliHost
 
     private static string FindRtDll(string repoRoot)
     {
-        var binDir = new DirectoryInfo(AppContext.BaseDirectory);
+        var binDir = new DirectoryInfo(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
+
+        // `dotnet build --artifacts-path` puts every project under <root>/bin/<project>/<configuration>.
+        // Running src/**/bin from there would test whatever was built last, not this build.
+        var testAssembly = typeof(RtCliHost).Assembly.GetName().Name;
+        if (binDir.Parent is { } project
+            && string.Equals(project.Name, testAssembly, StringComparison.OrdinalIgnoreCase)
+            && project.Parent is { } artifactsBin)
+        {
+            return Path.Combine(artifactsBin.FullName, "RoslynTools.Cli", binDir.Name, "rt.dll");
+        }
+
         var targetFramework = binDir.Name;
         var configuration = binDir.Parent?.Name
                              ?? throw new InvalidOperationException(

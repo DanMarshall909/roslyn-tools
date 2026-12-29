@@ -1,12 +1,17 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
 using RoslynTools.Configuration;
 
 namespace RoslynTools.Daemon.Rpc;
 
 internal sealed record DaemonLaunchOptions(TimeSpan IdleTimeout)
 {
+    /// <summary>How long to wait for another rt process that holds the engine.</summary>
+    internal TimeSpan EngineWaitLimit { get; init; } = EngineUnavailableException.DefaultWaitLimit;
+
     internal const string IdleTimeoutEnvironmentVariable = "RT_DAEMON_IDLE_TIMEOUT_SECONDS";
     internal static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromMinutes(10);
 
@@ -31,12 +36,24 @@ internal sealed record DaemonLaunchOptions(TimeSpan IdleTimeout)
     }
 }
 
-internal sealed record DaemonLaunchCommand(string FileName, IReadOnlyList<string> Arguments);
+/// <summary>How to start the daemon.</summary>
+/// <param name="Directory">The folder that holds the rt build this command runs.</param>
+internal sealed record DaemonLaunchCommand(string FileName, IReadOnlyList<string> Arguments, string Directory);
 
-/// <summary>Starts the sibling rt daemon without allowing its output into a host protocol.</summary>
+/// <summary>
+///     Starts the sibling rt daemon without allowing its output into a host protocol. A lock file
+///     makes one client start it while the others wait for the same daemon.
+/// </summary>
 internal sealed class DaemonLauncher : IDaemonLauncher
 {
-    private static readonly SemaphoreSlim StartGate = new(1, 1);
+    internal const string SdkDirectoryOption = "--sdk-directory";
+    private const int MaximumSpawnAttempts = 5;
+    private const string SelfContainedMarker = "\"includedFrameworks\"";
+    private static readonly UTF8Encoding NoBom = new(false, true);
+    private static readonly TimeSpan AcknowledgementTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ReadinessTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
     private readonly DaemonLaunchOptions _options;
 
     internal DaemonLauncher()
@@ -49,119 +66,243 @@ internal sealed class DaemonLauncher : IDaemonLauncher
         _options = options;
     }
 
-    public async Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> EnsureStartedAsync(
+        string? sdkDirectory = null,
+        CancellationToken cancellationToken = default)
     {
-        if (await IsPipeReachableAsync(cancellationToken))
-            return true;
+        var waited = Stopwatch.StartNew();
+        while (!await IsPipeReachableAsync(cancellationToken))
+        {
+            var command = ResolveLaunchCommand(
+                CandidateDirectories(),
+                OperatingSystem.IsWindows(),
+                _options.IdleTimeout,
+                sdkDirectory);
+            using var startLock = ExclusiveFileLease.TryAcquire(DaemonStatePaths.StartLockFile);
+            if (startLock is not null)
+            {
+                return await StartAsync(command, waited, cancellationToken);
+            }
 
-        await StartGate.WaitAsync(cancellationToken);
+            ThrowIfWaitedTooLong(waited, DaemonStatePaths.StartLockFile);
+            await Task.Delay(PollInterval, cancellationToken);
+        }
+
+        return true;
+    }
+
+    public async Task RequestStopAsync(string? instanceId, CancellationToken cancellationToken = default)
+    {
         try
         {
-            if (await IsPipeReachableAsync(cancellationToken))
-                return true;
-
-            DaemonLaunchCommand command;
-            try
-            {
-                command = ResolveLaunchCommand(
-                    AppContext.BaseDirectory,
-                    OperatingSystem.IsWindows(),
-                    _options.IdleTimeout);
-            }
-            catch (InvalidOperationException)
-            {
-                return false;
-            }
-
-            var startInfo = new ProcessStartInfo(command.FileName)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                // Never inherit the host's stdin (the MCP protocol pipe): see RepositoryTrustRegistry.RunGit.
-                RedirectStandardInput = true
-            };
-            foreach (var argument in command.Arguments)
-                startInfo.ArgumentList.Add(argument);
-
-            Process? process;
-            try
-            {
-                process = Process.Start(startInfo);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-            {
-                return false;
-            }
-
-            if (process is null)
-                return false;
-
-            _ = DrainProcessAsync(process);
-
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-            while (DateTimeOffset.UtcNow < deadline)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                await Task.Delay(100, cancellationToken);
-                if (await IsPipeReachableAsync(cancellationToken))
-                    return true;
-            }
-
-            return false;
+            await using var pipe = DaemonPipes.CreateClient(DaemonStatePaths.PipeName);
+            await ConnectAsync(pipe, cancellationToken);
+            using var acknowledgement = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            acknowledgement.CancelAfter(AcknowledgementTimeout);
+            using var reader = new StreamReader(pipe, NoBom, leaveOpen: true);
+            await reader.ReadLineAsync(acknowledgement.Token);
+            var request = new DaemonRpcRequest(
+                DaemonRpcProtocol.CurrentVersion,
+                Guid.NewGuid().ToString("N"),
+                DaemonRpcProtocol.StopMethod,
+                instanceId ?? string.Empty,
+                JsonSerializer.SerializeToElement(new { }));
+            await using var writer = new StreamWriter(pipe, NoBom, leaveOpen: true) { AutoFlush = true };
+            await writer.WriteLineAsync(
+                JsonSerializer.Serialize(request, DaemonRpcJson.Options).AsMemory(),
+                cancellationToken);
+            await reader.ReadLineAsync(acknowledgement.Token);
         }
-        finally
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            StartGate.Release();
+            throw;
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw EngineUnavailableException.AccessDenied(exception);
+        }
+        catch (Exception exception) when (exception is IOException or OperationCanceledException)
+        {
+            // No daemon answered, or it is already leaving. The engine lease decides what is next.
+        }
+    }
+
+    private void ThrowIfWaitedTooLong(Stopwatch waited, string lockFile)
+    {
+        if (waited.Elapsed >= _options.EngineWaitLimit)
+        {
+            throw EngineUnavailableException.StillHeld(lockFile, _options.EngineWaitLimit);
+        }
+    }
+
+    private async Task<bool> StartAsync(
+        DaemonLaunchCommand command,
+        Stopwatch waited,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < MaximumSpawnAttempts; attempt++)
+        {
+            // Another rt process may own the engine: a command running exclusively, or a daemon
+            // finishing its last request. A new daemon could only start beside it, so wait.
+            while (ExclusiveFileLease.IsHeld(DaemonStatePaths.EngineLockFile))
+            {
+                if (await IsPipeReachableAsync(cancellationToken))
+                {
+                    return true;
+                }
+
+                ThrowIfWaitedTooLong(waited, DaemonStatePaths.EngineLockFile);
+                await Task.Delay(PollInterval, cancellationToken);
+            }
+
+            if (Spawn(command) is not { } process)
+            {
+                return false;
+            }
+
+            var exited = DrainProcessAsync(process);
+            var starting = Stopwatch.StartNew();
+            while (!exited.IsCompleted && starting.Elapsed < ReadinessTimeout)
+            {
+                if (await IsPipeReachableAsync(cancellationToken))
+                {
+                    return true;
+                }
+
+                await Task.Delay(PollInterval, cancellationToken);
+            }
+
+            if (!exited.IsCompleted)
+            {
+                return false;
+            }
+        }
+
+        return await IsPipeReachableAsync(cancellationToken);
+    }
+
+    private static Process? Spawn(DaemonLaunchCommand command)
+    {
+        var startInfo = new ProcessStartInfo(command.FileName)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            // Never inherit the host's stdin (the MCP protocol pipe): see RepositoryTrustRegistry.RunGit.
+            RedirectStandardInput = true,
+            // The daemon outlives its caller, so it must not pin the caller's directory open.
+            WorkingDirectory = DaemonStatePaths.Directory
+        };
+        foreach (var argument in command.Arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        try
+        {
+            using var ownHandles = StandardHandleInheritance.Suspend();
+            return Process.Start(startInfo);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return null;
         }
     }
 
     internal static DaemonLaunchCommand ResolveLaunchCommand(
-        string baseDirectory,
+        IReadOnlyList<string> directories,
         bool isWindows,
-        TimeSpan idleTimeout)
+        TimeSpan idleTimeout,
+        string? sdkDirectory = null)
     {
-        var executable = Path.Combine(baseDirectory, isWindows ? "rt.exe" : "rt");
-        var daemonArguments = new[]
-        {
+        string[] daemonArguments =
+        [
             "--daemon-serve",
             "--idle-timeout-seconds",
-            idleTimeout.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)
-        };
+            idleTimeout.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture),
+            .. sdkDirectory is null ? Array.Empty<string>() : [SdkDirectoryOption, sdkDirectory]
+        ];
 
-        if (File.Exists(executable))
-            return new DaemonLaunchCommand(executable, daemonArguments);
+        foreach (var directory in directories)
+        {
+            var executable = Path.Combine(directory, isWindows ? "rt.exe" : "rt");
+            if (File.Exists(executable))
+            {
+                return new DaemonLaunchCommand(executable, daemonArguments, directory);
+            }
+        }
 
-        var assembly = Path.Combine(baseDirectory, "rt.dll");
-        if (File.Exists(assembly))
-            return new DaemonLaunchCommand("dotnet", [assembly, .. daemonArguments]);
+        foreach (var directory in directories)
+        {
+            var assembly = Path.Combine(directory, "rt.dll");
+            if (File.Exists(assembly) && RunsUnderDotnet(directory))
+            {
+                return new DaemonLaunchCommand("dotnet", [assembly, .. daemonArguments], directory);
+            }
+        }
 
-        throw new InvalidOperationException("Cannot locate the rt daemon executable beside this host.");
+        throw DaemonExecutableMissingException.LookedIn(directories);
     }
 
-    private static async Task<bool> IsPipeReachableAsync(CancellationToken cancellationToken)
+    /// <summary>The rt this host would run as the daemon, or null when there is none beside it.</summary>
+    internal static DaemonLaunchCommand? FindDaemon()
     {
-        await using var pipe = new NamedPipeClientStream(
-            ".",
-            DaemonTransport.PipeName,
-            PipeDirection.InOut,
-            PipeOptions.Asynchronous);
         try
         {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(TimeSpan.FromSeconds(1));
-            await pipe.ConnectAsync(deadline.Token);
+            return ResolveLaunchCommand(
+                CandidateDirectories(), OperatingSystem.IsWindows(), DaemonLaunchOptions.DefaultIdleTimeout);
+        }
+        catch (DaemonExecutableMissingException)
+        {
+            return null;
+        }
+    }
+
+    // A released single-file host unpacks itself elsewhere, so its base directory is not the
+    // folder it was installed in. Its process path is.
+    private static string[] CandidateDirectories() =>
+        new[] { Path.GetDirectoryName(Environment.ProcessPath), AppContext.BaseDirectory }
+            .Where(directory => !string.IsNullOrEmpty(directory))
+            .Select(directory => Path.TrimEndingDirectorySeparator(directory!))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+    // An unpacked self-contained rt.dll has no usable runtime configuration, and dotnet refuses it.
+    private static bool RunsUnderDotnet(string directory)
+    {
+        var configuration = Path.Combine(directory, "rt.runtimeconfig.json");
+        return File.Exists(configuration)
+               && !File.ReadAllText(configuration).Contains(SelfContainedMarker, StringComparison.Ordinal);
+    }
+
+    internal static async Task<bool> IsPipeReachableAsync(CancellationToken cancellationToken = default)
+    {
+        await using var pipe = DaemonPipes.CreateClient(DaemonStatePaths.PipeName);
+        try
+        {
+            await ConnectAsync(pipe, cancellationToken);
             return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw EngineUnavailableException.AccessDenied(exception);
+        }
         catch (Exception ex) when (ex is IOException or OperationCanceledException)
         {
             return false;
         }
+    }
+
+    private static async Task ConnectAsync(NamedPipeClientStream pipe, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(ProbeTimeout);
+        await pipe.ConnectAsync(deadline.Token);
     }
 
     private static async Task DrainProcessAsync(Process process)

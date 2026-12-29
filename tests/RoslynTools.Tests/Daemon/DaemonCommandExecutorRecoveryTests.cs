@@ -217,7 +217,7 @@ public sealed class DaemonCommandExecutorRecoveryTests : IDisposable
     }
 
     [Fact]
-    public async Task Invocation_scoped_trust_keeps_read_only_execution_local()
+    public async Task Invocation_scoped_trust_goes_to_the_daemon_with_an_absolute_solution()
     {
         using var root = new TemporaryDirectory();
         var solutionPath = Path.Combine(root.Path, "App.slnx");
@@ -241,8 +241,40 @@ public sealed class DaemonCommandExecutorRecoveryTests : IDisposable
             port,
             new FakeSolutionRequest("hello", solutionPath));
 
-        port.ObservedSolution.ShouldBe(solutionPath);
-        rpc.CallCount.ShouldBe(0);
+        port.ObservedSolution.ShouldBeNull();
+        rpc.CallCount.ShouldBe(1);
+        rpc.LastArguments!.Value.GetProperty("Solution").GetString().ShouldBe(solutionPath);
+    }
+
+    [Fact]
+    public async Task Rendered_execution_with_invocation_scoped_trust_goes_to_the_daemon()
+    {
+        using var root = new TemporaryDirectory();
+        using var trust = RepositoryTrustContext.UseExplicitTrust(root.Path);
+        var port = new FakePort(ReadOnlyDefinition());
+        var response = new DaemonRpcResponse(
+            DaemonRpcProtocol.CurrentVersion,
+            "request",
+            DaemonRpcJson.SerializeExecution(new CommandExecutionResult(
+                new FakeResponse("from daemon"),
+                [])));
+        var rpc = new StubRpcClient(new DaemonRpcAttempt(
+            DaemonRpcAttemptState.Completed,
+            response,
+            DispatchStarted: true));
+        var recovery = new DaemonRpcRecoveryCoordinator(rpc, new StubLauncher(started: false));
+        var console = new CapturingConsole();
+        using var capture = RtConsole.UseConsole(console);
+
+        await DaemonCommandExecutor.ExecuteAsync(
+            recovery,
+            port,
+            new FakeRequest("hello"),
+            CreateInvocationContext());
+
+        port.InvocationCount.ShouldBe(0);
+        rpc.CallCount.ShouldBe(1);
+        console.Output.ShouldContain("from daemon");
     }
 
     [Fact]
@@ -552,7 +584,7 @@ public sealed class DaemonCommandExecutorRecoveryTests : IDisposable
 
     private sealed class StubLauncher(bool started) : IDaemonLauncher
     {
-        public Task<bool> EnsureStartedAsync(CancellationToken cancellationToken = default) =>
+        public Task<bool> EnsureStartedAsync(string? sdkDirectory = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(started);
     }
 
