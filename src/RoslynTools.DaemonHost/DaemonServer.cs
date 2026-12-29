@@ -67,6 +67,12 @@ internal static class DaemonServer
         var log = TextWriter.Synchronized(logWriter);
         await log.WriteLineAsync($"[{Now()}] daemon starting PID {Environment.ProcessId}");
 
+        // Before anything slow: until this returns, a signal meant for the starter also ends the daemon.
+        if (DaemonSession.LeaveStarter() is { } reason)
+        {
+            await log.WriteLineAsync($"[{Now()}] could not start a session of its own: {reason}");
+        }
+
         // Read now: an update may replace these files while this process still runs the old ones.
         var build = DaemonBuild.Installed();
 

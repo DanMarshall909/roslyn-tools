@@ -83,8 +83,12 @@ off. This also gives up the guarantee: each process then loads its own workspace
 - Every request runs with the environment of the process that started the daemon,
   including build variables and the API key `solid_review` reads.
 - Two different installations used in turn replace each other's daemon each time.
-- The daemon belongs to the process group or job of whatever started it, so closing that
-  can end it. Being told to terminate does not wait for a running mutation.
+- On Linux and macOS the daemon leads a session of its own, so Ctrl+C in its starter's
+  terminal, closing that terminal, or ending its starter's process group does not end it
+  (checked on Linux; macOS was not run). Ending the container, sandbox or control group
+  it runs in still does. On Windows it belongs to the job of whatever started it, so
+  closing that can end it.
+  Being told to terminate does not wait for a running mutation.
 - A daemon started by hand also exits when idle. ADR-0006 kept it until stopped.
 - An `rt` build older than this decision does not take the lock, so update the CLI and
   the MCP host together and restart open clients. Off Windows this also applies to the

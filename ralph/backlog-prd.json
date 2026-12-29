@@ -1919,8 +1919,8 @@
         "A process-level regression test covers start, launcher exit, typed invocation, and stop"
       ],
       "priority": 96,
-      "passes": false,
-      "notes": "P1. Reproduced during the 2026-08-26 command-port design session with the Release apphost. Tracked in docs/issues/open/architecture/rt-014-manual-daemon-start-exits-on-linux.md. This blocks live CLI daemon parity checks but not the contract-design work."
+      "passes": true,
+      "notes": "P1. Reproduced during the 2026-08-26 command-port design session with the Release apphost. Tracked in docs/issues/open/architecture/rt-014-manual-daemon-start-exits-on-linux.md. Resolved 2026-12-29: the daemon now leads its own session on Linux and macOS, so its starter's terminal or process group cannot end it. The command is now `rt maintainer daemon start`, and a daemon started by hand still exits when idle (ADR-0110)."
     },
     {
       "id": "US-145",
