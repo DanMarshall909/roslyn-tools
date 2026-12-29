@@ -179,7 +179,7 @@ internal sealed partial class BuildFileInertness
             if (!element.AncestorsAndSelf().Any(candidate => HasName(candidate, "Target"))
                 && texts.Any(text => DesignTimeRegex().IsMatch(text) || BuildOutputRegex().IsMatch(text)))
                 return "it behaves differently at design time";
-            if (IsPropertyOrMetadata(element) && element.Nodes().Any(node => node is XElement or XProcessingInstruction))
+            if (IsPropertyOrMetadata(element) && ContainsMarkup(element))
                 return "it sets a value that contains markup";
         }
 
@@ -325,6 +325,11 @@ internal sealed partial class BuildFileInertness
         element.Parent is { } parent
         && (HasName(parent, "PropertyGroup")
             || (parent.Parent is { } group && (HasName(group, "ItemGroup") || HasName(group, "ItemDefinitionGroup"))));
+
+    // MSBuild drops comments from a value, but not when the value contains other markup.
+    private static bool ContainsMarkup(XElement value) =>
+        value.Nodes().Any(node => node is XElement or XProcessingInstruction)
+        || (value.Nodes().Any(node => node is XCData) && value.Nodes().Any(node => node is XComment));
 
     // MSBuild keeps text beside a child element as part of a property's value.
     private static string OwnText(XElement element) =>

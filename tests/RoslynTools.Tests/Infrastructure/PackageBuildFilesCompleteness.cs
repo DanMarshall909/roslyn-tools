@@ -361,6 +361,7 @@ public class PackageBuildFilesCompleteness
     [InlineData("<PropertyGroup><SampleMode>$(DesignTimeBuild)<b /></SampleMode></PropertyGroup><PropertyGroup Condition=\"!$(SampleMode.StartsWith('true'))\">" + Defines + "</PropertyGroup>")]
     [InlineData("<PropertyGroup><SampleMode><b /><!--$(DesignTimeBuild)--></SampleMode></PropertyGroup><PropertyGroup Condition=\"!$(SampleMode.Contains('true'))\">" + Defines + "</PropertyGroup>")]
     [InlineData("<PropertyGroup><SampleMode><?x $(DesignTimeBuild)?></SampleMode></PropertyGroup><PropertyGroup Condition=\"!$(SampleMode.Contains('true'))\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup><SampleMode>x<![CDATA[y]]><!--$(DesignTimeBuild)--></SampleMode></PropertyGroup><PropertyGroup Condition=\"!$(SampleMode.Contains('true'))\">" + Defines + "</PropertyGroup>")]
     [InlineData("<ItemDefinitionGroup><Compile><SampleMode><b /><!--$(DesignTimeBuild)--></SampleMode></Compile></ItemDefinitionGroup>")]
     [InlineData("<Target Name=\"Core%43ompile\"><Message Text=\"replaced\" /></Target>")]
     [InlineData("<Target Name=\"Mode\"><PropertyGroup><SampleLoad>$(DesignTimeBuild)</SampleLoad></PropertyGroup></Target><Target Name=\"Trim\" AfterTargets=\"ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets\" DependsOnTargets=\"Mode\"><ItemGroup><Analyzer Remove=\"@(Analyzer)\" Condition=\"'$(SampleLoad)' == 'true'\" /></ItemGroup></Target>")]
