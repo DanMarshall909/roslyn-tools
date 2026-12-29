@@ -1,0 +1,86 @@
+# ADR-0111: Package build files and workspace completeness
+
+- Status: Accepted
+- Date: 2026-12-29
+
+## Context
+
+A NuGet package can add MSBuild files to a project. NuGet lists them in two generated files,
+`obj/<project>.nuget.g.props` and `obj/<project>.nuget.g.targets`. The input fingerprint cannot
+follow the package paths in those files without running MSBuild, so it marks the inputs as
+non-reusable: a loaded workspace must not be kept and served again.
+
+[ADR-0021](0021-authoritative-workspace-acquisition-evidence.md) also used that mark to decide
+completeness. Any project that referenced xUnit, or targeted `netstandard2.0`, was therefore
+`Partial`. `find-unused` gave low confidence and `delete-unreferenced` refused to run, although
+everything had loaded.
+
+The two questions are different. Reuse asks whether a later change would be noticed.
+Completeness asks whether this load saw everything the real build compiles. A package can still
+break the second one: a target that the load skips can add source, and a method used only there
+would look unused.
+
+## Decision
+
+Completeness no longer requires reusable inputs. It accepts a non-reusable capture only when all
+of these hold:
+
+- the only files that prevent reuse are NuGet's two generated files and files inside restored
+  packages;
+- nothing else prevents reuse, such as an environment override or a solution path that cannot be
+  resolved;
+- every package and package build file in `project.assets.json` exists;
+- every evaluated build file outside the SDK is **inert**, including the project itself and the
+  outer build of a project with several target frameworks.
+
+A file is inert when nothing in it can make a real build compile something the load did not see.
+This is an allow-list. The known safe steps are messages, copies to the publish folder, one kind
+of write to the output folder, items and properties no other file mentions, and the exact steps
+that Microsoft.NET.Test.Sdk, coverage packages and analyzer packages use. Anything else is a
+doubt and keeps the workspace `Partial`. The `workspace:input-set` detail names the file and the
+reason.
+
+The other conditions do not change. Every imported build file is hashed as a required input
+before it is read, all captures must agree, and the check that runs after semantic work accepts a
+non-reusable capture only if it is identical to the one the load accepted.
+
+Reuse does not change. A non-reusable workspace is loaded again for every request and is never
+served from the cache.
+
+| Reason inputs are not reusable | Completeness |
+| --- | --- |
+| Generated NuGet files and package files: present, unchanged and inert | Accepted |
+| The same files: missing, changed during the load, or not inert | `Partial` |
+| Custom targets or tasks in the project or in `Directory.Build` files | `Partial` |
+| Environment overrides, unresolved solution or restore paths, projects outside the worktree | `Partial` |
+| Unproven Git or SourceLink state, strong-name key inputs | `Partial` |
+
+The last row probably affects only reuse. The fingerprint does not say which of those causes
+applied, so they are not accepted.
+
+## Consequences
+
+- Ordinary test projects and `netstandard2.0` libraries can be `Complete`.
+- A package with a build step that is not on the list keeps its projects `Partial`, even when the
+  step is harmless. Supporting it means adding the step and a test.
+- A new version of Microsoft.NET.Test.Sdk that changes its entry-point target gives `Partial`
+  until the new steps are added.
+- Projects with package build files still load again for each request.
+
+## Alternatives considered
+
+- **Accept every package build file that is present and unchanged.** Rejected: a package target
+  can generate source that the load never sees, which would allow deletion of code in use.
+- **List known package names.** Rejected: the content of a package decides what it does, and it
+  changes between versions.
+- **Follow package paths in the fingerprint so that the inputs become reusable.** Rejected here:
+  it would loosen caching, and it would not show what the targets do.
+- **Run the real build and compare.** Rejected: it is slow, writes files and runs arbitrary code.
+
+## References
+
+- Related ADRs: [0017](0017-bounded-read-only-workspace-reuse.md),
+  [0021](0021-authoritative-workspace-acquisition-evidence.md),
+  [0081](0081-bounded-cli-workspace-evidence.md)
+- Related docs: [architecture overview](../architecture-overview.md),
+  [workspace acquisition evidence](../workspace-acquisition-preview.md)

@@ -606,6 +606,11 @@ names a bounded, prioritized sample in its failure detail while retaining
 `Partial`. Other causes can still make the input set non-reusable, and the
 sample does not prove that the listed files are the only blockers.
 
+Non-reusable does not always mean `Partial`. Build files that restored packages
+add are accepted when they are present, unchanged and known not to affect what is
+compiled. The workspace is still never served from the cache. See
+[ADR-0111](adr/0111-package-build-files-and-completeness.md).
+
 Beneath the workspace assessment sits a document-level precondition: absence of references
 is evidence only where the source was understood. A document carrying a syntax error makes
 no absence claim at all, and a symbol is reported as an unused method only where the

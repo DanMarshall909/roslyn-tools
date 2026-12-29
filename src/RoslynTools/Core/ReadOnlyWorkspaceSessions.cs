@@ -98,7 +98,8 @@ internal readonly record struct WorkspaceInputFingerprintResult(
     string Value,
     bool Reusable = true,
     bool SnapshotConsistent = true,
-    IReadOnlyList<string>? NonReusableBuildInputPaths = null);
+    IReadOnlyList<string>? NonReusableBuildInputPaths = null,
+    bool HasUnattributedReuseBlocker = false);
 
 internal interface IWorkspaceEnvironmentIdentity
 {
@@ -643,7 +644,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             Convert.ToHexString(hash.GetHashAndReset()),
             discovery.Reusable,
             snapshotConsistent,
-            discovery.NonReusableBuildInputPaths);
+            discovery.NonReusableBuildInputPaths,
+            discovery.HasUnattributedReuseBlocker);
     }
 
     private async Task<SemanticInputDiscovery> DiscoverSemanticInputsAsync(
@@ -721,6 +723,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             paths,
             opaqueBuildInputs,
             canSkipLegacySdkExtensionImports);
+        // Everything found so far applies to the whole workspace. Later reasons name a build file.
+        var hasUnattributedReuseBlocker = !reusable;
 
         var buildInputs = new Queue<string>();
         foreach (var path in paths.Where(path => IsBuildInput(path)
@@ -771,7 +775,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             gitInputs.Values,
             nonReusableBuildInputPaths.Count == 0
                 ? null
-                : nonReusableBuildInputPaths.OrderBy(path => path, PathComparer).ToArray());
+                : nonReusableBuildInputPaths.OrderBy(path => path, PathComparer).ToArray(),
+            hasUnattributedReuseBlocker);
     }
 
     private bool AddDefaultMsBuildWildcardHookInputs(
@@ -3392,7 +3397,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         IReadOnlyList<string> Paths,
         bool Reusable,
         IReadOnlyList<string>? Values = null,
-        IReadOnlyList<string>? NonReusableBuildInputPaths = null);
+        IReadOnlyList<string>? NonReusableBuildInputPaths = null,
+        bool HasUnattributedReuseBlocker = false);
 
     private enum GitRepositoryInputState
     {
