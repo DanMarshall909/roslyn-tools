@@ -52,8 +52,13 @@ a property that another target copies from `DesignTimeBuild`:
 
 - the test entry point is accepted only with a condition and body that Microsoft.NET.Test.Sdk
   ships, and only when no other target mentions what it reads;
-- an analyzer removal is accepted only when every target in its file runs at the same point in a
-  load and in a real build, and reads only the analyzers, its own items and project switches.
+- an analyzer removal is accepted only when its whole target is one of the three that
+  System.Text.Json and the Microsoft.Extensions packages ship, apart from the package's own names.
+  The target that collects the analyzers must match too, nothing else may mention their names, and
+  no target may set the switch that turns the removal on.
+
+Whether another file mentions a name is decided by comparing whole words. MSBuild names may contain
+a hyphen, which splits a word, so a name with a hyphen always counts as mentioned.
 
 The other conditions do not change. Every imported build file is hashed as a required input
 before it is read, all captures must agree, and the check that runs after semantic work accepts a
@@ -79,8 +84,8 @@ applied, so they are not accepted.
 - Ordinary test projects and `netstandard2.0` libraries can be `Complete`.
 - A package with a build step that is not on the list keeps its projects `Partial`, even when the
   step is harmless. Supporting it means adding the step and a test.
-- A new version of Microsoft.NET.Test.Sdk that changes its entry-point target gives `Partial`
-  until the new steps are added.
+- A new version of Microsoft.NET.Test.Sdk that changes its entry-point target, or of an analyzer
+  package that changes how it removes analyzers, gives `Partial` until the new steps are added.
 - Projects with package build files still load again for each request.
 - These checks apply only when package build files are what prevents reuse. A project without them
   is judged as before, so changed central versions, response files, solution mappings and similar

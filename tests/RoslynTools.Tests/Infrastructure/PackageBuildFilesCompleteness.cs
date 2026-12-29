@@ -42,14 +42,33 @@ public class PackageBuildFilesCompleteness
     private const string AnalyzerTargets =
         """
         <Project>
-          <Target Name="SampleGatherAnalyzers">
-            <ItemGroup><SampleAnalyzer Include="@(Analyzer)" Condition="'%(Analyzer.NuGetPackageId)' == 'Sample.Build'" /></ItemGroup>
+          <Target Name="_Sample_BuildGatherAnalyzers">
+            <ItemGroup><_Sample_BuildAnalyzer Include="@(Analyzer)" Condition="'%(Analyzer.NuGetPackageId)' == 'Sample.Build'" /></ItemGroup>
           </Target>
-          <Target Name="SampleMultiTargeting" Condition="'$(SupportsRoslynComponentVersioning)' != 'true'" AfterTargets="ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets" DependsOnTargets="SampleGatherAnalyzers">
-            <ItemGroup><Analyzer Remove="@(SampleAnalyzer)" Condition="$([System.String]::Copy('%(SampleAnalyzer.Identity)').IndexOf('roslyn4')) &gt;= 0" /></ItemGroup>
+          <Target Name="_Sample_BuildAnalyzerMultiTargeting" Condition="'$(SupportsRoslynComponentVersioning)' != 'true'" AfterTargets="ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets" DependsOnTargets="_Sample_BuildGatherAnalyzers">
+            <ItemGroup><Analyzer Remove="@(_Sample_BuildAnalyzer)" Condition="$([System.String]::Copy('%(_Sample_BuildAnalyzer.Identity)').IndexOf('roslyn4')) &gt;= 0" /></ItemGroup>
           </Target>
-          <Target Name="SampleRemoveAnalyzers" Condition="'$(DisableSampleGenerator)' == 'true'" AfterTargets="ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets" DependsOnTargets="SampleGatherAnalyzers">
-            <ItemGroup><Analyzer Remove="@(SampleAnalyzer)" /></ItemGroup>
+          <Target Name="_Sample_BuildRemoveAnalyzers" Condition="'$(DisableSampleBuildSourceGenerator)' == 'true'" AfterTargets="ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets" DependsOnTargets="_Sample_BuildGatherAnalyzers">
+            <ItemGroup><Analyzer Remove="@(_Sample_BuildAnalyzer)" /></ItemGroup>
+          </Target>
+        </Project>
+        """;
+
+    // The shape Microsoft.Extensions.Configuration.Binder ships.
+    private const string BinderTargets =
+        """
+        <Project InitialTargets="NETStandardCompatError_Sample_Build">
+          <PropertyGroup Condition="'$(EnableConfigurationBindingGenerator)' == 'true'">
+            <InterceptorsPreviewNamespaces>$(InterceptorsPreviewNamespaces);Sample.Build.SourceGeneration</InterceptorsPreviewNamespaces>
+          </PropertyGroup>
+          <Target Name="_Sample_Build_RemoveAnalyzer" Condition="'$(EnableConfigurationBindingGenerator)' != 'true'" AfterTargets="ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets">
+            <ItemGroup><Analyzer Remove="@(Analyzer->WithMetadataValue('NuGetPackageId', 'Sample.Build'))" /></ItemGroup>
+          </Target>
+          <Target Name="NETStandardCompatError_Sample_Build" Condition="'$(SuppressTfmSupportBuildWarnings)' == ''">
+            <PropertyGroup>
+              <_Sample_Build_Compatible_TargetFramework Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'netcoreapp2.0')) AND !$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">net8.0</_Sample_Build_Compatible_TargetFramework>
+            </PropertyGroup>
+            <Warning Condition="'$(_Sample_Build_Compatible_TargetFramework)' != ''" Text="Sample.Build doesn't support $(TargetFramework)." />
           </Target>
         </Project>
         """;
@@ -139,10 +158,12 @@ public class PackageBuildFilesCompleteness
         ShouldBePartialBecauseOf(loaded, project.TargetsPath);
     }
 
-    [Fact]
-    public async Task analyzers_removed_by_a_project_switch_are_complete()
+    [Theory]
+    [InlineData(AnalyzerTargets)]
+    [InlineData(BinderTargets)]
+    public async Task analyzers_removed_by_a_project_switch_are_complete(string targets)
     {
-        using var project = await RestoredPackageProject.CreateAsync(targets: AnalyzerTargets);
+        using var project = await RestoredPackageProject.CreateAsync(targets: targets);
 
         var loaded = await project.LoadAsync();
 
@@ -150,11 +171,14 @@ public class PackageBuildFilesCompleteness
     }
 
     [Theory]
-    [InlineData("'$(DisableSampleGenerator)' == 'true'", "Exists('$(OutputPath)marker')")]
-    [InlineData("'$(DisableSampleGenerator)' == 'true'", "'$(ResolveAssemblyReferencesSilent)' == 'true'")]
-    [InlineData("Name=\"SampleGatherAnalyzers\"", "Name=\"SampleGatherAnalyzers\" BeforeTargets=\"BeforeBuild\"")]
+    [InlineData("'$(DisableSampleBuildSourceGenerator)' == 'true'", "Exists('$(OutputPath)marker')")]
+    [InlineData("'$(DisableSampleBuildSourceGenerator)' == 'true'", "'$(ResolveAssemblyReferencesSilent)' == 'true'")]
+    [InlineData("Name=\"_Sample_BuildGatherAnalyzers\"", "Name=\"_Sample_BuildGatherAnalyzers\" BeforeTargets=\"BeforeBuild\"")]
     [InlineData("'%(Analyzer.NuGetPackageId)' == 'Sample.Build'", "'@(ReferencePath)' == ''")]
-    [InlineData("</Project>", "<Target Name=\"Map\" BeforeTargets=\"CoreCompile\"><MSBuild Projects=\"@(AnnotatedProjects->'%(FullPath)')\" Targets=\"InitializeSourceRootMappedPaths\" Properties=\"TargetFramework=%(AnnotatedProjects.NearestTargetFramework)\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"SampleAnalyzer\" /></MSBuild></Target></Project>")]
+    [InlineData("</Project>", "<Target Name=\"SampleMark\" AfterTargets=\"ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets\"><ItemGroup><SampleMarker Include=\"obj/**/*.dll\" /><Analyzer Remove=\"@(Analyzer)\" Condition=\"'@(SampleMarker)' == ''\" /></ItemGroup></Target></Project>")]
+    [InlineData("</Project>", "<PropertyGroup><BuildDependsOn>_Sample_BuildRemoveAnalyzers;$(BuildDependsOn)</BuildDependsOn></PropertyGroup></Project>")]
+    [InlineData("</Project>", "<Target Name=\"SampleMode\" BeforeTargets=\"ResolvePackageAssets\"><PropertyGroup><DisableSampleBuildSourceGenerator>$(DesignTimeBuild)</DisableSampleBuildSourceGenerator></PropertyGroup></Target></Project>")]
+    [InlineData("</Project>", "<Target Name=\"SampleMap\" BeforeTargets=\"CoreCompile\"><MSBuild Projects=\"@(AnnotatedProjects->'%(FullPath)')\" Targets=\"InitializeSourceRootMappedPaths\" Properties=\"TargetFramework=%(AnnotatedProjects.NearestTargetFramework)\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"_Sample_BuildAnalyzer\" /></MSBuild></Target></Project>")]
     public async Task an_analyzer_removal_that_depends_on_build_state_is_partial(string shipped, string changed)
     {
         AnalyzerTargets.ShouldContain(shipped);
@@ -284,6 +308,18 @@ public class PackageBuildFilesCompleteness
         var loaded = await project.LoadAsync();
 
         ShouldBePartialBecauseOf(loaded, project.ProjectPath);
+    }
+
+    [Fact]
+    public async Task a_hyphenated_property_shared_between_package_files_is_partial()
+    {
+        using var project = await RestoredPackageProject.CreateAsync(
+            props: "<Project><Target Name=\"SampleMode\" BeforeTargets=\"ResolvePackageAssets\"><PropertyGroup><Sample-Load>$(DesignTimeBuild)</Sample-Load></PropertyGroup></Target></Project>",
+            targets: "<Project><Target Name=\"Trim\" AfterTargets=\"ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets\"><ItemGroup><Analyzer Remove=\"@(Analyzer)\" Condition=\"'$(Sample-Load)' == 'true'\" /></ItemGroup></Target></Project>");
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.PropsPath);
     }
 
     [Theory]

@@ -15,9 +15,6 @@ internal sealed partial class BuildFileInertness
 {
     private const string GeneratedProgramProperty = "GeneratedProgramFile";
 
-    // The load runs these two SDK targets as well, so analyzers removed after them are gone from both.
-    private const string AfterPackageAssets = "ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets";
-
     private static readonly HashSet<string> TargetAttributes = Names(
         "Name", "Condition", "BeforeTargets", "AfterTargets", "DependsOnTargets", "Label");
 
@@ -39,11 +36,6 @@ internal sealed partial class BuildFileInertness
 
     private static readonly HashSet<string> SourceRootQueryAttributes = Names(
         "Projects", "Targets", "Properties", "BuildInParallel", "SkipNonexistentTargets", "Condition");
-
-    // The only SDK properties that shipped packages test before they remove an analyzer. A load and a
-    // real build give them the same value.
-    private static readonly HashSet<string> AnalyzerSwitches = Names(
-        "SupportsRoslynComponentVersioning", "EnableConfigurationBindingGenerator");
 
     // The conditions of the entry point in Microsoft.NET.Test.Sdk 17.8.0 to 18.4.0, and since 18.11.0.
     private static readonly string[] TestEntryPointConditions =
@@ -75,6 +67,63 @@ internal sealed partial class BuildFileInertness
           <Warning Condition="@(ProgramCompiles-&gt;Count()) != 0" Text="A 'Program.fs' file can be automatically generated for F# .NET Core test projects. To fix this warning, either delete the file from the project, or set the &lt;GenerateProgramFile&gt; property to 'false'." />
         </Target>
         """).Elements());
+
+    private static readonly (string Placeholder, string Group, string Value)[] ShapePlaceholders =
+    [
+        ("NAME", "name", @"\w+"),
+        ("ID", "id", @"[\w.]+"),
+        ("SWITCH", "switch", @"Disable\w+SourceGenerator")
+    ];
+
+    // How System.Text.Json and the Microsoft.Extensions packages collect their analyzers. NAME, ID and
+    // SWITCH stand for the package's own names.
+    private static readonly Regex AnalyzerGathering = Shape(
+        """
+        <Target Name="_NAMEGatherAnalyzers">
+          <ItemGroup>
+            <_NAMEAnalyzer Include="@(Analyzer)" Condition="'%(Analyzer.NuGetPackageId)' == 'ID'" />
+          </ItemGroup>
+        </Target>
+        """);
+
+    // The three ways those packages remove them. The load runs the two SDK targets named here as well,
+    // so analyzers removed after them are gone from both.
+    private static readonly Regex[] AnalyzerRemovals =
+    [
+        Shape(
+            """
+            <Target Name="_NAMEAnalyzerMultiTargeting"
+                    Condition="'$(SupportsRoslynComponentVersioning)' != 'true'"
+                    AfterTargets="ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets"
+                    DependsOnTargets="_NAMEGatherAnalyzers">
+              <ItemGroup>
+                <Analyzer Remove="@(_NAMEAnalyzer)"
+                          Condition="$([System.String]::Copy('%(_NAMEAnalyzer.Identity)').IndexOf('roslyn4')) &gt;= 0" />
+              </ItemGroup>
+            </Target>
+            """),
+        Shape(
+            """
+            <Target Name="_NAMERemoveAnalyzers"
+                    Condition="'$(SWITCH)' == 'true'"
+                    AfterTargets="ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets"
+                    DependsOnTargets="_NAMEGatherAnalyzers">
+              <ItemGroup>
+                <Analyzer Remove="@(_NAMEAnalyzer)" />
+              </ItemGroup>
+            </Target>
+            """),
+        Shape(
+            """
+            <Target Name="_NAME_RemoveAnalyzer"
+                    Condition="'$(EnableConfigurationBindingGenerator)' != 'true'"
+                    AfterTargets="ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets">
+              <ItemGroup>
+                <Analyzer Remove="@(Analyzer-&gt;WithMetadataValue('NuGetPackageId', 'ID'))" />
+              </ItemGroup>
+            </Target>
+            """)
+    ];
 
     private readonly Project _evaluated;
     private readonly IReadOnlyDictionary<string, XDocument> _files;
@@ -162,18 +211,18 @@ internal sealed partial class BuildFileInertness
             return false;
 
         return IsTestEntryPoint(target, document)
-               || target.Elements().All(element => IsInertStep(element, target, document, path));
+               || IsShippedAnalyzerRemoval(target, document, path)
+               || target.Elements().All(element => IsInertStep(element, target, path));
     }
 
-    private bool IsInertStep(XElement step, XElement target, XDocument document, string path)
+    private bool IsInertStep(XElement step, XElement target, string path)
     {
         if (HasName(step, "PropertyGroup"))
             return step.Elements().All(property => IsPrivate(property.Name.LocalName, path)
                                                    || HarmlessProperties.Contains(property.Name.LocalName));
         if (HasName(step, "ItemGroup"))
             return step.Elements().All(item => IsPrivate(item.Name.LocalName, path)
-                                               || HarmlessItems.Contains(item.Name.LocalName)
-                                               || IsAnalyzerRemoval(item, target, document, path));
+                                               || HarmlessItems.Contains(item.Name.LocalName));
         if (MessageTasks.Contains(step.Name.LocalName))
             return !step.HasElements;
         if (HasName(step, "Copy"))
@@ -194,36 +243,28 @@ internal sealed partial class BuildFileInertness
             .Any(other => Words(other.ToString()).Overlaps(TestEntryPointInputs))
         && File.Exists(_evaluated.GetPropertyValue(GeneratedProgramProperty));
 
-    private bool IsAnalyzerRemoval(XElement item, XElement target, XDocument document, string path) =>
-        HasName(item, "Analyzer")
-        && !item.HasElements
-        && item.Attributes().All(attribute => attribute.Name.LocalName is "Remove" or "Condition")
-        && Value(target, "AfterTargets") == AfterPackageAssets
-        && Targets(document).All(other => IsSameInEveryBuild(other, path))
-        && !document.Descendants().Any(element => DesignTimeRegex().IsMatch(element.Value)
-            || element.Attributes().Any(attribute => DesignTimeRegex().IsMatch(attribute.Value)));
-
-    // Every target beside an analyzer removal could feed it, so each must run at the same point with
-    // the same result in a load and in a real build.
-    private bool IsSameInEveryBuild(XElement target, string path)
+    private bool IsShippedAnalyzerRemoval(XElement target, XDocument document, string path)
     {
-        var texts = target.DescendantsAndSelf()
-            .SelectMany(element => element.Attributes().Select(attribute => attribute.Value)
-                .Concat(element.HasElements ? [] : [element.Value]))
-            .ToArray();
-        return IsPrivate(Value(target, "Name") ?? "", path)
-               && Value(target, "BeforeTargets") is null
-               && Value(target, "AfterTargets") is null or AfterPackageAssets
-               && target.Elements().All(step => HasName(step, "PropertyGroup")
-                                                || HasName(step, "ItemGroup")
-                                                || MessageTasks.Contains(step.Name.LocalName))
-               && !texts.Any(text => BuildStateRegex().IsMatch(text))
-               && texts.SelectMany(text => PropertyNameRegex().Matches(text)).Select(match => match.Groups["name"].Value)
-                   .All(name => !_assignedInTargets.Contains(name)
-                                && (AnalyzerSwitches.Contains(name) || !IsNamedBySdk(name)))
-               && texts.SelectMany(text => ItemNameRegex().Matches(text)).Select(match => match.Groups["name"].Value)
-                   .All(name => name == "Analyzer" || IsPrivate(name, path));
+        var removal = AnalyzerRemovals.Select(shape => shape.Match(Canonical([target])))
+            .FirstOrDefault(match => match.Success);
+        if (removal is null)
+            return false;
+
+        // Nothing but the package's own shipped targets may mention the names they use.
+        var package = removal.Groups["name"].Value;
+        var rest = new XElement(document.Root!);
+        foreach (var shipped in rest.Descendants().Where(element => IsShippedFor(package, element)).ToArray())
+            shipped.Remove();
+        var restWords = Words(rest.ToString());
+        string[] names = [Value(target, "Name")!, $"_{package}GatherAnalyzers", $"_{package}Analyzer"];
+        return names.All(name => IsPrivate(name, path) && !restWords.Contains(name))
+               && !_assignedInTargets.Contains(removal.Groups["switch"].Value);
     }
+
+    private static bool IsShippedFor(string package, XElement element) =>
+        HasName(element, "Target")
+        && AnalyzerRemovals.Append(AnalyzerGathering)
+            .Any(shape => shape.Match(Canonical([element])).Groups["name"].Value == package);
 
     // Publishing happens after compilation.
     private static bool IsPublishCopy(XElement task, XElement target) =>
@@ -261,12 +302,11 @@ internal sealed partial class BuildFileInertness
     }
 
     // Private means that no other evaluated file mentions the name, so nothing else can react to it.
+    // The word search would miss a name that contains a hyphen, so such a name is never private.
     private bool IsPrivate(string name, string path) =>
-        name.Length > 0
-        && !IsNamedBySdk(name)
+        PlainNameRegex().IsMatch(name)
+        && !_sdkFiles.Any(file => SdkWords(file.FullPath).Contains(name))
         && !_words.Any(file => file.Key != path && file.Value.Contains(name));
-
-    private bool IsNamedBySdk(string name) => _sdkFiles.Any(file => SdkWords(file.FullPath).Contains(name));
 
     private HashSet<string> SdkWords(string path)
     {
@@ -292,8 +332,22 @@ internal sealed partial class BuildFileInertness
     private static string Canonical(IEnumerable<XElement> elements) => string.Concat(elements.Select(element =>
         $"<{element.Name.LocalName}"
         + string.Concat(element.Attributes().OrderBy(attribute => attribute.Name.LocalName, StringComparer.Ordinal)
-            .Select(attribute => $" {attribute.Name.LocalName}=[{attribute.Value}]"))
+            .Select(attribute => $" {attribute.Name.LocalName}=[{attribute.Value.Replace("]", "]]", StringComparison.Ordinal)}]"))
         + $">{(element.HasElements ? Canonical(element.Elements()) : element.Value.Trim())}</>"));
+
+    // Matches the canonical form of a target, where each placeholder has one value throughout.
+    private static Regex Shape(string target)
+    {
+        var pattern = Regex.Escape(Canonical([XElement.Parse(target)]));
+        foreach (var (placeholder, group, value) in ShapePlaceholders)
+        {
+            var occurrence = new Regex(placeholder);
+            pattern = occurrence.Replace(pattern, $"(?<{group}>{value})", 1);
+            pattern = occurrence.Replace(pattern, $@"\k<{group}>");
+        }
+
+        return new Regex($"^{pattern}$", RegexOptions.CultureInvariant);
+    }
 
     private static HashSet<string> Names(params string[] names) => new(names, StringComparer.OrdinalIgnoreCase);
 
@@ -313,15 +367,8 @@ internal sealed partial class BuildFileInertness
     [GeneratedRegex(@"^\$\(\[MSBuild\]::EnsureTrailingSlash\('\$\(OutputPath\)'\)\)\.?\w+\$\(AssemblyName\)$")]
     private static partial Regex OutputFileRegex();
 
-    // Files on disk, and property functions other than those on text.
-    [GeneratedRegex(@"\bExists\s*\(|\$\(\s*\[(?!System\.String\]::)", RegexOptions.IgnoreCase)]
-    private static partial Regex BuildStateRegex();
-
-    [GeneratedRegex(@"\$\(\s*(?<name>\w+)")]
-    private static partial Regex PropertyNameRegex();
-
-    [GeneratedRegex(@"@\(\s*(?<name>\w+)|%\(\s*(?<name>\w+)\s*\.")]
-    private static partial Regex ItemNameRegex();
+    [GeneratedRegex(@"^\w+$")]
+    private static partial Regex PlainNameRegex();
 
     [GeneratedRegex(@"\w+")]
     private static partial Regex WordRegex();
