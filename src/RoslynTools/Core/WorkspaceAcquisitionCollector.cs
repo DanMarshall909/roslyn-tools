@@ -116,6 +116,8 @@ internal static class WorkspaceAcquisitionCollector
             : Environment.GetEnvironmentVariable("Configuration") ?? "Debug";
         var sdkIdentities = new HashSet<string>(StringComparer.Ordinal);
         var packageBuildFiles = new PackageBuildFiles();
+        if (seed.Manifest.SolutionPath is { } solutionPath)
+            packageBuildFiles.ObserveSolution(solutionPath, configuration);
         var isClosed = seed.Diagnostics.All(diagnostic => diagnostic.Impact == CompletenessDiagnosticImpact.None);
 
         foreach (var input in seed.Manifest.Inputs.Where(input => !input.Id.StartsWith("scope:", StringComparison.Ordinal)))

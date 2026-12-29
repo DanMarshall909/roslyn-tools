@@ -207,6 +207,154 @@ public class PackageBuildFilesCompleteness
         ShouldBePartialBecauseOf(loaded, project.ProjectPath);
     }
 
+    [Theory]
+    [InlineData("<PropertyGroup><PostBuildEvent>generate</PostBuildEvent></PropertyGroup>")]
+    [InlineData("<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" ReferenceOutputAssembly=\"false\" AdditionalProperties=\"Flavor=X\" /></ItemGroup>")]
+    public async Task a_project_setting_that_only_a_real_build_applies_is_partial(string projectXml)
+    {
+        using var project = await RestoredPackageProject.CreateAsync(projectXml: projectXml);
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.ProjectPath);
+    }
+
+    [Theory]
+    [InlineData("<PropertyGroup Condition=\"'$(SolutionPath)' != ''\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup Condition=\"'$(CurrentSolutionConfigurationContents)' != ''\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup Condition=\"'$(DOTNET_CLI_TELEMETRY_SESSIONID)' != ''\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<Target Name=\"Mode\"><PropertyGroup><SampleLoad>$(DesignTimeBuild)</SampleLoad></PropertyGroup></Target><Target Name=\"Trim\" AfterTargets=\"ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets\" DependsOnTargets=\"Mode\"><ItemGroup><Analyzer Remove=\"@(Analyzer)\" Condition=\"'$(SampleLoad)' == 'true'\" /></ItemGroup></Target>")]
+    [InlineData("<Target Name=\"Map\" BeforeTargets=\"CoreCompile\"><MSBuild Projects=\"$(MSBuildThisFileDirectory)generate.proj\" Targets=\"CoverletGetPathMap\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"SampleMapped\" /></MSBuild></Target>")]
+    public async Task package_files_that_can_tell_a_real_build_from_a_load_are_partial(string content)
+    {
+        using var project = await RestoredPackageProject.CreateAsync(targets: $"<Project>{content}</Project>");
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.TargetsPath);
+    }
+
+    [Fact]
+    public async Task a_package_file_that_reads_the_environment_is_partial()
+    {
+        using var project = await RestoredPackageProject.CreateAsync(
+            targets: "<Project><PropertyGroup Condition=\"'$([System.Environment]::GetEnvironmentVariable('DOTNET_HOST_PATH'))' != ''\">"
+                     + Defines + "</PropertyGroup></Project>");
+
+        var loaded = await project.LoadAsync();
+
+        loaded.Completeness.State.ShouldBe(WorkspaceCompletenessState.Partial);
+        InputSet(loaded).State.ShouldBe(SemanticInputState.Failed);
+    }
+
+    [Fact]
+    public async Task centrally_managed_versions_that_match_the_restore_are_complete()
+    {
+        using var project = await RestoredPackageProject.CreateAsync(centralVersions: true);
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBeComplete(loaded);
+    }
+
+    [Fact]
+    public async Task a_central_version_changed_since_the_restore_is_partial()
+    {
+        using var project = await RestoredPackageProject.CreateAsync(centralVersions: true);
+        await ReplaceAsync(project.CentralVersionsPath, "Version=\"1.0.0\"", "Version=\"2.0.0\"");
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.ProjectPath);
+    }
+
+    [Theory]
+    [InlineData("Version=\"1.0.0\"", "Version=\"[2.0.0,3.0.0)\"")]
+    [InlineData("Version=\"1.0.0\"", "Version=\"1.0.0\" ExcludeAssets=\"build\"")]
+    [InlineData("Version=\"1.0.0\"", "Version=\"1.0.0\" PrivateAssets=\"none\"")]
+    [InlineData("<PackageReference Include=\"Sample.Build\" Version=\"1.0.0\" />", "")]
+    public async Task a_package_reference_changed_since_the_restore_is_partial(string restored, string changed)
+    {
+        using var project = await RestoredPackageProject.CreateAsync();
+        await ReplaceAsync(project.ProjectPath, restored, changed);
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.ProjectPath);
+    }
+
+    [Theory]
+    [InlineData("1.0")]
+    [InlineData("1.0.0.0")]
+    [InlineData("[1.0.0, )")]
+    public async Task another_spelling_of_the_restored_version_is_complete(string version)
+    {
+        using var project = await RestoredPackageProject.CreateAsync();
+        await ReplaceAsync(project.ProjectPath, "Version=\"1.0.0\"", $"VersionOverride=\"{version}\"");
+
+        var loaded = await project.LoadAsync();
+
+        InputSet(loaded).State.ShouldNotBe(SemanticInputState.Failed, InputSet(loaded).Detail);
+    }
+
+    [Fact]
+    public async Task a_restored_build_file_the_project_does_not_import_is_partial()
+    {
+        using var project = await RestoredPackageProject.CreateAsync();
+        File.Delete(project.GeneratedPropsPath);
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.PropsPath);
+    }
+
+    [Theory]
+    [InlineData("-p:Extra=true", false)]
+    [InlineData("# only a comment", true)]
+    public async Task a_response_file_with_options_is_partial(string content, bool complete)
+    {
+        using var project = await RestoredPackageProject.CreateAsync();
+        var path = Path.Combine(project.RootDir, "Directory.Build.rsp");
+        await File.WriteAllTextAsync(path, content);
+
+        var loaded = await project.LoadAsync();
+
+        if (complete)
+            ShouldBeComplete(loaded);
+        else
+            ShouldBePartialBecauseOf(loaded, path);
+    }
+
+    [Fact]
+    public async Task a_solution_that_builds_another_configuration_is_partial()
+    {
+        using var project = await RestoredPackageProject.CreateAsync();
+        await ReplaceAsync(
+            project.SolutionPath,
+            "Debug|Any CPU.ActiveCfg = Debug|Any CPU",
+            "Debug|Any CPU.ActiveCfg = Release|Any CPU");
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.SolutionPath);
+    }
+
+    [Theory]
+    [InlineData("<Project Path=\"App.csproj\" />", false)]
+    [InlineData("<Project Path=\"App.csproj\"><BuildType Solution=\"Release|*\" Project=\"Debug\" /></Project>", false)]
+    [InlineData("<Project Path=\"App.csproj\"><Platform Solution=\"*|x64\" Project=\"x64\" /></Project>", false)]
+    [InlineData("<Project Path=\"App.csproj\"><BuildType Solution=\"Debug|*\" Project=\"Release\" /></Project>", true)]
+    [InlineData("<Project Path=\"App.csproj\"><BuildType Project=\"Release\" /></Project>", true)]
+    [InlineData("<Project Path=\"App.csproj\"><Platform Project=\"x64\" /></Project>", true)]
+    public void an_xml_solution_shows_whether_it_maps_the_debug_configuration(string content, bool maps)
+    {
+        using var files = new WorkspaceLoaderTestProject();
+        var path = Path.Combine(files.RootDir, "Sample.slnx");
+        File.WriteAllText(path, $"<Solution>{content}</Solution>");
+
+        RealBuildSettings.MapsConfiguration(path, "Debug").ShouldBe(maps);
+    }
+
     [Fact]
     public async Task a_complete_workspace_that_is_not_reusable_is_loaded_again()
     {
@@ -226,6 +374,13 @@ public class PackageBuildFilesCompleteness
         first.Completeness.State.ShouldBe(WorkspaceCompletenessState.Complete);
         second.Completeness.State.ShouldBe(WorkspaceCompletenessState.Complete);
         telemetry.Kinds.ShouldBe([WorkspaceCacheEventKind.Load, WorkspaceCacheEventKind.Refresh]);
+    }
+
+    private static async Task ReplaceAsync(string path, string old, string replacement)
+    {
+        var text = await File.ReadAllTextAsync(path);
+        text.ShouldContain(old);
+        await File.WriteAllTextAsync(path, text.Replace(old, replacement, StringComparison.Ordinal));
     }
 
     private static SemanticInputOutcome InputSet(WorkspaceLoadResult loaded) =>

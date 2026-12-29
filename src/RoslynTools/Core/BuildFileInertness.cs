@@ -33,6 +33,13 @@ internal sealed partial class BuildFileInertness
     private static readonly HashSet<string> SourceRootTargets = Names(
         "InitializeSourceRootMappedPaths", "CoverletGetPathMap", "MsCoverageGetPathMap");
 
+    // They are asked of the project's own references, whose build files are checked as well.
+    private const string ReferencedProjects = "@(AnnotatedProjects->'%(FullPath)')";
+    private const string ReferencedFramework = "TargetFramework=%(AnnotatedProjects.NearestTargetFramework)";
+
+    private static readonly HashSet<string> SourceRootQueryAttributes = Names(
+        "Projects", "Targets", "Properties", "SkipNonexistentTargets", "Condition");
+
     // The body Microsoft.NET.Test.Sdk uses to add its entry point, which the load runs too.
     private static readonly string TestEntryPointBody = Canonical(XElement.Parse(
         """
@@ -98,7 +105,7 @@ internal sealed partial class BuildFileInertness
             if (texts.Any(text => text.Contains("StronglyTyped", StringComparison.OrdinalIgnoreCase)))
                 return "it generates source from resources";
             if (texts.Any(text => OutsideStateRegex().IsMatch(text)))
-                return "it reads files or the registry while it is evaluated";
+                return "it reads files, the registry or the environment while it is evaluated";
             // A target may be skipped at design time, because its whole body is checked below.
             if (!element.AncestorsAndSelf().Any(candidate => HasName(candidate, "Target"))
                 && texts.Any(text => DesignTimeRegex().IsMatch(text)))
@@ -170,7 +177,8 @@ internal sealed partial class BuildFileInertness
         && item.Attributes().All(attribute => attribute.Name.LocalName is "Remove" or "Condition")
         && Value(target, "AfterTargets") == AfterPackageAssets
         && Value(target, "BeforeTargets") is null
-        && !document.Descendants().Attributes().Any(attribute => DesignTimeRegex().IsMatch(attribute.Value));
+        && !document.Descendants().Any(element => DesignTimeRegex().IsMatch(element.Value)
+            || element.Attributes().Any(attribute => DesignTimeRegex().IsMatch(attribute.Value)));
 
     // Publishing happens after compilation.
     private static bool IsPublishCopy(XElement task, XElement target) =>
@@ -197,7 +205,10 @@ internal sealed partial class BuildFileInertness
     private bool IsSourceRootQuery(XElement task, string path)
     {
         var targets = Value(task, "Targets") ?? "";
-        return SourceRootTargets.Contains(_evaluated.ExpandString(targets).Trim())
+        return task.Attributes().All(attribute => SourceRootQueryAttributes.Contains(attribute.Name.LocalName))
+               && Value(task, "Projects") == ReferencedProjects
+               && Value(task, "Properties") == ReferencedFramework
+               && SourceRootTargets.Contains(_evaluated.ExpandString(targets).Trim())
                && Words(targets).All(word => !_assignedInTargets.Contains(word))
                && task.Elements().All(output => HasName(output, "Output")
                    && Value(output, "PropertyName") is null
@@ -239,13 +250,14 @@ internal sealed partial class BuildFileInertness
 
     private static HashSet<string> Names(params string[] names) => new(names, StringComparer.OrdinalIgnoreCase);
 
-    // The properties Roslyn's build host sets for a load, and the one Visual Studio sets.
+    // The properties Roslyn's build host sets for a load, the one Visual Studio sets, and the ones
+    // that only the command line or a solution build sets.
     [GeneratedRegex(
-        @"\$\(\s*(DesignTimeBuild|BuildingProject|BuildingInsideVisualStudio|BuildProjectReferences|SkipCompilerExecution|ProvideCommandLineArgs|NonExistentFile|ContinueOnError|ShouldUnsetParentConfigurationAndPlatform)\b",
+        @"\$\(\s*(DesignTimeBuild|BuildingProject|BuildingInsideVisualStudio|BuildProjectReferences|SkipCompilerExecution|ProvideCommandLineArgs|NonExistentFile|ContinueOnError|ShouldUnsetParentConfigurationAndPlatform|Solution(Dir|Ext|FileName|Name|Path|FilterName)|CurrentSolutionConfigurationContents|BuildingSolutionFile|DOTNET_\w+)\b",
         RegexOptions.IgnoreCase)]
     private static partial Regex DesignTimeRegex();
 
-    [GeneratedRegex(@"\[\s*System\.IO\.(File|Directory)\w*\s*\]|\$\(\s*Registry:|GetRegistryValue", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\[\s*System\.IO\.(File|Directory)\w*\s*\]|\$\(\s*Registry:|GetRegistryValue|\[\s*System\.Environment\s*\]", RegexOptions.IgnoreCase)]
     private static partial Regex OutsideStateRegex();
 
     [GeneratedRegex(@"^\$\((?<name>\w+)\)$")]

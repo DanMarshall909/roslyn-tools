@@ -29,11 +29,18 @@ of these hold:
   packages;
 - nothing else prevents reuse, such as an environment override or a solution path that cannot be
   resolved;
-- every package and package build file in `project.assets.json` exists;
+- every package and package build file in `project.assets.json` exists, and the project imports
+  every build file the restore gave it;
+- the declared packages, their versions and asset settings, and the project references still match
+  the last restore, because a real build restores again when they do not;
+- nothing outside the project changes the real build: no options in `Directory.Build.rsp`, no
+  solution mapping to another configuration or platform, no extra properties passed to a
+  referenced project, and no build events;
 - every evaluated build file outside the SDK is **inert**, including the project itself and the
   outer build of a project with several target frameworks.
 
 A file is inert when nothing in it can make a real build compile something the load did not see.
+It must not test properties that only a load, the command line or a solution build sets.
 This is an allow-list. The known safe steps are messages, copies to the publish folder, one kind
 of write to the output folder, items and properties no other file mentions, and the exact steps
 that Microsoft.NET.Test.Sdk, coverage packages and analyzer packages use. Anything else is a
@@ -50,7 +57,8 @@ served from the cache.
 | Reason inputs are not reusable | Completeness |
 | --- | --- |
 | Generated NuGet files and package files: present, unchanged and inert | Accepted |
-| The same files: missing, changed during the load, or not inert | `Partial` |
+| The same files: missing, not imported, changed during the load, or not inert | `Partial` |
+| References changed since the last restore, or a real build is given other settings | `Partial` |
 | Custom targets or tasks in the project or in `Directory.Build` files | `Partial` |
 | Environment overrides, unresolved solution or restore paths, projects outside the worktree | `Partial` |
 | Unproven Git or SourceLink state, strong-name key inputs | `Partial` |
@@ -66,6 +74,9 @@ applied, so they are not accepted.
 - A new version of Microsoft.NET.Test.Sdk that changes its entry-point target gives `Partial`
   until the new steps are added.
 - Projects with package build files still load again for each request.
+- These checks apply only when package build files are what prevents reuse. A project without them
+  is judged as before, so changed central versions, response files, solution mappings and similar
+  settings are not noticed there. That gap is older than this decision.
 
 ## Alternatives considered
 

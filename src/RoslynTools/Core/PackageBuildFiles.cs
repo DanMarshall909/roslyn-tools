@@ -79,8 +79,36 @@ internal sealed class PackageBuildFiles
                 _doubts.TryAdd(path, doubt);
         }
 
-        if (evaluated.GetPropertyValue("PreBuildEvent").Trim().Length > 0)
-            _doubts.TryAdd(Path.GetFullPath(evaluated.FullPath), "a pre-build event runs a command");
+        var projectPath = Path.GetFullPath(evaluated.FullPath);
+        // A post-build event can write source for a project that is built later.
+        if (evaluated.GetPropertyValue("PreBuildEvent").Trim().Length > 0
+            || evaluated.GetPropertyValue("PostBuildEvent").Trim().Length > 0)
+            _doubts.TryAdd(projectPath, "a build event runs a command");
+        if (RealBuildSettings.PassesPropertiesToReferences(evaluated))
+            _doubts.TryAdd(projectPath, "it builds a referenced project with other properties");
+        ObserveResponseFile(evaluated.DirectoryPath);
+    }
+
+    /// <summary>Records what the solution makes a real build do differently from a load.</summary>
+    internal void ObserveSolution(string solutionPath, string configuration)
+    {
+        var fullPath = Path.GetFullPath(solutionPath);
+        ObserveResponseFile(Path.GetDirectoryName(fullPath)!);
+        try
+        {
+            if (RealBuildSettings.MapsConfiguration(fullPath, configuration))
+                _doubts.TryAdd(fullPath, "it builds a project with another configuration or platform");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or XmlException)
+        {
+            _doubts.TryAdd(fullPath, "the solution could not be read");
+        }
+    }
+
+    private void ObserveResponseFile(string directory)
+    {
+        if (RealBuildSettings.FindResponseFile(directory) is { } path)
+            _doubts.TryAdd(path, "it passes options to a real build");
     }
 
     /// <summary>
@@ -137,7 +165,7 @@ internal sealed class PackageBuildFiles
 
     private HashSet<string> ReadPackageDirectories(Project evaluated)
     {
-        var directories = new HashSet<string>(PathComparer);
+        var directories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var assetsPath = evaluated.GetPropertyValue("ProjectAssetsFile");
         if (string.IsNullOrWhiteSpace(assetsPath))
             assetsPath = Path.Combine(evaluated.GetPropertyValue("MSBuildProjectExtensionsPath"), "project.assets.json");
@@ -163,9 +191,11 @@ internal sealed class PackageBuildFiles
                     continue;
                 }
 
-                directories.Add(directory);
+                directories.Add(library.Name, directory);
                 AddMissingBuildFiles(library.Value, directory);
             }
+
+            AddRestoreDoubts(evaluated, document.RootElement, directories);
         }
         catch (Exception exception) when (exception is IOException
                                                or UnauthorizedAccessException
@@ -177,7 +207,27 @@ internal sealed class PackageBuildFiles
             _doubts.TryAdd(assetsPath, "the restore result could not be read");
         }
 
-        return directories;
+        return directories.Values.ToHashSet(PathComparer);
+    }
+
+    private void AddRestoreDoubts(Project evaluated, JsonElement restored, Dictionary<string, string> directories)
+    {
+        // The outer build of a project with several target frameworks declares nothing of its own.
+        if (evaluated.GetPropertyValue("TargetFramework").Length > 0
+            && !RestoreResultAgreement.MatchesDeclarations(evaluated, restored))
+            _doubts.TryAdd(Path.GetFullPath(evaluated.FullPath), "its references changed since the last restore");
+
+        var imports = evaluated.Imports.Select(import => Path.GetFullPath(import.ImportedProject.FullPath))
+            .ToHashSet(PathComparer);
+        foreach (var (package, file) in RestoreResultAgreement.ExpectedImports(evaluated, restored))
+        {
+            if (!directories.TryGetValue(package, out var directory))
+                continue;
+
+            var path = Path.GetFullPath(file, directory);
+            if (!imports.Contains(path))
+                _doubts.TryAdd(path, "the project does not import this restored build file");
+        }
     }
 
     // MSBuild skips a package import whose file is gone, so only the restore result shows the gap.

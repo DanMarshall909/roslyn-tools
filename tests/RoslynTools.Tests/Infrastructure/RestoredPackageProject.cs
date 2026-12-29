@@ -36,6 +36,10 @@ internal sealed class RestoredPackageProject : IDisposable
 
     internal string ProjectPath => Path.Combine(ProjectDirectory, $"{ProjectName}.csproj");
 
+    internal string CentralVersionsPath => Path.Combine(RootDir, "Directory.Packages.props");
+
+    internal string GeneratedPropsPath => Path.Combine(ProjectDirectory, "obj", $"{ProjectName}.csproj.nuget.g.props");
+
     internal string PackageDirectory =>
         Path.Combine(_packages.RootDir, PackageId.ToLowerInvariant(), PackageVersion);
 
@@ -51,10 +55,11 @@ internal sealed class RestoredPackageProject : IDisposable
         string targets = InertTargets,
         bool declarePackage = true,
         string? outerTargets = null,
-        string projectXml = "")
+        string projectXml = "",
+        bool centralVersions = false)
     {
         var project = new RestoredPackageProject();
-        await project.WriteAsync(props, targets, declarePackage, outerTargets, projectXml);
+        await project.WriteAsync(props, targets, declarePackage, outerTargets, projectXml, centralVersions);
         return project;
     }
 
@@ -76,7 +81,8 @@ internal sealed class RestoredPackageProject : IDisposable
         string targets,
         bool declarePackage,
         string? outerTargets,
-        string projectXml)
+        string projectXml,
+        bool centralVersions)
     {
         await WriteFileAsync(PropsPath, props);
         await WriteFileAsync(TargetsPath, targets);
@@ -86,9 +92,14 @@ internal sealed class RestoredPackageProject : IDisposable
         var frameworks = outerTargets is null
             ? $"<TargetFramework>{TargetFramework}</TargetFramework>"
             : $"<TargetFrameworks>{TargetFramework}</TargetFrameworks>";
+        var version = centralVersions ? "" : $"Version=\"{PackageVersion}\" ";
         var reference = declarePackage
-            ? $"<ItemGroup><PackageReference Include=\"{PackageId}\" Version=\"{PackageVersion}\" /></ItemGroup>"
+            ? $"<ItemGroup><PackageReference Include=\"{PackageId}\" {version}/></ItemGroup>"
             : "";
+        if (centralVersions)
+            await WriteFileAsync(CentralVersionsPath,
+                "<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup>"
+                + $"<ItemGroup><PackageVersion Include=\"{PackageId}\" Version=\"{PackageVersion}\" /></ItemGroup></Project>");
         await WriteFileAsync(ProjectPath,
             $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>{frameworks}</PropertyGroup>{reference}{projectXml}</Project>");
         var sdkPath = Path.TrimEndingDirectorySeparator(
@@ -99,7 +110,8 @@ internal sealed class RestoredPackageProject : IDisposable
         }));
 
         var obj = Path.Combine(ProjectDirectory, "obj");
-        await WriteFileAsync(Path.Combine(obj, "project.assets.json"), AssetsJson(outerTargets is not null));
+        await WriteFileAsync(Path.Combine(obj, "project.assets.json"),
+            AssetsJson(outerTargets is not null, declarePackage, centralVersions));
 
         // NuGet writes the package root as $(UserProfile)... for a package folder in the user's
         // profile. This is the same kind of path: only an MSBuild evaluation can resolve it.
@@ -140,7 +152,7 @@ internal sealed class RestoredPackageProject : IDisposable
                + $"<Import Project=\"{path}\" Condition=\"Exists('{path}')\" /></ImportGroup>";
     }
 
-    private string AssetsJson(bool hasOuterTargets)
+    private string AssetsJson(bool hasOuterTargets, bool declarePackage, bool centralVersions)
     {
         string[] innerFiles = [$"build/{PackageId}.props", $"build/{PackageId}.targets"];
         string[] outerFiles = hasOuterTargets ? [$"buildMultiTargeting/{PackageId}.targets"] : [];
@@ -194,6 +206,8 @@ internal sealed class RestoredPackageProject : IDisposable
                     [TargetFramework] = new
                     {
                         targetAlias = TargetFramework,
+                        dependencies = Packages(declarePackage, new { target = "Package", version = $"[{PackageVersion}, )" }),
+                        centralPackageVersions = Packages(centralVersions, PackageVersion),
                         frameworkReferences = new Dictionary<string, object>
                         {
                             ["Microsoft.NETCore.App"] = new { privateAssets = "all" }
@@ -203,6 +217,9 @@ internal sealed class RestoredPackageProject : IDisposable
             }
         });
     }
+
+    private static Dictionary<string, object> Packages(bool present, object value) =>
+        present ? new Dictionary<string, object> { [PackageId] = value } : [];
 
     private static async Task WriteFileAsync(string path, string contents)
     {
