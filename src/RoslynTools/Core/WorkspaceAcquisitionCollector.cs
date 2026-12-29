@@ -726,13 +726,20 @@ internal static class WorkspaceAcquisitionCollector
                 outcomes[input.Id] = MergeCollectorOutcome(outcomes[input.Id], metadataOutcome);
                 continue;
             }
+            if (input.Kind == SemanticInputKind.AnalyzerReference)
+            {
+                var (analyzerOutcome, loadedIdentity) = ObserveAnalyzerReference(input, project);
+                if (loadedIdentity is not null)
+                    inputs[input.Id] = input with { Path = loadedIdentity };
+                outcomes[input.Id] = MergeCollectorOutcome(outcomes[input.Id], analyzerOutcome);
+                continue;
+            }
             var observed = input.Kind switch
             {
                 SemanticInputKind.SourceDocument => ObserveDocument(input, project.Documents),
                 SemanticInputKind.AdditionalDocument => ObserveDocument(input, project.AdditionalDocuments),
                 SemanticInputKind.AnalyzerConfigDocument => ObserveDocument(input, project.AnalyzerConfigDocuments),
                 SemanticInputKind.ProjectReference => ObserveProjectReference(input, project, solution),
-                SemanticInputKind.AnalyzerReference => ObserveAnalyzerReference(input, project),
                 _ => outcomes[input.Id]
             };
             outcomes[input.Id] = MergeCollectorOutcome(outcomes[input.Id], observed);
@@ -971,13 +978,21 @@ internal static class WorkspaceAcquisitionCollector
                 Detail: loaded ? null : "The evaluated project reference is absent from the loaded Roslyn context.");
         }
 
-        static SemanticInputOutcome ObserveAnalyzerReference(ExpectedSemanticInput input, RoslynProject project)
+        static (SemanticInputOutcome Outcome, string? LoadedIdentity) ObserveAnalyzerReference(
+            ExpectedSemanticInput input,
+            RoslynProject project)
         {
-            var loaded = project.AnalyzerReferences.Select((reference, index) =>
-                    WorkspaceCompleteness.AnalyzerReferenceIdentity(reference, index))
-                .Any(identity => PathComparer.Equals(identity, input.Path));
-            return new SemanticInputOutcome(input.Id, loaded ? SemanticInputState.Resolved : SemanticInputState.Failed,
-                Detail: loaded ? null : "The evaluated analyzer reference is absent from the loaded Roslyn context.");
+            var identities = project.AnalyzerReferences
+                .Select(WorkspaceCompleteness.AnalyzerReferenceIdentity)
+                .ToArray();
+            if (identities.Any(identity => PathComparer.Equals(identity, input.Path)))
+                return (new SemanticInputOutcome(input.Id, SemanticInputState.Resolved), null);
+
+            return SdkAnalyzerSubstitution.Find(input.Path, identities) is { } substitution
+                ? (new SemanticInputOutcome(input.Id, SemanticInputState.Resolved, Detail: substitution.Detail),
+                    substitution.LoadedIdentity)
+                : (new SemanticInputOutcome(input.Id, SemanticInputState.Failed,
+                    Detail: "The evaluated analyzer reference is absent from the loaded Roslyn context."), null);
         }
 
         static (SemanticInputOutcome Outcome, string? CanonicalPath) ObserveMetadataReference(

@@ -42,6 +42,13 @@ loadability, fingerprints newly observed physical inputs, and binds the receipt 
 solution revision. Collector failures, policy blocks, and unknown evidence cannot be upgraded
 merely because a corresponding Roslyn object loaded.
 
+The in-process evaluator and Roslyn's build host can use different .NET SDK versions, for example
+when the host process cannot run the newest installed SDK. An evaluated analyzer that the SDK
+itself supplies is therefore also satisfied by the same file, at the same path relative to its SDK
+folder, from another SDK version in the same .NET installation. The outcome detail names both
+versions. The match must be unique. Analyzers from packages, projects, or any other folder must
+still match exactly, and a missing SDK analyzer still fails.
+
 The acquisition registry permits one fenced declaration refinement before receipt attachment.
 The refinement must target the same workspace and current solution snapshot, and no receipt may
 already exist. A receipt remains immutable after attachment.

@@ -1186,7 +1186,11 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                     || IsUnprovenTargetFrameworkAssignment(element)
                     || IsSdkQualifiedImport(element)
                     || (IsTaskImplementationOrSchedulingCustomization(element)
-                        && !isKnownTestPlatformTaskInput)
+                        && !isKnownTestPlatformTaskInput
+                        && !IsGetTestsProjectTaskRegistration(
+                            hookPath,
+                            systemExtensionsRoot,
+                            element))
                     || (IsUnprovenAuthoredTaskSchedulingCustomization(element)
                         && !IsKnownSafeSystemHookScheduling(
                             hookPath,
@@ -1385,6 +1389,28 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         return true;
     }
 
+    /// <summary>The extra test target and its task, which only the .NET 9 SDK ships.</summary>
+    private const string GetTestsProjectTargetName = "_GetTestsProject";
+    private const string GetTestsProjectTaskName = "GetTestsProject";
+
+    /// <summary>
+    ///     The task runs only when tests are requested, never while a project is loaded, and its
+    ///     assembly belongs to the SDK whose identity is already part of the fingerprint.
+    /// </summary>
+    private static bool IsGetTestsProjectTaskRegistration(
+        string hookPath,
+        string systemExtensionsRoot,
+        XElement element) =>
+        IsExpectedWildcardHookPath(
+            hookPath,
+            systemExtensionsRoot,
+            "Microsoft.Common.targets",
+            "Microsoft.TestPlatform.ImportAfter.targets")
+        && HasName(element, "UsingTask")
+        && GetAttributeValue(element, "TaskName") == GetTestsProjectTaskName
+        && GetAttributeValue(element, "AssemblyFile")
+        == "$(MicrosoftNETBuildTasksDirectory)Microsoft.NET.Build.Tasks.dll";
+
     private static bool IsKnownSafeSystemHookTargetTask(
         string hookPath,
         string systemExtensionsRoot,
@@ -1397,7 +1423,10 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 "Microsoft.TestPlatform.ImportAfter.targets"))
         {
             return HasName(element, "MSBuild")
-                   && GetAttributeValue(element, "Projects") == "$(MSBuildProjectFullPath)";
+                   && GetAttributeValue(element, "Projects") == "$(MSBuildProjectFullPath)"
+                   || HasName(element, GetTestsProjectTaskName)
+                   && element.Parent is { } target
+                   && GetAttributeValue(target, "Name") == GetTestsProjectTargetName;
         }
 
         if (IsExpectedWildcardHookPath(
@@ -1412,12 +1441,13 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             if (HasName(element, "MSBuild"))
             {
                 var projects = GetAttributeValue(element, "Projects");
-                return projects == "@(_ProjectToTestWithTFM)"
-                       || projects == "$(MSBuildProjectFullPath)";
+                return projects is "@(_ProjectToTestWithTFM)"
+                    or "$(MSBuildProjectFullPath)"
+                    or "$(MSBuildProjectFile)";
             }
 
             return HasName(element, "CallTarget")
-                       && targetName is "VSTest" or "BuildProject"
+                       && targetName is "VSTest" or "BuildProject" or GetTestsProjectTargetName
                    || HasName(element, "Microsoft.TestPlatform.Build.Tasks.VSTestLogsTask")
                        && targetName == "BuildProject";
         }
@@ -1718,8 +1748,9 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         string systemExtensionsRoot,
         XElement element)
     {
+        var targetName = GetAttributeValue(element, "Name");
         if (!HasName(element, "Target")
-            || GetAttributeValue(element, "Name") != "VSTest"
+            || targetName is not ("VSTest" or GetTestsProjectTargetName)
             || element.Attributes().Any(attribute =>
                 attribute.Name.LocalName is "BeforeTargets" or "AfterTargets"))
         {
@@ -1731,6 +1762,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                     hookPath,
                     systemExtensionsRoot,
                     "Microsoft.TestPlatform.targets")
+                && targetName == "VSTest"
                 && dependsOnTargets == "ShowInfoMessageIfProjectHasNoIsTestProjectProperty")
                || (IsExpectedWildcardHookPath(
                        hookPath,
