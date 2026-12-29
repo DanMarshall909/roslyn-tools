@@ -86,14 +86,15 @@ internal sealed class PackageBuildFiles
             _doubts.TryAdd(projectPath, "a build event runs a command");
         if (RealBuildSettings.PassesPropertiesToReferences(evaluated))
             _doubts.TryAdd(projectPath, "it builds a referenced project with other properties");
-        ObserveResponseFile(evaluated.DirectoryPath);
+        ObserveResponseFiles(evaluated.DirectoryPath);
+        AddResponseFileDoubt(RealBuildSettings.FindFolderResponseFile(FindToolsPath(evaluated)));
     }
 
     /// <summary>Records what the solution makes a real build do differently from a load.</summary>
     internal void ObserveSolution(string solutionPath, string configuration)
     {
         var fullPath = Path.GetFullPath(solutionPath);
-        ObserveResponseFile(Path.GetDirectoryName(fullPath)!);
+        ObserveResponseFiles(Path.GetDirectoryName(fullPath)!);
         try
         {
             if (RealBuildSettings.MapsConfiguration(fullPath, configuration))
@@ -105,9 +106,15 @@ internal sealed class PackageBuildFiles
         }
     }
 
-    private void ObserveResponseFile(string directory)
+    private void ObserveResponseFiles(string directory)
     {
-        if (RealBuildSettings.FindResponseFile(directory) is { } path)
+        AddResponseFileDoubt(RealBuildSettings.FindFolderResponseFile(directory));
+        AddResponseFileDoubt(RealBuildSettings.FindInheritedResponseFile(directory));
+    }
+
+    private void AddResponseFileDoubt(string? path)
+    {
+        if (path is not null)
             _doubts.TryAdd(path, "it passes options to a real build");
     }
 
@@ -246,9 +253,7 @@ internal sealed class PackageBuildFiles
 
     private static string FindSdkRoot(Project evaluated)
     {
-        // Taken from the toolset, because a project can assign the properties that name the SDK.
-        var toolsPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
-            evaluated.ProjectCollection.GetToolset(evaluated.ToolsVersion).ToolsPath));
+        var toolsPath = FindToolsPath(evaluated);
         var sdkFolder = Path.GetDirectoryName(toolsPath);
         return sdkFolder is not null
                && Path.GetFileName(sdkFolder).Equals("sdk", StringComparison.OrdinalIgnoreCase)
@@ -256,6 +261,10 @@ internal sealed class PackageBuildFiles
             ? dotnetRoot
             : toolsPath;
     }
+
+    // Taken from the toolset, because a project can assign the properties that name the SDK.
+    private static string FindToolsPath(Project evaluated) => Path.TrimEndingDirectorySeparator(
+        Path.GetFullPath(evaluated.ProjectCollection.GetToolset(evaluated.ToolsVersion).ToolsPath));
 
     private static bool IsWithin(string path, string directory)
     {

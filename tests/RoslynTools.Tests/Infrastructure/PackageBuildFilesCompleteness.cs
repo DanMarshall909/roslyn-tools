@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+
+using Microsoft.Build.Construction;
+using Microsoft.Build.Evaluation;
+
 using RoslynTools.Core;
 using Shouldly;
 
@@ -450,12 +455,14 @@ public class PackageBuildFilesCompleteness
     }
 
     [Theory]
-    [InlineData("-p:Extra=true", false)]
-    [InlineData("# only a comment", true)]
-    public async Task a_response_file_with_options_is_partial(string content, bool complete)
+    [InlineData("Directory.Build.rsp", "-p:Extra=true", false)]
+    [InlineData("Directory.Build.rsp", "# only a comment", true)]
+    [InlineData("MSBuild.rsp", "-p:Extra=true", false)]
+    [InlineData("MSBuild.rsp", "# only a comment", true)]
+    public async Task a_response_file_with_options_is_partial(string name, string content, bool complete)
     {
         using var project = await RestoredPackageProject.CreateAsync();
-        var path = Path.Combine(project.RootDir, "Directory.Build.rsp");
+        var path = Path.Combine(project.RootDir, name);
         await File.WriteAllTextAsync(path, content);
 
         var loaded = await project.LoadAsync();
@@ -464,6 +471,21 @@ public class PackageBuildFilesCompleteness
             ShouldBeComplete(loaded);
         else
             ShouldBePartialBecauseOf(loaded, path);
+    }
+
+    [Theory]
+    [InlineData("-p:Extra=true", true)]
+    [InlineData("# only a comment", false)]
+    public async Task a_response_file_beside_msbuild_is_a_doubt_when_it_has_options(string content, bool doubted)
+    {
+        using var project = await RestoredPackageProject.CreateAsync();
+        // The load registers MSBuild, which the evaluation below needs.
+        await project.LoadAsync();
+        var toolsPath = Directory.CreateDirectory(Path.Combine(project.RootDir, "tools")).FullName;
+        var path = Path.Combine(toolsPath, "MSBuild.rsp");
+        await File.WriteAllTextAsync(path, content);
+
+        DoubtsWithTools(toolsPath, project.ProjectPath).ContainsKey(path).ShouldBe(doubted);
     }
 
     [Theory]
@@ -517,6 +539,19 @@ public class PackageBuildFilesCompleteness
         first.Completeness.State.ShouldBe(WorkspaceCompletenessState.Complete);
         second.Completeness.State.ShouldBe(WorkspaceCompletenessState.Complete);
         telemetry.Kinds.ShouldBe([WorkspaceCacheEventKind.Load, WorkspaceCacheEventKind.Refresh]);
+    }
+
+    // Kept apart so that the MSBuild types load after MSBuild is registered.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IReadOnlyDictionary<string, string> DoubtsWithTools(string toolsPath, string projectPath)
+    {
+        using var collection = new ProjectCollection();
+        collection.AddToolset(new Toolset(collection.DefaultToolsVersion, toolsPath, collection, null));
+        var root = ProjectRootElement.Create(collection);
+        root.FullPath = projectPath;
+        var files = new PackageBuildFiles();
+        files.Observe(new Project(root, null, null, collection));
+        return files.Doubts;
     }
 
     private static async Task<RestoredPackageProject> CreateWithEntryPointAsync(string targets)

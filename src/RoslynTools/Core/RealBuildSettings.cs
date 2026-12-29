@@ -12,7 +12,8 @@ namespace RoslynTools.Core;
 /// </summary>
 internal static partial class RealBuildSettings
 {
-    private const string ResponseFileName = "Directory.Build.rsp";
+    private const string InheritedResponseFileName = "Directory.Build.rsp";
+    private const string FolderResponseFileName = "MSBuild.rsp";
     private const string AnyPlatform = "AnyCPU";
 
     private static readonly string[] ReferenceProperties =
@@ -21,20 +22,31 @@ internal static partial class RealBuildSettings
         "SetConfiguration", "SetPlatform", "SetTargetFramework"
     ];
 
-    /// <summary>Gives the nearest response file that passes options to a build started in a folder.</summary>
-    internal static string? FindResponseFile(string directory)
+    /// <summary>
+    ///     Gives the MSBuild.rsp of one folder when it passes options. MSBuild reads the one beside
+    ///     itself and the one beside the project or solution it builds, but none from parent folders.
+    /// </summary>
+    internal static string? FindFolderResponseFile(string directory)
+    {
+        var path = Path.Combine(directory, FolderResponseFileName);
+        return File.Exists(path) && PassesOptions(path) ? path : null;
+    }
+
+    /// <summary>Gives the nearest Directory.Build.rsp, from a folder upwards, when it passes options.</summary>
+    internal static string? FindInheritedResponseFile(string directory)
     {
         for (var folder = new DirectoryInfo(directory); folder is not null; folder = folder.Parent)
         {
-            var path = Path.Combine(folder.FullName, ResponseFileName);
+            var path = Path.Combine(folder.FullName, InheritedResponseFileName);
             if (File.Exists(path))
-                return File.ReadLines(path).Any(line => line.Trim() is { Length: > 0 } text && text[0] != '#')
-                    ? path
-                    : null;
+                return PassesOptions(path) ? path : null;
         }
 
         return null;
     }
+
+    private static bool PassesOptions(string path) =>
+        File.ReadLines(path).Any(line => line.Trim() is { Length: > 0 } text && text[0] != '#');
 
     internal static bool PassesPropertiesToReferences(Project evaluated) => evaluated.GetItems("ProjectReference")
         .Any(item => ReferenceProperties.Any(name => item.GetMetadataValue(name).Length > 0));

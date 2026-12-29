@@ -33,11 +33,16 @@ of these hold:
   every build file the restore gave it;
 - the declared packages, their versions and asset settings, and the project references still match
   the last restore, because a real build restores again when they do not;
-- nothing outside the project changes the real build: no options in `Directory.Build.rsp`, no
+- nothing outside the project changes the real build: no options in a response file, no
   solution that builds another configuration or platform, no extra properties passed to a
   referenced project, and no build events;
 - every evaluated build file outside the SDK is **inert**, including the project itself and the
   outer build of a project with several target frameworks.
+
+MSBuild reads three response files without being asked: the nearest `Directory.Build.rsp` at or above
+the project or solution folder, `MSBuild.rsp` in that folder, and `MSBuild.rsp` beside MSBuild in the
+selected SDK. Its documentation names only the last place for `MSBuild.rsp`, but a trial build with
+SDK 10.0.405 used the project or solution folder too. A file with only comments passes no options.
 
 A file is inert when nothing in it can make a real build compile something the load did not see.
 It must not test properties that only a load, the command line or a solution build sets.
