@@ -38,7 +38,26 @@ internal sealed partial class BuildFileInertness
     private const string ReferencedFramework = "TargetFramework=%(AnnotatedProjects.NearestTargetFramework)";
 
     private static readonly HashSet<string> SourceRootQueryAttributes = Names(
-        "Projects", "Targets", "Properties", "SkipNonexistentTargets", "Condition");
+        "Projects", "Targets", "Properties", "BuildInParallel", "SkipNonexistentTargets", "Condition");
+
+    // The only SDK properties that shipped packages test before they remove an analyzer. A load and a
+    // real build give them the same value.
+    private static readonly HashSet<string> AnalyzerSwitches = Names(
+        "SupportsRoslynComponentVersioning", "EnableConfigurationBindingGenerator");
+
+    // The conditions of the entry point in Microsoft.NET.Test.Sdk 17.8.0 to 18.4.0, and since 18.11.0.
+    private static readonly string[] TestEntryPointConditions =
+    [
+        "'$(GenerateProgramFile)' == 'true'",
+        "'$(GenerateProgramFile)' == 'true' AND '$(UseWinUI)' != 'true' AND '$(UseUwpTools)' != 'true'"
+    ];
+
+    // What the entry point reads. No other target may touch it.
+    private static readonly string[] TestEntryPointInputs =
+    [
+        "GenerateProgramFile", GeneratedProgramProperty, "UseWinUI", "UseUwpTools",
+        "RemoveExistingMicrosoftNETTestSdkProgram", "ProgramCompiles"
+    ];
 
     // The body Microsoft.NET.Test.Sdk uses to add its entry point, which the load runs too.
     private static readonly string TestEntryPointBody = Canonical(XElement.Parse(
@@ -53,6 +72,7 @@ internal sealed partial class BuildFileInertness
             <ProgramCompiles Include="@(Compile)" Condition="'%(Identity)' == 'Program.fs'" />
             <CompileAfter Include="$(GeneratedProgramFile)" Condition="@(ProgramCompiles-&gt;Count()) == 0" />
           </ItemGroup>
+          <Warning Condition="@(ProgramCompiles-&gt;Count()) != 0" Text="A 'Program.fs' file can be automatically generated for F# .NET Core test projects. To fix this warning, either delete the file from the project, or set the &lt;GenerateProgramFile&gt; property to 'false'." />
         </Target>
         """).Elements());
 
@@ -153,7 +173,7 @@ internal sealed partial class BuildFileInertness
         if (HasName(step, "ItemGroup"))
             return step.Elements().All(item => IsPrivate(item.Name.LocalName, path)
                                                || HarmlessItems.Contains(item.Name.LocalName)
-                                               || IsAnalyzerRemoval(item, target, document));
+                                               || IsAnalyzerRemoval(item, target, document, path));
         if (MessageTasks.Contains(step.Name.LocalName))
             return !step.HasElements;
         if (HasName(step, "Copy"))
@@ -166,19 +186,44 @@ internal sealed partial class BuildFileInertness
     private bool IsTestEntryPoint(XElement target, XDocument document) =>
         Value(target, "Name") == "GenerateProgramFile"
         && Split(Value(document.Root!, "InitialTargets")).Contains("GenerateProgramFile")
-        && !DesignTimeRegex().IsMatch(Value(target, "Condition") ?? "")
-        && !_assignedInTargets.Contains(GeneratedProgramProperty)
-        && Canonical(target.Elements().Where(element => !HasName(element, "Warning"))) == TestEntryPointBody
+        && target.Attributes().All(attribute => attribute.Name.LocalName is "Name" or "Condition")
+        && TestEntryPointConditions.Contains(Value(target, "Condition"))
+        && Canonical(target.Elements()) == TestEntryPointBody
+        && !_files.Values.SelectMany(Targets)
+            .Where(other => other != target)
+            .Any(other => Words(other.ToString()).Overlaps(TestEntryPointInputs))
         && File.Exists(_evaluated.GetPropertyValue(GeneratedProgramProperty));
 
-    private static bool IsAnalyzerRemoval(XElement item, XElement target, XDocument document) =>
+    private bool IsAnalyzerRemoval(XElement item, XElement target, XDocument document, string path) =>
         HasName(item, "Analyzer")
         && !item.HasElements
         && item.Attributes().All(attribute => attribute.Name.LocalName is "Remove" or "Condition")
         && Value(target, "AfterTargets") == AfterPackageAssets
-        && Value(target, "BeforeTargets") is null
+        && Targets(document).All(other => IsSameInEveryBuild(other, path))
         && !document.Descendants().Any(element => DesignTimeRegex().IsMatch(element.Value)
             || element.Attributes().Any(attribute => DesignTimeRegex().IsMatch(attribute.Value)));
+
+    // Every target beside an analyzer removal could feed it, so each must run at the same point with
+    // the same result in a load and in a real build.
+    private bool IsSameInEveryBuild(XElement target, string path)
+    {
+        var texts = target.DescendantsAndSelf()
+            .SelectMany(element => element.Attributes().Select(attribute => attribute.Value)
+                .Concat(element.HasElements ? [] : [element.Value]))
+            .ToArray();
+        return IsPrivate(Value(target, "Name") ?? "", path)
+               && Value(target, "BeforeTargets") is null
+               && Value(target, "AfterTargets") is null or AfterPackageAssets
+               && target.Elements().All(step => HasName(step, "PropertyGroup")
+                                                || HasName(step, "ItemGroup")
+                                                || MessageTasks.Contains(step.Name.LocalName))
+               && !texts.Any(text => BuildStateRegex().IsMatch(text))
+               && texts.SelectMany(text => PropertyNameRegex().Matches(text)).Select(match => match.Groups["name"].Value)
+                   .All(name => !_assignedInTargets.Contains(name)
+                                && (AnalyzerSwitches.Contains(name) || !IsNamedBySdk(name)))
+               && texts.SelectMany(text => ItemNameRegex().Matches(text)).Select(match => match.Groups["name"].Value)
+                   .All(name => name == "Analyzer" || IsPrivate(name, path));
+    }
 
     // Publishing happens after compilation.
     private static bool IsPublishCopy(XElement task, XElement target) =>
@@ -218,8 +263,10 @@ internal sealed partial class BuildFileInertness
     // Private means that no other evaluated file mentions the name, so nothing else can react to it.
     private bool IsPrivate(string name, string path) =>
         name.Length > 0
-        && !_sdkFiles.Any(file => SdkWords(file.FullPath).Contains(name))
+        && !IsNamedBySdk(name)
         && !_words.Any(file => file.Key != path && file.Value.Contains(name));
+
+    private bool IsNamedBySdk(string name) => _sdkFiles.Any(file => SdkWords(file.FullPath).Contains(name));
 
     private HashSet<string> SdkWords(string path)
     {
@@ -251,9 +298,9 @@ internal sealed partial class BuildFileInertness
     private static HashSet<string> Names(params string[] names) => new(names, StringComparer.OrdinalIgnoreCase);
 
     // The properties Roslyn's build host sets for a load, the one Visual Studio sets, and the ones
-    // that only the command line or a solution build sets.
+    // that only the command line or a solution build sets. The last group is what the SDK derives from them.
     [GeneratedRegex(
-        @"\$\(\s*(DesignTimeBuild|BuildingProject|BuildingInsideVisualStudio|BuildProjectReferences|SkipCompilerExecution|ProvideCommandLineArgs|NonExistentFile|ContinueOnError|ShouldUnsetParentConfigurationAndPlatform|Solution(Dir|Ext|FileName|Name|Path|FilterName)|CurrentSolutionConfigurationContents|BuildingSolutionFile|DOTNET_\w+)\b",
+        @"\$\(\s*(DesignTimeBuild|BuildingProject|BuildingInsideVisualStudio|BuildProjectReferences|SkipCompilerExecution|ProvideCommandLineArgs|NonExistentFile|ContinueOnError|ShouldUnsetParentConfigurationAndPlatform|Solution(Dir|Ext|FileName|Name|Path|FilterName)|CurrentSolutionConfigurationContents|BuildingSolutionFile|DOTNET_\w+|EnableSourceLink|GenerateErrorForMissingTargetingPacks|ResolveAssemblyReferences(Silent|Find\w+)|_FindDependencies|_IntellisenseOnlyCompile|_MainReferenceTargetForBuild)\b",
         RegexOptions.IgnoreCase)]
     private static partial Regex DesignTimeRegex();
 
@@ -265,6 +312,16 @@ internal sealed partial class BuildFileInertness
 
     [GeneratedRegex(@"^\$\(\[MSBuild\]::EnsureTrailingSlash\('\$\(OutputPath\)'\)\)\.?\w+\$\(AssemblyName\)$")]
     private static partial Regex OutputFileRegex();
+
+    // Files on disk, and property functions other than those on text.
+    [GeneratedRegex(@"\bExists\s*\(|\$\(\s*\[(?!System\.String\]::)", RegexOptions.IgnoreCase)]
+    private static partial Regex BuildStateRegex();
+
+    [GeneratedRegex(@"\$\(\s*(?<name>\w+)")]
+    private static partial Regex PropertyNameRegex();
+
+    [GeneratedRegex(@"@\(\s*(?<name>\w+)|%\(\s*(?<name>\w+)\s*\.")]
+    private static partial Regex ItemNameRegex();
 
     [GeneratedRegex(@"\w+")]
     private static partial Regex WordRegex();

@@ -47,6 +47,14 @@ that Microsoft.NET.Test.Sdk, coverage packages and analyzer packages use. Anythi
 doubt and keeps the workspace `Partial`. The `workspace:input-set` detail names the file and the
 reason.
 
+Two of those steps change what is compiled, so an indirect test must not reach them either, such as
+a property that another target copies from `DesignTimeBuild`:
+
+- the test entry point is accepted only with a condition and body that Microsoft.NET.Test.Sdk
+  ships, and only when no other target mentions what it reads;
+- an analyzer removal is accepted only when every target in its file runs at the same point in a
+  load and in a real build, and reads only the analyzers, its own items and project switches.
+
 The other conditions do not change. Every imported build file is hashed as a required input
 before it is read, all captures must agree, and the check that runs after semantic work accepts a
 non-reusable capture only if it is identical to the one the load accepted.
