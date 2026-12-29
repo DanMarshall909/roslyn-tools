@@ -22,6 +22,8 @@ requested solution was fully acquired.
   immutable receipt is attached.
 - Immutable receipts bind evidence to the exact Roslyn solution snapshot and source
   fingerprint. Duplicate, undeclared, missing, or mismatching outcomes fail closed.
+- One difference is accepted: an analyzer that the .NET SDK supplies may be loaded from another
+  SDK version in the same .NET installation. The outcome detail names both versions.
 - Whole-input fingerprints bracket both manifest discovery and Roslyn loading. Stable membership
   and snapshot agreement are mandatory, so new default-glob files or build configuration that
   appears in either window cannot inherit earlier `Complete` evidence.

@@ -584,6 +584,231 @@ public sealed class WorkspaceAcquisitionTests
         return path;
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task the_same_sdk_analyzer_from_another_sdk_version_is_accepted_and_recorded(int loadedPosition)
+    {
+        using var installation = new FakeDotNetInstallation();
+        var evaluated = installation.AddSdkAnalyzer(EvaluatingSdk, SdkAnalyzer);
+        var loaded = installation.AddSdkAnalyzer(LoadingSdk, SdkAnalyzer);
+        var other = installation.AddFile("packages/Other.dll");
+        var references = loadedPosition == 0 ? new[] { loaded, other } : [other, loaded];
+
+        var result = await ReconcileAnalyzerAsync(evaluated, references);
+
+        result.Outcome.State.ShouldBe(SemanticInputState.Resolved);
+        var detail = result.Outcome.Detail.ShouldNotBeNull();
+        detail.ShouldContain(EvaluatingSdk);
+        detail.ShouldContain(LoadingSdk);
+        result.Workspace.ShouldBe(WorkspaceCompletenessState.Complete);
+    }
+
+    [Fact]
+    public async Task the_evaluated_sdk_analyzer_is_resolved_without_a_substitution_note()
+    {
+        using var installation = new FakeDotNetInstallation();
+        var analyzer = installation.AddSdkAnalyzer(EvaluatingSdk, SdkAnalyzer);
+
+        var result = await ReconcileAnalyzerAsync(analyzer, analyzer);
+
+        result.Outcome.State.ShouldBe(SemanticInputState.Resolved);
+        result.Outcome.Detail.ShouldBeNull();
+        result.Workspace.ShouldBe(WorkspaceCompletenessState.Complete);
+    }
+
+    [Fact]
+    public async Task a_missing_sdk_analyzer_is_still_partial()
+    {
+        using var installation = new FakeDotNetInstallation();
+
+        await ShouldRemainPartialAsync(installation.AddSdkAnalyzer(EvaluatingSdk, SdkAnalyzer));
+    }
+
+    [Theory]
+    [InlineData("Sdks/Microsoft.NET.Sdk/analyzers/Different.dll")]
+    [InlineData("Sdks/Company.Sdk/analyzers/Microsoft.CodeAnalysis.NetAnalyzers.dll")]
+    public async Task a_different_analyzer_from_another_sdk_version_is_still_partial(string relativePath)
+    {
+        using var installation = new FakeDotNetInstallation();
+
+        await ShouldRemainPartialAsync(
+            installation.AddSdkAnalyzer(EvaluatingSdk, SdkAnalyzer),
+            installation.AddSdkAnalyzer(LoadingSdk, relativePath));
+    }
+
+    [Fact]
+    public async Task a_package_analyzer_with_the_same_file_name_does_not_replace_the_sdk_analyzer()
+    {
+        using var installation = new FakeDotNetInstallation();
+
+        await ShouldRemainPartialAsync(
+            installation.AddSdkAnalyzer(EvaluatingSdk, SdkAnalyzer),
+            installation.AddFile("packages/netanalyzers/10.0.0/analyzers/Microsoft.CodeAnalysis.NetAnalyzers.dll"));
+    }
+
+    [Fact]
+    public async Task a_package_analyzer_from_another_package_version_is_still_partial()
+    {
+        using var installation = new FakeDotNetInstallation();
+
+        await ShouldRemainPartialAsync(
+            installation.AddFile("packages/company/1.0.0/analyzers/Company.dll"),
+            installation.AddFile("packages/company/2.0.0/analyzers/Company.dll"));
+    }
+
+    [Fact]
+    public async Task a_folder_that_only_looks_like_an_sdk_is_not_accepted()
+    {
+        using var installation = new FakeDotNetInstallation();
+
+        await ShouldRemainPartialAsync(
+            installation.AddSdkAnalyzer(EvaluatingSdk, SdkAnalyzer),
+            installation.AddFile($"sdk/{LoadingSdk}/{SdkAnalyzer}"));
+    }
+
+    [Fact]
+    public async Task an_sdk_analyzer_from_another_dotnet_installation_is_still_partial()
+    {
+        using var installation = new FakeDotNetInstallation();
+        using var otherInstallation = new FakeDotNetInstallation();
+
+        await ShouldRemainPartialAsync(
+            installation.AddSdkAnalyzer(EvaluatingSdk, SdkAnalyzer),
+            otherInstallation.AddSdkAnalyzer(LoadingSdk, SdkAnalyzer));
+    }
+
+    [Fact]
+    public async Task two_possible_replacements_for_one_sdk_analyzer_are_still_partial()
+    {
+        using var installation = new FakeDotNetInstallation();
+
+        await ShouldRemainPartialAsync(
+            installation.AddSdkAnalyzer(EvaluatingSdk, SdkAnalyzer),
+            installation.AddSdkAnalyzer(LoadingSdk, SdkAnalyzer),
+            installation.AddSdkAnalyzer("12.0.100", SdkAnalyzer));
+    }
+
+    private const string EvaluatingSdk = "10.0.405";
+    private const string LoadingSdk = "11.0.101";
+    private const string SdkAnalyzer = "Sdks/Microsoft.NET.Sdk/analyzers/Microsoft.CodeAnalysis.NetAnalyzers.dll";
+
+    private static async Task ShouldRemainPartialAsync(string evaluatedPath, params string[] loadedPaths)
+    {
+        var result = await ReconcileAnalyzerAsync(evaluatedPath, loadedPaths);
+
+        result.Outcome.State.ShouldBe(SemanticInputState.Failed);
+        result.Workspace.ShouldBe(WorkspaceCompletenessState.Partial);
+    }
+
+    /// <summary>
+    ///     Reconciles one evaluated analyzer with the loaded ones, then judges the workspace as
+    ///     production does. Every other input is satisfied, so the analyzer alone decides the state.
+    /// </summary>
+    private static async Task<(SemanticInputOutcome Outcome, WorkspaceCompletenessState Workspace)>
+        ReconcileAnalyzerAsync(string evaluatedPath, params string[] loadedPaths)
+    {
+        const string context = "declared-context";
+        const string analyzerId = "analyzer";
+        using var builder = new AdhocProjectBuilder();
+        builder.AddSource("Known.cs", "public class Known { }");
+        var (workspace, original) = builder.Build();
+        using (workspace)
+        {
+            var projectId = original.ProjectIds.Single();
+            var solution = original.WithProjectAnalyzerReferences(
+                projectId, loadedPaths.Select(path => new InertAnalyzerReference(path)));
+            var projectPath = WorkspaceCompleteness.ProjectIdentity(solution.GetProject(projectId).ShouldNotBeNull());
+            var inputs = new[]
+            {
+                new ExpectedSemanticInput("project", SemanticInputKind.Project, true, ProjectPath: projectPath),
+                new ExpectedSemanticInput("context", SemanticInputKind.CompilationContext, true,
+                    ProjectPath: projectPath, Context: context),
+                new ExpectedSemanticInput(analyzerId, SemanticInputKind.AnalyzerReference, true,
+                    ProjectPath: projectPath, Context: context, Path: $"analyzer:0:{evaluatedPath}"),
+                new ExpectedSemanticInput("closure", SemanticInputKind.ManifestClosure, true),
+                new ExpectedSemanticInput("snapshot", SemanticInputKind.SourceSnapshot, true),
+                new ExpectedSemanticInput("evaluation", SemanticInputKind.EvaluationStage, true,
+                    ProjectPath: projectPath, Context: context),
+                new ExpectedSemanticInput("sdk", SemanticInputKind.Sdk, true),
+                new ExpectedSemanticInput("package", SemanticInputKind.Package, true),
+                new ExpectedSemanticInput("build", SemanticInputKind.BuildInput, true),
+                new ExpectedSemanticInput("framework", SemanticInputKind.FrameworkReference, true)
+            };
+            var discovery = new WorkspaceAcquisitionDiscovery(
+                new SemanticInputManifest(null, inputs, ManifestDiscoveryState.Closed),
+                inputs.Select(input => new SemanticInputOutcome(input.Id,
+                        input.Kind == SemanticInputKind.SourceSnapshot
+                            ? SemanticInputState.Unknown
+                            : SemanticInputState.Resolved))
+                    .ToImmutableArray(),
+                [],
+                "fixture",
+                [],
+                "fixture",
+                true);
+            var completed = await WorkspaceAcquisitionCollector.CompleteAsync(
+                solution,
+                discovery,
+                workspaceIdentity: null,
+                inputFingerprint: null,
+                preLoadInputSet: null,
+                discoveryWindowStable: true,
+                cancellationToken: CancellationToken.None);
+            var inputSetId = completed.Manifest.Inputs
+                .Single(input => input.Kind == SemanticInputKind.WorkspaceInputSet).Id;
+            var outcomes = completed.Outcomes
+                .Select(outcome => outcome.InputId == inputSetId
+                    ? new SemanticInputOutcome(inputSetId, SemanticInputState.Resolved)
+                    : outcome)
+                .ToArray();
+            var diagnostics = await WorkspaceObservedInputVerifier.VerifyAsync(
+                solution, completed.Manifest, outcomes, CancellationToken.None);
+            var state = WorkspaceCompletenessPolicy.Evaluate(
+                    completed.Manifest,
+                    outcomes,
+                    diagnostics.ToArray(),
+                    hasUsableRequestedScope: true,
+                    snapshotMatches: true)
+                .State;
+
+            return (outcomes.Single(outcome => outcome.InputId == analyzerId), state);
+        }
+    }
+
+    /// <summary>A temporary folder laid out like a .NET installation, so no real SDK is needed.</summary>
+    private sealed class FakeDotNetInstallation : IDisposable
+    {
+        private readonly string _root = Directory.CreateTempSubdirectory("rt-dotnet-").FullName;
+
+        internal string AddSdkAnalyzer(string version, string relativePath)
+        {
+            AddFile($"sdk/{version}/.version");
+            return AddFile($"sdk/{version}/{relativePath}");
+        }
+
+        internal string AddFile(string relativePath)
+        {
+            var path = Path.GetFullPath(relativePath, _root);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, relativePath);
+            return path;
+        }
+
+        public void Dispose() => Directory.Delete(_root, recursive: true);
+    }
+
+    private sealed class InertAnalyzerReference(string path) : AnalyzerReference
+    {
+        public override string FullPath => path;
+
+        public override object Id { get; } = new();
+
+        public override ImmutableArray<DiagnosticAnalyzer> GetAnalyzers(string language) => [];
+
+        public override ImmutableArray<DiagnosticAnalyzer> GetAnalyzersForAllLanguages() => [];
+    }
+
     private sealed class FailingAnalyzerReference(string failingStage) : AnalyzerReference
     {
         public override string FullPath => "/virtual/failing-analyzer.dll";
