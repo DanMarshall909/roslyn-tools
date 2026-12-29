@@ -595,7 +595,7 @@ public class PackageBuildFilesCompleteness
     }
 
     [Theory]
-    [InlineData("<PropertyGroup Condition=\"'$(SolutionPath)' != ''\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup Condition=\"'$(SolutionPath)' != '*Undefined*'\">" + Defines + "</PropertyGroup>")]
     [InlineData("<PropertyGroup Condition=\"'$(CurrentSolutionConfigurationContents)' != ''\">" + Defines + "</PropertyGroup>")]
     [InlineData("<PropertyGroup Condition=\"'$(DOTNET_CLI_TELEMETRY_SESSIONID)' != ''\">" + Defines + "</PropertyGroup>")]
     [InlineData("<PropertyGroup Condition=\"'$(EnableSourceLink)' == 'true'\">" + Defines + "</PropertyGroup>")]
@@ -757,7 +757,7 @@ public class PackageBuildFilesCompleteness
         var path = Path.Combine(files.RootDir, "Sample.slnx");
         File.WriteAllText(path, $"<Solution>{content}</Solution>");
 
-        RealBuildSettings.MapsConfiguration(path, "Debug").ShouldBe(maps);
+        SolutionBuild.Read(path, "Debug").ChangesConfiguration.ShouldBe(maps);
     }
 
     [Fact]

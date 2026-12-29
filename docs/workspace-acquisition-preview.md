@@ -27,6 +27,12 @@ requested solution was fully acquired.
 - Whole-input fingerprints bracket both manifest discovery and Roslyn loading. Stable membership
   and snapshot agreement are mandatory, so new default-glob files or build configuration that
   appears in either window cannot inherit earlier `Complete` evidence.
+- Each project is evaluated both as the load does and as a real build of the solution does. A
+  difference in properties, items, item definitions or imports makes the workspace `Partial`, and so
+  do known causes that no evaluation shows, such as a response file, a build event or a custom target
+  that adds source. The outcome detail names the file and the reason. Options given only on the
+  command line of the real build cannot be seen. See
+  [ADR-0111](adr/0111-package-build-files-and-completeness.md).
 - Build files that packages add no longer make a workspace `Partial` by themselves. They must be
   present, unchanged and known not to affect what is compiled; otherwise the outcome detail names
   the file and the reason. Such a workspace is still never cached. See

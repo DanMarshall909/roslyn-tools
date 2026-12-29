@@ -8,13 +8,13 @@ using Microsoft.Build.Evaluation;
 namespace RoslynTools.Core;
 
 /// <summary>
-///     Decides whether the build files that restored packages add to a project can be the reason a
-///     loaded workspace is wrong, or only a reason not to reuse it later.
+///     Decides whether a real build may compile something other than what was loaded.
 ///
-///     A capture that names nothing but NuGet's generated files and files inside restored packages
-///     is accepted as complete when every evaluated file outside the SDK is inert: nothing in it can
-///     make a real build compile something the design-time load did not see. Anything this class does
-///     not recognise is a doubt. See docs/adr/0111-package-build-files-and-completeness.md.
+///     A known cause keeps any workspace partial. Build files that restored packages add are judged more
+///     strictly, because nobody chose them for this project. A capture that names nothing but NuGet's
+///     generated files and files inside restored packages is accepted as complete only when every
+///     evaluated file outside the SDK is inert, and anything this class does not recognise is a doubt.
+///     See docs/adr/0111-package-build-files-and-completeness.md.
 /// </summary>
 internal sealed class PackageBuildFiles
 {
@@ -27,31 +27,45 @@ internal sealed class PackageBuildFiles
     private readonly HashSet<string> _packageDirectories = new(PathComparer);
     private readonly HashSet<string> _generatedFiles = new(PathComparer);
     private readonly Dictionary<string, HashSet<string>> _sdkWords = new(PathComparer);
+    private readonly SortedDictionary<string, string> _causes = new(PathComparer);
     private readonly SortedDictionary<string, string> _doubts = new(PathComparer);
+    private readonly BuildOutputUse _buildOutput = new();
 
-    /// <summary>The files that keep the workspace partial, each with the reason.</summary>
-    internal IReadOnlyDictionary<string, string> Doubts => _doubts;
+    /// <summary>The files known to make a real build differ from a load, each with the reason.</summary>
+    internal IReadOnlyDictionary<string, string> Causes => _causes;
+
+    /// <summary>The files that keep a workspace with package build files partial, each with the reason.</summary>
+    internal IReadOnlyDictionary<string, string> Doubts => _causes
+        .Concat(_doubts.Where(doubt => !_causes.ContainsKey(doubt.Key)))
+        .ToDictionary(PathComparer);
 
     /// <summary>
     ///     Records the build files one evaluation used. Call it after those files have been hashed as
     ///     required inputs, so a later change to a file read here is noticed.
     /// </summary>
-    internal void Observe(Project evaluated)
+    /// <param name="evaluated">The project as a real build evaluates it.</param>
+    /// <param name="loaded">The same project as the load evaluates it.</param>
+    internal void Observe(Project evaluated, Project? loaded = null)
     {
         var packageDirectories = ReadPackageDirectories(evaluated);
         _packageDirectories.UnionWith(packageDirectories);
         var sdkRoot = FindSdkRoot(evaluated);
         var sdkFiles = new List<ProjectRootElement>();
         var otherFiles = new Dictionary<string, XDocument>(PathComparer);
-        foreach (var file in evaluated.Imports.Select(import => import.ImportedProject)
-                     .Append(evaluated.Xml)
-                     .Where(file => !string.IsNullOrWhiteSpace(file.FullPath))
-                     .DistinctBy(file => Path.GetFullPath(file.FullPath), PathComparer))
+        var projectPath = Path.GetFullPath(evaluated.FullPath);
+        bool IsSdkFile(string path) => !PathComparer.Equals(path, projectPath)
+                                       && IsWithin(path, sdkRoot)
+                                       && !packageDirectories.Any(directory => IsWithin(path, directory));
+
+        var files = evaluated.Imports.Select(import => import.ImportedProject)
+            .Append(evaluated.Xml)
+            .Where(file => !string.IsNullOrWhiteSpace(file.FullPath))
+            .DistinctBy(file => Path.GetFullPath(file.FullPath), PathComparer)
+            .ToArray();
+        foreach (var file in files)
         {
             var path = Path.GetFullPath(file.FullPath);
-            if (file != evaluated.Xml
-                && IsWithin(path, sdkRoot)
-                && !packageDirectories.Any(directory => IsWithin(path, directory)))
+            if (IsSdkFile(path))
             {
                 sdkFiles.Add(file);
                 continue;
@@ -75,66 +89,91 @@ internal sealed class PackageBuildFiles
             _sdkWords);
         foreach (var path in otherFiles.Keys)
         {
+            if (!IsPackageBuildFile(path) && inertness.FindTargetDoubt(path) is { } cause)
+                _causes.TryAdd(path, cause);
             if (inertness.FindDoubt(path) is { } doubt)
                 _doubts.TryAdd(path, doubt);
         }
 
-        var projectPath = Path.GetFullPath(evaluated.FullPath);
+        if (loaded is not null)
+        {
+            foreach (var (path, reason) in EvaluationComparison.Differences(evaluated, loaded, CachedIsSdkFile()))
+                _causes.TryAdd(path, reason);
+        }
+
         // A post-build event can write source for a project that is built later.
         if (evaluated.GetPropertyValue("PreBuildEvent").Trim().Length > 0
             || evaluated.GetPropertyValue("PostBuildEvent").Trim().Length > 0)
-            _doubts.TryAdd(projectPath, "a build event runs a command");
+            _causes.TryAdd(projectPath, "a build event runs a command");
         if (RealBuildSettings.BuildsReferencesDifferently(evaluated))
-            _doubts.TryAdd(projectPath, "it builds a referenced project with other properties or targets");
+            _causes.TryAdd(projectPath, "it builds a referenced project with other properties or targets");
+        if (RealBuildSettings.RemovesReferenceProperties(evaluated))
+            _doubts.TryAdd(projectPath, "it keeps properties from a referenced project");
+        var projectFiles = files.Where(file => Path.GetFullPath(file.FullPath) is var path
+                                               && !IsSdkFile(path) && !_generatedFiles.Contains(path));
+        if (_buildOutput.Observe(evaluated, projectFiles) is { } use)
+            _causes.TryAdd(use.Path, use.Reason);
         ObserveResponseFiles(evaluated.DirectoryPath);
-        AddResponseFileDoubt(RealBuildSettings.FindFolderResponseFile(FindToolsPath(evaluated)));
+        AddResponseFileCause(RealBuildSettings.FindFolderResponseFile(FindToolsPath(evaluated)));
+
+        // The comparison asks about the same few files for every property.
+        Func<string, bool> CachedIsSdkFile()
+        {
+            var known = new Dictionary<string, bool>(PathComparer);
+            return path => known.TryGetValue(path, out var isSdk) ? isSdk : known[path] = IsSdkFile(path);
+        }
+    }
+
+    /// <summary>Records what only shows when every project is known. Call it after the last project.</summary>
+    internal void Finish()
+    {
+        foreach (var path in _buildOutput.FilesThatReplaceSource())
+            _causes.TryAdd(path, "it copies a file over the source of a project");
     }
 
     /// <summary>Records what the solution makes a real build do differently from a load.</summary>
-    internal void ObserveSolution(string solutionPath, string configuration)
+    internal void ObserveSolution(SolutionBuild solution)
     {
-        var fullPath = Path.GetFullPath(solutionPath);
-        ObserveResponseFiles(Path.GetDirectoryName(fullPath)!);
-        try
-        {
-            if (RealBuildSettings.MapsConfiguration(fullPath, configuration))
-                _doubts.TryAdd(fullPath, "it builds a project with another configuration or platform");
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or XmlException)
-        {
-            _doubts.TryAdd(fullPath, "the solution could not be read");
-        }
+        ObserveResponseFiles(Path.GetDirectoryName(solution.SolutionPath)!);
+        if (!solution.IsReadable)
+            _causes.TryAdd(solution.SolutionPath, "the solution could not be read");
+        if (solution.ChangesConfiguration)
+            _causes.TryAdd(solution.SolutionPath, "it builds a project with another configuration or platform");
+        foreach (var path in RealBuildSettings.FindSolutionBuildFiles(solution.SolutionPath))
+            _causes.TryAdd(path, "it changes how the solution is built");
     }
 
     private void ObserveResponseFiles(string directory)
     {
-        AddResponseFileDoubt(RealBuildSettings.FindFolderResponseFile(directory));
-        AddResponseFileDoubt(RealBuildSettings.FindInheritedResponseFile(directory));
+        AddResponseFileCause(RealBuildSettings.FindFolderResponseFile(directory));
+        AddResponseFileCause(RealBuildSettings.FindInheritedResponseFile(directory));
     }
 
-    private void AddResponseFileDoubt(string? path)
+    private void AddResponseFileCause(string? path)
     {
         if (path is not null)
-            _doubts.TryAdd(path, "it passes options to a real build");
+            _causes.TryAdd(path, "it passes options to a real build");
     }
 
     /// <summary>
-    ///     True when a capture may be cached, or when all that prevents it is build files that
-    ///     packages added and that cannot change what was loaded.
+    ///     True when no cause is known and a capture may be cached, or when all that prevents caching is
+    ///     where the output goes and build files that packages added and that cannot change what was loaded.
     /// </summary>
     internal bool AllowCompleteness(WorkspaceInputFingerprintResult capture) =>
-        capture.Reusable
-        || (!capture.HasUnattributedReuseBlocker
-            && _doubts.Count == 0
-            && capture.NonReusableBuildInputPaths is { Count: > 0 }
-            && capture.NonReusableBuildInputPaths.All(IsPackageBuildFile));
+        _causes.Count == 0
+        && (capture.Reusable
+            || (!capture.HasUnattributedReuseBlocker
+                && _doubts.Count == 0
+                && capture.NonReusableBuildInputPaths is { Count: > 0 }
+                && capture.NonReusableBuildInputPaths.All(path =>
+                    IsPackageBuildFile(path) || capture.OutputLayoutPaths?.Contains(path) == true)));
 
     /// <summary>True when the doubts are the only reason these captures were not accepted.</summary>
     internal bool Explains(IReadOnlyCollection<WorkspaceInputFingerprintResult> captures) =>
-        _doubts.Count > 0
+        Doubts.Count > 0
         && captures.All(capture => !capture.HasUnattributedReuseBlocker)
         && captures.SelectMany(capture => capture.NonReusableBuildInputPaths ?? [])
-            .All(path => IsPackageBuildFile(path) || _doubts.ContainsKey(Path.GetFullPath(path)));
+            .All(path => IsPackageBuildFile(path) || Doubts.ContainsKey(Path.GetFullPath(path)));
 
     private bool IsPackageBuildFile(string path)
     {
@@ -222,7 +261,7 @@ internal sealed class PackageBuildFiles
         // The outer build of a project with several target frameworks declares nothing of its own.
         if (evaluated.GetPropertyValue("TargetFramework").Length > 0
             && !RestoreResultAgreement.MatchesDeclarations(evaluated, restored))
-            _doubts.TryAdd(Path.GetFullPath(evaluated.FullPath), "its references changed since the last restore");
+            _causes.TryAdd(Path.GetFullPath(evaluated.FullPath), "its references changed since the last restore");
 
         var imports = evaluated.Imports.Select(import => Path.GetFullPath(import.ImportedProject.FullPath))
             .ToHashSet(PathComparer);
@@ -233,7 +272,7 @@ internal sealed class PackageBuildFiles
 
             var path = Path.GetFullPath(file, directory);
             if (!imports.Contains(path))
-                _doubts.TryAdd(path, "the project does not import this restored build file");
+                _causes.TryAdd(path, "the project does not import this restored build file");
         }
     }
 

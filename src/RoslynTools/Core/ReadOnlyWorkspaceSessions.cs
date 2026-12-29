@@ -99,7 +99,8 @@ internal readonly record struct WorkspaceInputFingerprintResult(
     bool Reusable = true,
     bool SnapshotConsistent = true,
     IReadOnlyList<string>? NonReusableBuildInputPaths = null,
-    bool HasUnattributedReuseBlocker = false);
+    bool HasUnattributedReuseBlocker = false,
+    IReadOnlySet<string>? OutputLayoutPaths = null);
 
 internal interface IWorkspaceEnvironmentIdentity
 {
@@ -364,6 +365,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             ".fsproj",
             ".props",
             ".targets",
+            ".rsp",
             ".json",
             ".editorconfig",
             ".globalconfig",
@@ -645,7 +647,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             discovery.Reusable,
             snapshotConsistent,
             discovery.NonReusableBuildInputPaths,
-            discovery.HasUnattributedReuseBlocker);
+            discovery.HasUnattributedReuseBlocker,
+            discovery.OutputLayoutPaths);
     }
 
     private async Task<SemanticInputDiscovery> DiscoverSemanticInputsAsync(
@@ -710,6 +713,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
 
         var opaqueBuildInputs = new HashSet<string>(PathComparer);
         var nonReusableBuildInputPaths = new HashSet<string>(PathComparer);
+        // These only choose the output folder, which the evaluation of the project follows.
+        var outputLayoutPaths = new HashSet<string>(PathComparer);
         var environmentTargetFrameworks = GetEnvironmentProperty("TargetFrameworks")
                                           ?? GetEnvironmentProperty("TargetFramework");
         var canSkipLegacySdkExtensionImports = CanSkipLegacySdkExtensionImports(
@@ -749,6 +754,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             reusable &= references.Reusable;
             if (!references.Reusable)
                 nonReusableBuildInputPaths.Add(buildInput);
+            if (references.OnlyMovesOutput)
+                outputLayoutPaths.Add(buildInput);
             foreach (var referencedPath in references.Paths)
             {
                 var added = paths.Add(referencedPath);
@@ -776,7 +783,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             nonReusableBuildInputPaths.Count == 0
                 ? null
                 : nonReusableBuildInputPaths.OrderBy(path => path, PathComparer).ToArray(),
-            hasUnattributedReuseBlocker);
+            hasUnattributedReuseBlocker,
+            outputLayoutPaths.Count == 0 ? null : outputLayoutPaths);
     }
 
     private bool AddDefaultMsBuildWildcardHookInputs(
@@ -2035,8 +2043,11 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 buildInput,
                 GetEnvironmentProperty("NuGetPackageRoot"));
             var projectDirectory = IsProjectInput(buildInput) ? directory : null;
+            var movesOutput = false;
             foreach (var element in document.Descendants())
             {
+                var isOutputLayout = HasName(element, "UseArtifactsOutput");
+                movesOutput |= isOutputLayout;
                 var isImport = HasName(element, "Import");
                 var isGeneratedAssetsAssignment = IsGeneratedNuGetBuildInput(buildInput)
                                                   && HasName(element, "ProjectAssetsFile");
@@ -2059,7 +2070,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                     && element.Parent != diagnosticGuard)
                     reusable = false;
 
-                if (IsArtifactsOutputCustomization(element)
+                if ((IsArtifactsOutputCustomization(element) && !isOutputLayout)
                     || IsImplicitSdkImportOverride(element)
                     || IsUnprovenCompilerInputCustomization(element)
                     || IsSdkQualifiedImport(element)
@@ -2151,7 +2162,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 }
             }
 
-            return new DeclaredBuildInputs(paths, reusable);
+            return new DeclaredBuildInputs(paths, reusable && !movesOutput, reusable && movesOutput);
         }
         catch (XmlException exception)
         {
@@ -3398,7 +3409,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         bool Reusable,
         IReadOnlyList<string>? Values = null,
         IReadOnlyList<string>? NonReusableBuildInputPaths = null,
-        bool HasUnattributedReuseBlocker = false);
+        bool HasUnattributedReuseBlocker = false,
+        IReadOnlySet<string>? OutputLayoutPaths = null);
 
     private enum GitRepositoryInputState
     {
@@ -3414,7 +3426,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
 
     private sealed record GitProcessResult(int ExitCode, byte[] Output, byte[] Error);
 
-    private sealed record DeclaredBuildInputs(IReadOnlySet<string> Paths, bool Reusable);
+    private sealed record DeclaredBuildInputs(
+        IReadOnlySet<string> Paths, bool Reusable, bool OnlyMovesOutput = false);
 
     private sealed record SystemHookInputs(
         IReadOnlySet<string> Paths,
