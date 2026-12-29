@@ -71,7 +71,7 @@ public sealed class SingleEngineProcessTests
             RtCliHost.RunAsync(arguments, repository, environment).WaitAsync(JourneyTimeout);
     }
 
-    private static string CreateRepository(string root)
+    internal static string CreateRepository(string root)
     {
         var repository = Path.Combine(root, "repository");
         Directory.CreateDirectory(Path.Combine(repository, ".git"));
