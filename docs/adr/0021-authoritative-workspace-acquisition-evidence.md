@@ -1,6 +1,6 @@
 # ADR-0021: Authoritative workspace acquisition evidence
 
-- Status: Accepted
+- Status: Accepted; the reusable-input requirement is superseded in part by [ADR-0111](0111-package-build-files-and-completeness.md)
 - Date: 2026-09-23
 - Related: [#122](https://github.com/DanMarshall909/roslyn-tools/issues/122)
 
@@ -31,7 +31,9 @@ the SDK's known framework-reference inventory or restore evidence.
 
 A whole-input fingerprint brackets manifest discovery, and a project-aware fingerprint brackets
 Roslyn loading. Stable before/after membership, reusable input discovery, and agreement between
-physical documents and the loaded solution are mandatory inputs themselves. New default-glob
+physical documents and the loaded solution are mandatory inputs themselves. Input discovery that is
+non-reusable only because of harmless package build files is also accepted; see
+[ADR-0111](0111-package-build-files-and-completeness.md). New default-glob
 files, build props/targets, references, restore assets, or other relevant membership during either
 window therefore prevent `Complete` even when the surviving compilation has no errors.
 

@@ -187,13 +187,19 @@ internal sealed record WorkspaceCompleteness(
                 var sdkIdentity = recordedProvenance?.SdkIdentity ?? "Unknown";
                 var current = await WorkspaceInputFingerprint.CreateForAcquisition(sdkIdentity)
                     .CaptureAsync(identity, solution, cancellationToken);
+                // The load already accepted these inputs, so an identical capture is still proven
+                // even when the workspace may not be cached.
+                var stillProven = current.SnapshotConsistent
+                    && (current.Reusable
+                        || (!current.HasUnattributedReuseBlocker
+                            && string.Equals(current.Value, input.Fingerprint, StringComparison.Ordinal)));
                 MergeObservation(outcomes, new SemanticInputOutcome(
                     input.Id,
-                    current.Reusable && current.SnapshotConsistent
+                    stillProven
                         ? SemanticInputState.Resolved
                         : SemanticInputState.Failed,
                     current.Value,
-                    current.Reusable && current.SnapshotConsistent
+                    stillProven
                         ? null
                         : "Workspace input membership or loaded-snapshot consistency is no longer proven."), diagnostics);
             }

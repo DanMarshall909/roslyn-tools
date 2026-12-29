@@ -85,7 +85,7 @@ Per the architecture-overview doc's "Updating this doc" section:
 | [0018](0018-bounded-external-semantic-review.md) | Bounded external semantic review | Accepted | 2026-09-18 |
 | [0019](0019-parse-integrity-gates-absence-claims.md) | Parse integrity gates absence claims | Accepted | 2026-09-04 |
 | [0020](0020-layered-host-configuration.md) | Layered host configuration | Accepted | 2026-09-23 |
-| [0021](0021-authoritative-workspace-acquisition-evidence.md) | Authoritative workspace acquisition evidence | Accepted | 2026-09-23 |
+| [0021](0021-authoritative-workspace-acquisition-evidence.md) | Authoritative workspace acquisition evidence | Accepted; the reusable-input requirement is superseded in part by [ADR-0111](0111-package-build-files-and-completeness.md) | 2026-09-23 |
 | [0022](0022-canonical-immutable-change-plan-payload.md) | Canonical immutable change-plan payload | Accepted | 2026-09-23 |
 | [0023](0023-protected-durable-change-plan-storage.md) | Protected durable change-plan storage | Accepted | 2026-09-23 |
 | [0024](0024-durable-operation-intake-ledger.md) | Durable operation intake and lifecycle ledger | Accepted | 2026-09-25 |
@@ -171,3 +171,4 @@ Per the architecture-overview doc's "Updating this doc" section:
 | [0104](0104-task-relevance-admission.md) | Admit represented tasks before ranking recommendations | Accepted | 2026-10-02 |
 | [0107](0107-semantic-static-dependency-planning.md) | Semantic static dependency planning | Accepted | 2026-10-15 |
 | [0110](0110-single-shared-engine.md) | One shared engine per user | Accepted | 2026-12-25 |
+| [0111](0111-package-build-files-and-completeness.md) | Package build files and workspace completeness | Accepted | 2026-12-29 |
