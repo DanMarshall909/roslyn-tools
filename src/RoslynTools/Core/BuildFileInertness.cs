@@ -168,7 +168,7 @@ internal sealed partial class BuildFileInertness
             if (HasName(element, "UsingTask"))
                 return "it declares its own build task";
             var texts = element.Attributes().Select(attribute => attribute.Value)
-                .Concat(element.HasElements ? [] : [element.Value])
+                .Append(OwnText(element))
                 .Append(element.Name.LocalName)
                 .ToArray();
             if (texts.Any(text => text.Contains("StronglyTyped", StringComparison.OrdinalIgnoreCase)))
@@ -177,7 +177,7 @@ internal sealed partial class BuildFileInertness
                 return "it reads files, the registry or the environment while it is evaluated";
             // A target may be skipped at design time, because its whole body is checked below.
             if (!element.AncestorsAndSelf().Any(candidate => HasName(candidate, "Target"))
-                && texts.Any(text => DesignTimeRegex().IsMatch(text)))
+                && texts.Any(text => DesignTimeRegex().IsMatch(text) || BuildOutputRegex().IsMatch(text)))
                 return "it behaves differently at design time";
         }
 
@@ -202,12 +202,13 @@ internal sealed partial class BuildFileInertness
                 && !TargetAttributes.Contains(attribute.Name.LocalName)))
             return false;
 
-        // A target with an SDK target's name replaces it.
-        if (_sdkTargets.Contains(Value(target, "Name") ?? ""))
+        // A target with an SDK target's name replaces it, and MSBuild also accepts the name escaped.
+        var name = Value(target, "Name") ?? "";
+        if (name.Contains('%') || _sdkTargets.Contains(name))
             return false;
 
-        if (Split(Value(target, "DependsOnTargets")).Any(name =>
-                !_otherTargets.Contains(name) && name != "ResolveProjectReferences"))
+        if (Split(Value(target, "DependsOnTargets")).Any(dependency =>
+                !_otherTargets.Contains(dependency) && dependency != "ResolveProjectReferences"))
             return false;
 
         return IsTestEntryPoint(target, document)
@@ -258,7 +259,7 @@ internal sealed partial class BuildFileInertness
         var restWords = Words(rest.ToString());
         string[] names = [Value(target, "Name")!, $"_{package}GatherAnalyzers", $"_{package}Analyzer"];
         return names.All(name => IsPrivate(name, path) && !restWords.Contains(name))
-               && !_assignedInTargets.Contains(removal.Groups["switch"].Value);
+               && !Words(Value(target, "Condition")!).Overlaps(_assignedInTargets);
     }
 
     private static bool IsShippedFor(string package, XElement element) =>
@@ -318,6 +319,10 @@ internal sealed partial class BuildFileInertness
     private static IEnumerable<XElement> Targets(XDocument document) =>
         document.Descendants().Where(element => HasName(element, "Target"));
 
+    // MSBuild keeps text beside a child element as part of a property's value.
+    private static string OwnText(XElement element) =>
+        string.Concat(element.Nodes().OfType<XText>().Select(text => text.Value));
+
     private static string? Value(XElement element, string attribute) => element.Attributes()
         .FirstOrDefault(candidate => candidate.Name.LocalName.Equals(attribute, StringComparison.OrdinalIgnoreCase))
         ?.Value;
@@ -352,11 +357,18 @@ internal sealed partial class BuildFileInertness
     private static HashSet<string> Names(params string[] names) => new(names, StringComparer.OrdinalIgnoreCase);
 
     // The properties Roslyn's build host sets for a load, the one Visual Studio sets, and the ones
-    // that only the command line or a solution build sets. The last group is what the SDK derives from them.
+    // that only the command line or a solution build sets, the ones that describe the build process itself,
+    // and what the SDK derives from them.
     [GeneratedRegex(
-        @"\$\(\s*(DesignTimeBuild|BuildingProject|BuildingInsideVisualStudio|BuildProjectReferences|SkipCompilerExecution|ProvideCommandLineArgs|NonExistentFile|ContinueOnError|ShouldUnsetParentConfigurationAndPlatform|Solution(Dir|Ext|FileName|Name|Path|FilterName)|CurrentSolutionConfigurationContents|BuildingSolutionFile|DOTNET_\w+|EnableSourceLink|GenerateErrorForMissingTargetingPacks|ResolveAssemblyReferences(Silent|Find\w+)|_FindDependencies|_IntellisenseOnlyCompile|_MainReferenceTargetForBuild)\b",
+        @"\$\(\s*(DesignTimeBuild|BuildingProject|BuildingInsideVisualStudio|BuildProjectReferences|SkipCompilerExecution|ProvideCommandLineArgs|NonExistentFile|ContinueOnError|ShouldUnsetParentConfigurationAndPlatform|Solution(Dir|Ext|FileName|Name|Path|FilterName)|CurrentSolutionConfigurationContents|BuildingSolutionFile|DOTNET_\w+|MSBUILD_\w+|MSBuild(NodeCount|StartupDirectory)|EnableSourceLink|GenerateErrorForMissingTargetingPacks|ResolveAssemblyReferences(Silent|Find\w+)|_FindDependencies|_IntellisenseOnlyCompile|_MainReferenceTargetForBuild)\b",
         RegexOptions.IgnoreCase)]
     private static partial Regex DesignTimeRegex();
+
+    // What an earlier build left behind, which a clean build does not see.
+    [GeneratedRegex(
+        @"\bExists\s*\(.*\$\(\s*(OutputPath|OutDir|TargetDir|TargetPath|BaseOutputPath|BaseIntermediateOutputPath|IntermediateOutputPath)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex BuildOutputRegex();
 
     [GeneratedRegex(@"\[\s*System\.IO\.(File|Directory)\w*\s*\]|\$\(\s*Registry:|GetRegistryValue|\[\s*System\.Environment\s*\]", RegexOptions.IgnoreCase)]
     private static partial Regex OutsideStateRegex();

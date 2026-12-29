@@ -57,9 +57,13 @@ internal static partial class RealBuildSettings
 
     private static bool TextSolutionMaps(string solution, string configuration)
     {
-        var mappings = MappingRegex().Matches(solution)
+        var allMappings = MappingRegex().Matches(solution);
+        var mappings = allMappings
             .Where(match => Same(match.Groups["solution"].Value, configuration))
             .ToArray();
+        if (mappings.Length == 0 && allMappings.Count > 0)
+            return true;
+
         var defaultPlatform = DefaultPlatform(mappings.Select(match => match.Groups["platform"].Value));
         return mappings.Any(match =>
             (defaultPlatform is null || Same(match.Groups["platform"].Value, defaultPlatform))
@@ -69,6 +73,13 @@ internal static partial class RealBuildSettings
 
     private static bool XmlSolutionMaps(XDocument solution, string configuration)
     {
+        // A real build uses the first configuration when the solution does not declare this one.
+        var configurations = solution.Descendants("Configurations").Elements("BuildType")
+            .Select(element => (string?)element.Attribute("Name") ?? "")
+            .ToArray();
+        if (configurations.Length > 0 && !configurations.Any(name => Same(name, configuration)))
+            return true;
+
         var platforms = solution.Descendants("Configurations").Elements("Platform")
             .Select(element => (string?)element.Attribute("Name") ?? "")
             .ToArray();

@@ -34,15 +34,15 @@ of these hold:
 - the declared packages, their versions and asset settings, and the project references still match
   the last restore, because a real build restores again when they do not;
 - nothing outside the project changes the real build: no options in `Directory.Build.rsp`, no
-  solution mapping to another configuration or platform, no extra properties passed to a
+  solution that builds another configuration or platform, no extra properties passed to a
   referenced project, and no build events;
 - every evaluated build file outside the SDK is **inert**, including the project itself and the
   outer build of a project with several target frameworks.
 
 A file is inert when nothing in it can make a real build compile something the load did not see.
 It must not test properties that only a load, the command line or a solution build sets.
-This is an allow-list. The known safe steps are messages, copies to the publish folder, one kind
-of write to the output folder, items and properties no other file mentions, and the exact steps
+For targets this is an allow-list. The known safe steps are messages, copies to the publish
+folder, one kind of write to the output folder, items and properties no other file mentions, and the exact steps
 that Microsoft.NET.Test.Sdk, coverage packages and analyzer packages use. Anything else is a
 doubt and keeps the workspace `Partial`. The `workspace:input-set` detail names the file and the
 reason.
@@ -59,6 +59,11 @@ a property that another target copies from `DesignTimeBuild`:
 
 Whether another file mentions a name is decided by comparing whole words. MSBuild names may contain
 a hyphen, which splits a word, so a name with a hyphen always counts as mentioned.
+
+Properties and conditions outside targets cannot be listed in the same way, because packages may
+define any. They are refused when they name a setting known to differ: design-time and solution
+properties, properties of the build process, build output that may or may not exist yet, and files,
+the registry or the environment. A difference that is not on that list would not be noticed.
 
 The other conditions do not change. Every imported build file is hashed as a required input
 before it is read, all captures must agree, and the check that runs after semantic work accepts a

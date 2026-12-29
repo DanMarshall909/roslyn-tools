@@ -190,6 +190,21 @@ public class PackageBuildFilesCompleteness
         ShouldBePartialBecauseOf(loaded, project.TargetsPath);
     }
 
+    [Theory]
+    [InlineData(AnalyzerTargets, "SupportsRoslynComponentVersioning")]
+    [InlineData(BinderTargets, "EnableConfigurationBindingGenerator")]
+    public async Task an_analyzer_switch_that_a_target_sets_is_partial(string targets, string property)
+    {
+        using var project = await RestoredPackageProject.CreateAsync(targets: targets.Replace(
+            "</Project>",
+            $"<Target Name=\"SampleMode\" BeforeTargets=\"ResolvePackageAssets\"><PropertyGroup><{property}>$(DesignTimeBuild)</{property}></PropertyGroup></Target></Project>",
+            StringComparison.Ordinal));
+
+        var loaded = await project.LoadAsync();
+
+        ShouldBePartialBecauseOf(loaded, project.TargetsPath);
+    }
+
     [Fact]
     public async Task coverage_collector_targets_are_complete()
     {
@@ -339,6 +354,12 @@ public class PackageBuildFilesCompleteness
     [InlineData("<PropertyGroup Condition=\"'$(CurrentSolutionConfigurationContents)' != ''\">" + Defines + "</PropertyGroup>")]
     [InlineData("<PropertyGroup Condition=\"'$(DOTNET_CLI_TELEMETRY_SESSIONID)' != ''\">" + Defines + "</PropertyGroup>")]
     [InlineData("<PropertyGroup Condition=\"'$(EnableSourceLink)' == 'true'\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup Condition=\"'$(MSBuildNodeCount)' != '1'\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup Condition=\"'$(MSBuildStartupDirectory)' != ''\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup Condition=\"'$(MSBUILD_EXE_PATH)' == ''\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup Condition=\"!Exists('$(IntermediateOutputPath)marker')\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<PropertyGroup><SampleMode>$(DesignTimeBuild)<b /></SampleMode></PropertyGroup><PropertyGroup Condition=\"!$(SampleMode.StartsWith('true'))\">" + Defines + "</PropertyGroup>")]
+    [InlineData("<Target Name=\"Core%43ompile\"><Message Text=\"replaced\" /></Target>")]
     [InlineData("<Target Name=\"Mode\"><PropertyGroup><SampleLoad>$(DesignTimeBuild)</SampleLoad></PropertyGroup></Target><Target Name=\"Trim\" AfterTargets=\"ResolvePackageDependenciesForBuild;ResolveNuGetPackageAssets\" DependsOnTargets=\"Mode\"><ItemGroup><Analyzer Remove=\"@(Analyzer)\" Condition=\"'$(SampleLoad)' == 'true'\" /></ItemGroup></Target>")]
     [InlineData("<Target Name=\"Map\" BeforeTargets=\"CoreCompile\"><MSBuild Projects=\"$(MSBuildThisFileDirectory)generate.proj\" Targets=\"CoverletGetPathMap\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"SampleMapped\" /></MSBuild></Target>")]
     public async Task package_files_that_can_tell_a_real_build_from_a_load_are_partial(string content)
@@ -441,14 +462,13 @@ public class PackageBuildFilesCompleteness
             ShouldBePartialBecauseOf(loaded, path);
     }
 
-    [Fact]
-    public async Task a_solution_that_builds_another_configuration_is_partial()
+    [Theory]
+    [InlineData("Debug|Any CPU.ActiveCfg = Debug|Any CPU", "Debug|Any CPU.ActiveCfg = Release|Any CPU")]
+    [InlineData("Debug|Any CPU", "Release|Any CPU")]
+    public async Task a_solution_that_builds_another_configuration_is_partial(string mapped, string changed)
     {
         using var project = await RestoredPackageProject.CreateAsync();
-        await ReplaceAsync(
-            project.SolutionPath,
-            "Debug|Any CPU.ActiveCfg = Debug|Any CPU",
-            "Debug|Any CPU.ActiveCfg = Release|Any CPU");
+        await ReplaceAsync(project.SolutionPath, mapped, changed);
 
         var loaded = await project.LoadAsync();
 
@@ -462,6 +482,8 @@ public class PackageBuildFilesCompleteness
     [InlineData("<Project Path=\"App.csproj\"><BuildType Solution=\"Debug|*\" Project=\"Release\" /></Project>", true)]
     [InlineData("<Project Path=\"App.csproj\"><BuildType Project=\"Release\" /></Project>", true)]
     [InlineData("<Project Path=\"App.csproj\"><Platform Project=\"x64\" /></Project>", true)]
+    [InlineData("<Configurations><BuildType Name=\"Release\" /></Configurations><Project Path=\"App.csproj\" />", true)]
+    [InlineData("<Configurations><BuildType Name=\"Release\" /><BuildType Name=\"Debug\" /></Configurations><Project Path=\"App.csproj\" />", false)]
     public void an_xml_solution_shows_whether_it_maps_the_debug_configuration(string content, bool maps)
     {
         using var files = new WorkspaceLoaderTestProject();
