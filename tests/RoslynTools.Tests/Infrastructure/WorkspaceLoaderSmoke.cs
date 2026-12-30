@@ -305,6 +305,48 @@ public class WorkspaceLoaderSmoke
             input.Kind.ToString() == expectedKind && failedIds.Contains(input.Id));
     }
 
+    [Theory]
+    [InlineData("lib\\Shouldly.dll", false)]
+    [InlineData("lib/Shouldly.dll", false)]
+    [InlineData("lib\\Shouldly.dll", true)]
+    [InlineData("lib/Shouldly.dll", true)]
+    public async Task a_hint_path_to_a_folder_below_the_project_is_found(string hintPath, bool setInTheFolderAbove)
+    {
+        using var fixture = new WorkspaceLoaderTestProject();
+        var spec = fixture.AddSolution("", "HintPathBelow", "App");
+        var projectPath = await PinSdkAsync(fixture, "App");
+        var assembly = Path.Combine(Path.GetDirectoryName(projectPath)!, "lib", "Shouldly.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(assembly)!);
+        File.Copy(typeof(Should).Assembly.Location, assembly);
+        var items = $"<ItemGroup><Reference Include=\"Shouldly\"><HintPath>{hintPath}</HintPath></Reference></ItemGroup>";
+        if (setInTheFolderAbove)
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(fixture.RootDir, "Directory.Build.props"),
+                $"<Project>{items}</Project>");
+        }
+        else
+        {
+            await File.WriteAllTextAsync(projectPath,
+                (await File.ReadAllTextAsync(projectPath)).Replace(
+                    "</Project>",
+                    $"  {items}\n</Project>",
+                    StringComparison.Ordinal));
+        }
+
+        using var trust = RepositoryTrustContext.UseExplicitTrust(fixture.RootDir);
+        using var loader = new WorkspaceLoader();
+
+        var loaded = await loader.LoadWorkspaceResultAsync(spec.SolutionPath, CancellationToken.None);
+
+        var acquisition = loaded.Completeness.Acquisition.ShouldNotBeNull();
+        var reference = acquisition.Manifest.Inputs.Single(input =>
+            input.Kind == SemanticInputKind.MetadataReference
+            && input.Id.EndsWith(":Shouldly", StringComparison.Ordinal));
+        var outcome = acquisition.Outcomes.Single(candidate => candidate.InputId == reference.Id);
+        outcome.State.ShouldBe(SemanticInputState.Resolved, outcome.Detail);
+    }
+
     [Fact]
     public async Task transitive_project_reference_is_part_of_the_authoritative_requested_closure()
     {
