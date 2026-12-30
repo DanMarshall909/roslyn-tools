@@ -153,6 +153,12 @@ test('custom-domain and deployment configuration follow the sibling-site convent
   assert.match(workflow, /force_orphan:\s*true/);
 });
 
+test('documentation runs for different branches do not cancel each other', () => {
+  const workflow = read('.github/workflows/publish-docs.yml');
+
+  assert.match(workflow, /^concurrency:\r?\n  group: roslyn-tools-pages-\$\{\{ github\.ref \}\}\r?\n  cancel-in-progress: true$/m);
+});
+
 test('the homepage and documentation shell have deliberate responsive fallbacks', () => {
   const css = read('site/styles/global.css');
 
