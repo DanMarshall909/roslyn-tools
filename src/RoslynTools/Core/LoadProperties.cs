@@ -13,7 +13,8 @@ internal static class LoadProperties
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["DesignTimeBuild"] = "true",
-            ["NonExistentFile"] = Path.Combine("__NonExistentSubDir__", "__NonExistentFile__"),
+            // Roslyn passes this with a backslash on every operating system.
+            ["NonExistentFile"] = @"__NonExistentSubDir__\__NonExistentFile__",
             ["BuildProjectReferences"] = "false",
             ["BuildingProject"] = "false",
             ["ProvideCommandLineArgs"] = "true",

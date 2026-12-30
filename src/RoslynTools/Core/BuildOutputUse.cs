@@ -38,15 +38,15 @@ internal sealed partial class BuildOutputUse
         // An output folder that holds the project itself would make every source file look like output.
         var outputFolders = OutputProperties.Select(evaluated.GetPropertyValue)
             .Where(folder => folder.Length > 0)
-            .Select(folder => Path.GetFullPath(folder, projectFolder))
+            .Select(folder => FullPath(folder, projectFolder))
             .Where(folder => !IsWithin(projectFolder, folder))
             .Distinct()
             .ToArray();
         _projects.Add((projectFolder, outputFolders, evaluated.GetItems("Compile")
-            .Select(item => Path.GetFullPath(item.EvaluatedInclude, projectFolder))
+            .Select(item => FullPath(item.EvaluatedInclude, projectFolder))
             .ToHashSet(StringComparer.FromComparison(PathComparison))));
         if (evaluated.GetPropertyValue("OutDir") is { Length: > 0 } outputFolder)
-            _outputFolders.Add(Path.GetFullPath(outputFolder, projectFolder));
+            _outputFolders.Add(FullPath(outputFolder, projectFolder));
         foreach (var item in evaluated.Items.Where(IsCopiedSource))
         {
             // The SDK adds the source files, and the project then says what to do with one.
@@ -54,14 +54,13 @@ internal sealed partial class BuildOutputUse
             _copiedSource.Add((Path.GetFullPath(origin.FullPath), DestinationOf(item, projectFolder)));
         }
 
-
         return FindRead(evaluated, files, outputFolders);
     }
 
     /// <summary>Lists the files that copy source to where a project compiles it. Call it after the last project.</summary>
     internal IEnumerable<string> FilesThatReplaceSource() => _copiedSource
         .Where(copy => _outputFolders
-            .Select(folder => Path.GetFullPath(copy.Destination, folder))
+            .Select(folder => FullPath(copy.Destination, folder))
             .Any(destination => _projects.Any(project => project.Sources.Contains(destination))
                                 || IsAmongSource(destination)))
         .Select(copy => copy.File)
@@ -110,7 +109,7 @@ internal sealed partial class BuildOutputUse
             if (path.Length == 0 || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
                 return false;
 
-            var fullPath = Path.GetFullPath(path.Replace('\\', Path.DirectorySeparatorChar), folder);
+            var fullPath = FullPath(path, folder);
             return !IsRestoreResult(evaluated, fullPath)
                    && outputFolders.Any(output => IsWithin(fullPath, output));
         }
@@ -119,7 +118,7 @@ internal sealed partial class BuildOutputUse
     // A real build restores first, so what the restore writes is there in both.
     private static bool IsRestoreResult(Project evaluated, string path) =>
         path.Equals(
-            Path.GetFullPath(evaluated.GetPropertyValue("ProjectAssetsFile"), evaluated.DirectoryPath), PathComparison)
+            FullPath(evaluated.GetPropertyValue("ProjectAssetsFile"), evaluated.DirectoryPath), PathComparison)
         || Path.GetFileName(path).StartsWith($"{Path.GetFileName(evaluated.FullPath)}.nuget.", PathComparison);
 
     private static bool IsInTarget(ProjectElement element) =>
@@ -138,9 +137,13 @@ internal sealed partial class BuildOutputUse
                 return destination;
         }
 
-        var path = Path.GetFullPath(item.EvaluatedInclude, projectFolder);
+        var path = FullPath(item.EvaluatedInclude, projectFolder);
         return IsWithin(path, projectFolder) ? Path.GetRelativePath(projectFolder, path) : Path.GetFileName(path);
     }
+
+    // MSBuild leaves the backslashes in many evaluated values on every operating system.
+    private static string FullPath(string path, string folder) =>
+        Path.GetFullPath(path.Replace('\\', Path.DirectorySeparatorChar), folder);
 
     private static bool IsWithin(string path, string folder)
     {

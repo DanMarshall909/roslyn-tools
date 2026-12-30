@@ -156,6 +156,8 @@ process agree on those, so the comparison cannot find them.
 - In a project without package build files, a condition that reads the environment, or a file outside
   the project's output folders.
 - An `Analyzer` item, reference or import that points at the output of another project.
+- A project that reads the project entries inside `CurrentSolutionConfigurationContents`. The comparison
+  passes a value without entries, so it only finds projects that test whether the property is set.
 - Two projects at the root of a `.slnx` file with the same `DisplayName`. MSBuild refuses to build such a
   solution, but the load accepts it.
 - A response file or solution build file outside the repository that changes after the load, while the
