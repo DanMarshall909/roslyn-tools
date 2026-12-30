@@ -608,7 +608,10 @@ sample does not prove that the listed files are the only blockers.
 
 Non-reusable does not always mean `Partial`. Build files that restored packages
 add are accepted when they are present, unchanged and known not to affect what is
-compiled. The workspace is still never served from the cache. See
+compiled. The workspace is still never served from the cache. Reusable does not
+always mean `Complete` either. Each project is also evaluated as a real build would
+evaluate it, and a difference, or another known cause for one such as a target that
+only a real build runs, gives `Partial`. See
 [ADR-0111](adr/0111-package-build-files-and-completeness.md).
 
 Beneath the workspace assessment sits a document-level precondition: absence of references

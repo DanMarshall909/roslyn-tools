@@ -15,6 +15,8 @@ internal static partial class RestoreResultAgreement
     private const string AllAssets = "runtime;compile;build;native;contentfiles;analyzers;buildtransitive";
     private const string DefaultPrivateAssets = "contentfiles;analyzers;build";
 
+    private static readonly string[] AssetMetadata = ["IncludeAssets", "ExcludeAssets", "PrivateAssets"];
+
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
@@ -84,7 +86,13 @@ internal static partial class RestoreResultAgreement
 
     private static bool SamePackages(Project evaluated, JsonElement framework, Dictionary<string, string> central)
     {
-        var declared = evaluated.GetItems("PackageReference").ToArray();
+        // A restore accepts the same reference twice, with a warning.
+        var declared = evaluated.GetItems("PackageReference")
+            .DistinctBy(item => (
+                item.EvaluatedInclude.ToUpperInvariant(),
+                DeclaredVersion(item, central),
+                string.Join('|', AssetMetadata.Select(item.GetMetadataValue))))
+            .ToArray();
         var restored = framework.TryGetProperty("dependencies", out var dependencies)
             ? dependencies.EnumerateObject().ToDictionary(
                 package => package.Name, package => package.Value, StringComparer.OrdinalIgnoreCase)

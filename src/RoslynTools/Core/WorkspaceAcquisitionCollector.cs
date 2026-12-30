@@ -37,6 +37,9 @@ internal static class WorkspaceAcquisitionCollector
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
+    /// <summary>Introduces the known reasons why a real build may differ from the load.</summary>
+    internal const string DifferentBuildDetail = "A real build may compile something other than what was loaded";
+
     private static string DescribeNonReusableBuildInputs(
         string repositoryRoot,
         IEnumerable<string> projectPaths,
@@ -44,10 +47,17 @@ internal static class WorkspaceAcquisitionCollector
         params WorkspaceInputFingerprintResult[] captures)
     {
         const string detail = "Workspace input discovery found state that cannot be reused safely.";
-        // Say why package build files were not accepted only when they are what stands in the way.
-        var doubts = packageBuildFiles?.Explains(captures) == true
-            ? DescribeDoubts(packageBuildFiles)
-            : "";
+        // A known cause always matters. Say why package build files were not accepted only when they are
+        // what stands in the way.
+        var doubts = packageBuildFiles switch
+        {
+            { Causes.Count: > 0 } => DescribeDoubts(DifferentBuildDetail, packageBuildFiles.Causes),
+            not null when packageBuildFiles.Explains(captures) =>
+                DescribeDoubts("Build files that may change what is compiled", packageBuildFiles.Doubts),
+            _ => ""
+        };
+        if (captures.All(capture => capture.Reusable))
+            return doubts;
         var declaredProjects = projectPaths.Select(Path.GetFullPath).ToHashSet(PathComparer);
         var paths = captures
             .SelectMany(capture => capture.NonReusableBuildInputPaths ?? [])
@@ -58,7 +68,7 @@ internal static class WorkspaceAcquisitionCollector
             .ThenBy(path => path, PathComparer)
             .ToArray();
         if (paths.Length == 0)
-            return detail + doubts;
+            return $"{detail} {doubts}".TrimEnd();
 
         const int limit = 8;
         const int maxPathListLength = 320;
@@ -79,19 +89,17 @@ internal static class WorkspaceAcquisitionCollector
         var remainder = paths.Length > displayedPaths.Count
             ? $" (+{paths.Length - displayedPaths.Count} more)"
             : "";
-        return $"{detail} Known non-reusable build inputs: {string.Join(", ", displayedPaths)}{remainder}.{doubts}";
+        return $"{detail} Known non-reusable build inputs: {string.Join(", ", displayedPaths)}{remainder}. {doubts}".TrimEnd();
     }
 
-    private static string DescribeDoubts(PackageBuildFiles packageBuildFiles)
+    private static string DescribeDoubts(string introduction, IReadOnlyDictionary<string, string> doubts)
     {
         const int limit = 3;
-        var described = packageBuildFiles.Doubts
+        var described = doubts
             .Take(limit)
             .Select(doubt => $"{Path.GetFileName(doubt.Key)} ({doubt.Value})");
-        var remainder = packageBuildFiles.Doubts.Count > limit
-            ? $" (+{packageBuildFiles.Doubts.Count - limit} more)"
-            : "";
-        return $" Build files that may change what is compiled: {string.Join(", ", described)}{remainder}.";
+        var remainder = doubts.Count > limit ? $" (+{doubts.Count - limit} more)" : "";
+        return $"{introduction}: {string.Join(", ", described)}{remainder}.";
     }
 
     private static bool IsWithinRepository(string path, string repositoryRoot)
@@ -113,11 +121,16 @@ internal static class WorkspaceAcquisitionCollector
         var targetFrameworks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var configuration = globalProperties.TryGetValue("Configuration", out var configured)
             ? configured
-            : Environment.GetEnvironmentVariable("Configuration") ?? "Debug";
+            : Environment.GetEnvironmentVariable("Configuration") ?? SolutionBuild.DefaultConfiguration;
         var sdkIdentities = new HashSet<string>(StringComparer.Ordinal);
         var packageBuildFiles = new PackageBuildFiles();
-        if (seed.Manifest.SolutionPath is { } solutionPath)
-            packageBuildFiles.ObserveSolution(solutionPath, configuration);
+        var solutionBuild = seed.Manifest.SolutionPath is { } solutionPath
+            ? await SolutionBuild.ReadAsync(
+                solutionPath, configuration, Environment.GetEnvironmentVariable("Platform"), cancellationToken)
+            : null;
+        if (solutionBuild is not null)
+            packageBuildFiles.ObserveSolution(solutionBuild);
+        var loadProperties = LoadProperties.Create(globalProperties, seed.Manifest.SolutionPath);
         var isClosed = seed.Diagnostics.All(diagnostic => diagnostic.Impact == CompletenessDiagnosticImpact.None);
 
         foreach (var input in seed.Manifest.Inputs.Where(input => !input.Id.StartsWith("scope:", StringComparison.Ordinal)))
@@ -151,25 +164,35 @@ internal static class WorkspaceAcquisitionCollector
 
             try
             {
-                using var outerCollection = new ProjectCollection(ToDictionary(globalProperties));
-                var outerProject = outerCollection.LoadProject(projectPath);
+                using var collection = new ProjectCollection();
+                // What a real build compiles is what must be complete, so that evaluation is the one used.
+                var realProperties = solutionBuild?.PropertiesFor(projectPath, globalProperties)
+                                     ?? ToDictionary(globalProperties);
+                var outerProject = collection.LoadProject(projectPath, realProperties, null);
+                var loadedOuterProject = collection.LoadProject(projectPath, loadProperties, null);
                 var contexts = GetTargetFrameworks(outerProject);
                 if (contexts.Length == 0)
                     contexts = [string.Empty];
                 // A project with several target frameworks also has an outer build, with its own imports.
-                if (string.IsNullOrWhiteSpace(outerProject.GetPropertyValue("TargetFramework")))
-                    await AddEvaluatedBuildFilesAsync(outerProject, cancellationToken);
+                var hasOuterBuild = string.IsNullOrWhiteSpace(outerProject.GetPropertyValue("TargetFramework"));
+                if (hasOuterBuild)
+                    await AddEvaluatedBuildFilesAsync(outerProject, loadedOuterProject, cancellationToken);
 
                 foreach (var targetFramework in contexts)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var contextProperties = ToDictionary(globalProperties);
-                    if (!string.IsNullOrWhiteSpace(targetFramework))
-                        contextProperties["TargetFramework"] = targetFramework;
-                    contextProperties["Configuration"] = configuration;
+                    // Only a project with an outer build is given its target framework from outside.
+                    var isOwnContext = !hasOuterBuild && contexts.Length == 1;
+                    var evaluated = isOwnContext ? outerProject : LoadContext(realProperties);
+                    var loaded = isOwnContext ? loadedOuterProject : LoadContext(loadProperties);
+                    BuildProject LoadContext(Dictionary<string, string> properties)
+                    {
+                        var contextProperties = ToDictionary(properties);
+                        if (!string.IsNullOrWhiteSpace(targetFramework))
+                            contextProperties["TargetFramework"] = targetFramework;
+                        return collection.LoadProject(projectPath, contextProperties, null);
+                    }
 
-                    using var contextCollection = new ProjectCollection(contextProperties);
-                    var evaluated = contextCollection.LoadProject(projectPath);
                     var effectiveFramework = evaluated.GetPropertyValue("TargetFramework");
                     if (string.IsNullOrWhiteSpace(effectiveFramework))
                         effectiveFramework = targetFramework;
@@ -204,7 +227,7 @@ internal static class WorkspaceAcquisitionCollector
                         diagnostics.Add(Failure("acquisition.sdk", "MSBuild did not expose an SDK identity.", sdkId, projectPath));
                     }
 
-                    await AddEvaluatedBuildFilesAsync(evaluated, cancellationToken);
+                    await AddEvaluatedBuildFilesAsync(evaluated, loaded, cancellationToken);
 
                     await AddDocumentsAsync(evaluated, "Compile", SemanticInputKind.SourceDocument, contextKey, cancellationToken);
                     await AddDocumentsAsync(evaluated, "AdditionalFiles", SemanticInputKind.AdditionalDocument, contextKey, cancellationToken);
@@ -244,6 +267,7 @@ internal static class WorkspaceAcquisitionCollector
             }
         }
 
+        packageBuildFiles.Finish();
         var closure = new ExpectedSemanticInput("manifest:closure", SemanticInputKind.ManifestClosure, true);
         AddInput(closure);
         outcomes[closure.Id] = new SemanticInputOutcome(closure.Id,
@@ -276,7 +300,7 @@ internal static class WorkspaceAcquisitionCollector
             isClosed,
             packageBuildFiles);
 
-        async Task AddEvaluatedBuildFilesAsync(BuildProject project, CancellationToken token)
+        async Task AddEvaluatedBuildFilesAsync(BuildProject project, BuildProject loaded, CancellationToken token)
         {
             await AddBuildInputAsync(project.FullPath, token);
             foreach (var import in project.Imports.Select(import => import.ImportedProject.FullPath)
@@ -287,7 +311,7 @@ internal static class WorkspaceAcquisitionCollector
             }
 
             // After hashing, so that a later change to a file read here is noticed.
-            packageBuildFiles.Observe(project);
+            packageBuildFiles.Observe(project, loaded);
         }
 
         void AddInput(ExpectedSemanticInput input) => inputs.TryAdd(input.Id, input);

@@ -7,6 +7,7 @@ namespace RoslynTools.Tests.Infrastructure;
 /// <summary>
 ///     A one-project solution with one hand-written restored package. Nothing is downloaded, and the
 ///     SDK is whichever one the test process registered, so results do not depend on the machine.
+///     Without build files in the package, nothing prevents reuse of the loaded workspace.
 /// </summary>
 internal sealed class RestoredPackageProject : IDisposable
 {
@@ -56,10 +57,12 @@ internal sealed class RestoredPackageProject : IDisposable
         bool declarePackage = true,
         string? outerTargets = null,
         string projectXml = "",
-        bool centralVersions = false)
+        bool centralVersions = false,
+        bool hasBuildFiles = true)
     {
         var project = new RestoredPackageProject();
-        await project.WriteAsync(props, targets, declarePackage, outerTargets, projectXml, centralVersions);
+        await project.WriteAsync(
+            props, targets, declarePackage, outerTargets, projectXml, centralVersions, hasBuildFiles);
         return project;
     }
 
@@ -82,10 +85,19 @@ internal sealed class RestoredPackageProject : IDisposable
         bool declarePackage,
         string? outerTargets,
         string projectXml,
-        bool centralVersions)
+        bool centralVersions,
+        bool hasBuildFiles)
     {
-        await WriteFileAsync(PropsPath, props);
-        await WriteFileAsync(TargetsPath, targets);
+        if (hasBuildFiles)
+        {
+            await WriteFileAsync(PropsPath, props);
+            await WriteFileAsync(TargetsPath, targets);
+        }
+        else
+        {
+            Directory.CreateDirectory(PackageDirectory);
+        }
+
         if (outerTargets is not null)
             await WriteFileAsync(OuterTargetsPath, outerTargets);
 
@@ -111,12 +123,15 @@ internal sealed class RestoredPackageProject : IDisposable
 
         var obj = Path.Combine(ProjectDirectory, "obj");
         await WriteFileAsync(Path.Combine(obj, "project.assets.json"),
-            AssetsJson(outerTargets is not null, declarePackage, centralVersions));
+            AssetsJson(outerTargets is not null, declarePackage, centralVersions, hasBuildFiles));
 
         // NuGet writes the package root as $(UserProfile)... for a package folder in the user's
         // profile. This is the same kind of path: only an MSBuild evaluation can resolve it.
-        var root = "$(MSBuildThisFileDirectory)"
-                   + Path.GetRelativePath(obj, _packages.RootDir)
+        // NuGet tests the target framework only in a project that can have several.
+        var innerCondition = outerTargets is null ? "" : $"'$(TargetFramework)' == '{TargetFramework}' AND ";
+        var root = (hasBuildFiles
+                       ? "$(MSBuildThisFileDirectory)" + Path.GetRelativePath(obj, _packages.RootDir)
+                       : _packages.RootDir)
                    + Path.DirectorySeparatorChar;
         await WriteFileAsync(Path.Combine(obj, $"{ProjectName}.csproj.nuget.g.props"),
             $"""
@@ -130,7 +145,7 @@ internal sealed class RestoredPackageProject : IDisposable
                  <NuGetProjectStyle Condition=" '$(NuGetProjectStyle)' == '' ">PackageReference</NuGetProjectStyle>
                  <NuGetToolVersion Condition=" '$(NuGetToolVersion)' == '' ">6.0.0</NuGetToolVersion>
                </PropertyGroup>
-               {ImportGroup("build", "props", $"'$(TargetFramework)' == '{TargetFramework}' AND ")}
+               {(hasBuildFiles ? ImportGroup("build", "props", innerCondition) : "")}
              </Project>
              """);
         var outerImports = outerTargets is null
@@ -139,7 +154,7 @@ internal sealed class RestoredPackageProject : IDisposable
         await WriteFileAsync(Path.Combine(obj, $"{ProjectName}.csproj.nuget.g.targets"),
             $"""
              <Project ToolsVersion="14.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-               {ImportGroup("build", "targets", $"'$(TargetFramework)' == '{TargetFramework}' AND ")}
+               {(hasBuildFiles ? ImportGroup("build", "targets", innerCondition) : "")}
                {outerImports}
              </Project>
              """);
@@ -152,9 +167,9 @@ internal sealed class RestoredPackageProject : IDisposable
                + $"<Import Project=\"{path}\" Condition=\"Exists('{path}')\" /></ImportGroup>";
     }
 
-    private string AssetsJson(bool hasOuterTargets, bool declarePackage, bool centralVersions)
+    private string AssetsJson(bool hasOuterTargets, bool declarePackage, bool centralVersions, bool hasBuildFiles)
     {
-        string[] innerFiles = [$"build/{PackageId}.props", $"build/{PackageId}.targets"];
+        string[] innerFiles = hasBuildFiles ? [$"build/{PackageId}.props", $"build/{PackageId}.targets"] : [];
         string[] outerFiles = hasOuterTargets ? [$"buildMultiTargeting/{PackageId}.targets"] : [];
         var identity = $"{PackageId}/{PackageVersion}";
         var packageFolder = _packages.RootDir + Path.DirectorySeparatorChar;

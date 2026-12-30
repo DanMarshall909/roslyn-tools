@@ -20,22 +20,80 @@ Completeness asks whether this load saw everything the real build compiles. A pa
 break the second one: a target that the load skips can add source, and a method used only there
 would look unused.
 
+The same is true without any package build file. A project can ask in a condition whether it is being
+loaded or built, and a response file or solution mapping can change what a real build compiles. Such
+a project can have reusable inputs, so reusable inputs alone do not prove completeness either.
+
 ## Decision
 
-Completeness no longer requires reusable inputs. It accepts a non-reusable capture only when all
-of these hold:
+Completeness no longer follows from reusable inputs, and no longer requires them. Two checks decide it.
 
-- the only files that prevent reuse are NuGet's two generated files and files inside restored
-  packages;
+### Every project: no known cause for a different build
+
+Each project is evaluated twice with MSBuild: with the properties the load uses, and with those a
+real build of the solution uses. The two are compared: property values, item definitions, items and
+imports. What the SDK's own files do differently for a load is expected, so a property, item
+definition or import counts only when it comes from another file. Any difference in items counts. For
+a project with several target frameworks the outer evaluation and each framework are compared. A
+shared file that sets a default for a property is no difference when the other evaluation was given
+that same value.
+
+This compares results, so it needs no list of the properties that differ. It replaces the list of
+design-time and solution properties that this decision first used.
+
+A comparison of evaluations cannot see what targets do, or what is outside the project. These known
+causes are therefore checked as well:
+
+- the declared packages, their versions and asset settings, or the project references no longer match
+  the last restore, or the project does not import a build file the restore gave it;
+- a response file passes an option that can change the build. Options that only choose what is shown or
+  how many processes run are accepted;
+- the solution cannot be read, builds a project with another configuration, or does not build every
+  project for one platform;
+- `Directory.Solution.props`, `Directory.Solution.targets`, or a `before.` or `after.` targets file
+  beside the solution does more than show messages and set its own properties;
+- a project passes `Targets`, properties, a configuration or a platform to a referenced project. A
+  `SetTargetFramework` that names only a target framework is accepted;
+- a project removes the configuration, the platform or a solution property from what a referenced
+  project is given;
+- a project has a build event;
+- a file of the project itself has a target that does more than show messages and set what nothing else
+  reads, or that replaces an SDK target that is not empty;
+- a condition outside a target tests for a file in an output folder of the project, or its compiler
+  items come from there;
+- a project copies a C# file to where a project compiles it, or into a project folder outside the
+  output of the project nearest to it.
+
+A cause keeps the workspace `Partial`, and the `workspace:input-set` detail names the file and the
+reason. Ordinary projects have none of them. The stricter rules below are not applied to every project,
+because they reject any build step they do not know.
+
+A load also passes `Configuration` and `Platform`, as a solution build does. Without them, a
+`Directory.Build.props` that tests the configuration was loaded wrongly, because the SDK sets its
+default later. The configuration is `Debug` unless the environment sets another. The platform is the
+one the solution gives its C# projects, for the solution platform that the environment selects or
+else the default one. A load gives every project the same platform, so a solution that mixes them is
+loaded as `AnyCPU` and is `Partial`.
+
+A `.slnx` file is read with the reader that Roslyn's workspace uses, and a `.sln` file with MSBuild. The
+MSBuild of a .NET 8 SDK cannot read `.slnx`, but Visual Studio can open such a solution, and its projects
+can be built one by one. The result therefore depends on what the file says, not on the selected SDK.
+
+A project that the solution leaves out of its build is still loaded and compared, and does not make the
+workspace `Partial`. The load then sees more source than the solution build compiles, never less, so
+code that only this project uses is not reported as unused. In a trial with SDK 10.0.405, a solution
+build failed when a project it does build used code from such a project.
+
+### Projects with package build files: everything must be known
+
+A non-reusable capture is accepted only when there is no known cause and all of these hold:
+
+- the only files that prevent reuse are NuGet's two generated files, files inside restored
+  packages, and shared build files whose only fault is that they set `UseArtifactsOutput`;
 - nothing else prevents reuse, such as an environment override or a solution path that cannot be
   resolved;
-- every package and package build file in `project.assets.json` exists, and the project imports
-  every build file the restore gave it;
-- the declared packages, their versions and asset settings, and the project references still match
-  the last restore, because a real build restores again when they do not;
-- nothing outside the project changes the real build: no options in a response file, no
-  solution that builds another configuration or platform, no extra properties passed to a
-  referenced project, and no build events;
+- every package and package build file in `project.assets.json` exists;
+- no reference keeps properties away from the referenced project;
 - every evaluated build file outside the SDK is **inert**, including the project itself and the
   outer build of a project with several target frameworks.
 
@@ -45,7 +103,7 @@ selected SDK. Its documentation names only the last place for `MSBuild.rsp`, but
 SDK 10.0.405 used the project or solution folder too. A file with only comments passes no options.
 
 A file is inert when nothing in it can make a real build compile something the load did not see.
-It must not test properties that only a load, the command line or a solution build sets.
+It must not test properties of the build process.
 Outside targets it must not:
 
 - set a property that the SDK uses to decide which targets run, such as `BuildDependsOn`;
@@ -82,19 +140,28 @@ generators. A value can give a name escaped, so the values that these files give
 and metadata are searched as well as their text. A property value that contains items is not known
 until a target uses it, so it counts as mentioning every name.
 
-A reference with its own `Targets` or properties is a doubt too, because a real build runs those
-targets in the referenced project and a load does not.
-
 Whether another file mentions a name is decided by comparing whole words. MSBuild names may contain
 a hyphen, which splits a word, so a name with a hyphen always counts as mentioned.
 
-Other properties, items and conditions outside targets cannot be listed in the same way, because
-packages may define any. They are refused when they name a setting known to differ: design-time and solution
-properties, properties of the build process, a test for a file in an output folder, and files, the
-registry or the environment. A difference that is not on that list is not noticed. For example, a
-test for build output is not recognised when its path comes from another property or a wildcard. Nor
-is a property that moves the output folder of an ordinary build, or a condition that makes the SDK
-publish as part of a build.
+Conditions outside targets are also refused when they name properties of the build process, a test
+for a file in an output folder, and files, the registry or the environment. Two evaluations in one
+process agree on those, so the comparison cannot find them.
+
+### What is still not noticed
+
+- Options the user gives on the command line of the real build, such as `-p:Extra=true` or
+  `-c Release`.
+- `Configuration` or `Platform` set only in the shell that sends a request. The shared daemon uses the
+  environment it was started with.
+- In a project without package build files, a condition that reads the environment, or a file outside
+  the project's output folders.
+- An `Analyzer` item, reference or import that points at the output of another project.
+- A project that reads the project entries inside `CurrentSolutionConfigurationContents`. The comparison
+  passes a value without entries, so it only finds projects that test whether the property is set.
+- Two projects at the root of a `.slnx` file with the same `DisplayName`. MSBuild refuses to build such a
+  solution, but the load accepts it.
+- A response file or solution build file outside the repository that changes after the load, while the
+  loaded workspace is reused.
 
 The other conditions do not change. Every imported build file is hashed as a required input
 before it is read, all captures must agree, and the check that runs after semantic work accepts a
@@ -103,11 +170,13 @@ non-reusable capture only if it is identical to the one the load accepted.
 Reuse does not change. A non-reusable workspace is loaded again for every request and is never
 served from the cache.
 
-| Reason inputs are not reusable | Completeness |
+| What prevents reuse | Completeness |
 | --- | --- |
+| None: the inputs are reusable, and there is no known cause | Accepted |
+| None: the inputs are reusable, but there is a known cause | `Partial` |
 | Generated NuGet files and package files: present, unchanged and inert | Accepted |
+| `UseArtifactsOutput` in a shared build file | Accepted |
 | The same files: missing, not imported, changed during the load, or not inert | `Partial` |
-| References changed since the last restore, or a real build is given other settings | `Partial` |
 | Custom targets or tasks in the project or in `Directory.Build` files | `Partial` |
 | Environment overrides, unresolved solution or restore paths, projects outside the worktree | `Partial` |
 | Unproven Git or SourceLink state, strong-name key inputs | `Partial` |
@@ -125,9 +194,9 @@ applied, so they are not accepted.
 - Packages that declare their own build task, such as coverlet.msbuild and Shouldly, keep their
   projects `Partial`.
 - Projects with package build files still load again for each request.
-- These checks apply only when package build files are what prevents reuse. A project without them
-  is judged as before, so changed central versions, response files, solution mappings and similar
-  settings are not noticed there. That gap is older than this decision.
+- A project that uses one of the known causes becomes `Partial` although it was `Complete` before. The
+  message says which file to change.
+- Each load evaluates a project once more than before, or once more for each target framework.
 
 ## Alternatives considered
 
@@ -137,6 +206,10 @@ applied, so they are not accepted.
   changes between versions.
 - **Follow package paths in the fingerprint so that the inputs become reusable.** Rejected here:
   it would loosen caching, and it would not show what the targets do.
+- **Apply the strict rules to every project.** Rejected: any custom target would make an ordinary
+  project `Partial`.
+- **List the properties that differ between a load and a build.** Rejected: the list came from one SDK
+  version, and it did not follow a value through another property.
 - **Run the real build and compare.** Rejected: it is slow, writes files and runs arbitrary code.
 
 ## References
