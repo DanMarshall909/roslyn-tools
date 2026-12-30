@@ -422,9 +422,13 @@ internal static class WorkspaceAcquisitionCollector
             {
                 var include = item.EvaluatedInclude;
                 var hintPath = item.GetMetadataValue("HintPath");
+                // MSBuild leaves the backslashes in a hint path that is set in a file from another
+                // folder. A real build reads them as folder separators on every operating system.
                 var path = string.IsNullOrWhiteSpace(hintPath)
                     ? include
-                    : Path.GetFullPath(hintPath, Path.GetDirectoryName(project.FullPath)!);
+                    : Path.GetFullPath(
+                        hintPath.Replace('\\', Path.DirectorySeparatorChar),
+                        Path.GetDirectoryName(project.FullPath)!);
                 var id = $"metadata-declared:{contextKey}:{index++}:{include}";
                 AddInput(new ExpectedSemanticInput(id, SemanticInputKind.MetadataReference, true,
                     ProjectPath: project.FullPath, Context: contextKey, Path: path));
