@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: roslyn-tools-pages
+  group: roslyn-tools-pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
