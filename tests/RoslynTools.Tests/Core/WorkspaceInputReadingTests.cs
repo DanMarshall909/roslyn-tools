@@ -62,6 +62,10 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     [InlineData("lib/Used.dll", "<Reference Include=\"../../lib/Used.dll\" />")]
     [InlineData("lib/Used.dll", "<Reference Include=\"..\\..\\lib\\Used.dll\" />")]
     [InlineData("lib/Used.dll", "<Analyzer Include=\"../../lib/Used.dll\" />")]
+    [InlineData("lib/Used.dll", "<Reference Include=\"Used\" HintPath=\"../../lib/Used.dll\" />")]
+    [InlineData("lib/Used.dll", "<Reference Include=\"Used\" HintPath=\"$(LibDir)/Used.dll\" />")]
+    [InlineData("lib/Used One.dll", "<Reference Include=\"../../lib/Used%20One.dll\" />")]
+    [InlineData("lib/Used.dll", "<Reference Include=\"Used\"><HintPath>../../l%69b/Used.dll</HintPath></Reference>")]
     public async Task binary_that_a_project_can_use_is_read(string path, string item)
     {
         WriteProject("src/App/App.csproj", item);
@@ -81,6 +85,9 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     [InlineData("<Reference Include=\"Used\"><HintPath>$(LibDir)/Used.dll</HintPath></Reference>")]
     [InlineData("<Analyzer Include=\"$(LibDir)/$(Name).dll\" />")]
     [InlineData("<None Include=\"../../lib/**\" />")]
+    [InlineData("<None Include=\"../../other/$(Folder)/../../lib/*.dll\" />")]
+    [InlineData("<None Include=\"$(MSBuildProjectDirectory)/$(RelativeLibDir)*.dll\" />")]
+    [InlineData("<Reference Include=\"$([MSBuild]::NormalizePath('$(Root)/lib', 'Used.dll'))\" />")]
     public async Task binary_that_a_project_names_by_a_path_that_is_not_known_is_read(string item)
     {
         WriteProject("src/App/App.csproj", item);
@@ -136,6 +143,9 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     [InlineData("<BaseOutputPath>$(MSBuildThisFileDirectory)out/</BaseOutputPath>", "out/Gen/Gen.dll")]
     [InlineData("<OutputPath>$(MSBuildThisFileDirectory)out/$(Configuration)</OutputPath>", "out/Debug/Gen.dll")]
     [InlineData("<OutDir>$(Somewhere)</OutDir>", "out/Gen.dll")]
+    [InlineData("<OutDir>$(MSBuildThisFileDirectory)other/$(Folder)/../../out/</OutDir>", "out/Gen.dll")]
+    [InlineData("<ReferencePath>$(MSBuildThisFileDirectory)first;$(MSBuildThisFileDirectory)lib</ReferencePath>", "lib/Used.dll")]
+    [InlineData("<AssemblySearchPaths>$(AssemblySearchPaths);$(MSBuildThisFileDirectory)lib</AssemblySearchPaths>", "lib/Used.dll")]
     public async Task binary_in_a_folder_that_projects_build_into_is_read(string property, string path)
     {
         Write("Directory.Build.props", $"<Project><PropertyGroup>{property}</PropertyGroup></Project>");
@@ -144,6 +154,33 @@ public sealed class WorkspaceInputReadingTests : IDisposable
         await CaptureAsync(StampAvailable);
 
         _read.ShouldContain(built);
+    }
+
+    [Fact]
+    public async Task binary_in_the_artifacts_folder_that_an_imported_build_file_switches_on_is_read()
+    {
+        Write("Directory.Build.props", "<Project><Import Project=\"build/Common.props\" /></Project>");
+        Write(
+            "build/Common.props",
+            "<Project><PropertyGroup><UseArtifactsOutput>true</UseArtifactsOutput></PropertyGroup></Project>");
+        var built = Write("artifacts/bin/Gen/debug/Gen.dll", OriginalContent);
+
+        await CaptureAsync(StampAvailable);
+
+        _read.ShouldContain(built);
+    }
+
+    [Theory]
+    [InlineData("<OutputPath>bin/$(Configuration)/</OutputPath>")]
+    [InlineData("<AssemblySearchPaths>$(AssemblySearchPaths);lib</AssemblySearchPaths>")]
+    public async Task folder_that_a_project_names_does_not_cause_reading_elsewhere(string property)
+    {
+        Write("src/App/App.csproj", $"<Project><PropertyGroup>{property}</PropertyGroup></Project>");
+        var unused = Write("scratch/Unused.dll", OriginalContent);
+
+        await CaptureAsync(StampAvailable);
+
+        _read.ShouldNotContain(unused);
     }
 
     [Fact]

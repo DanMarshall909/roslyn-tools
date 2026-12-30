@@ -398,9 +398,12 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Build files that MSBuild imports into every project below their folder.</summary>
+    private const string ArtifactsFolderName = "artifacts";
+    private const string SharedBuildPropertiesFileName = "Directory.Build.props";
+
     private static readonly string[] SharedBuildFileNames =
     [
-        "Directory.Build.props",
+        SharedBuildPropertiesFileName,
         "Directory.Build.targets",
         "Directory.Packages.props"
     ];
@@ -884,6 +887,11 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var reached = new HashSet<string>(PathComparer);
         var pending = new Queue<string>(projectPaths.Select(Path.GetFullPath));
+        var buildInputsByName = buildInputs.ToLookup(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
+        var projectExtensions = buildInputs
+            .Where(path => Path.GetFileName(path).Contains("proj.", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var usesArtifactsFolder = false;
         while (pending.TryDequeue(out var buildInput))
         {
             if (!reached.Add(buildInput))
@@ -895,7 +903,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
 
                 // MSBuild imports <project file>.*.props and .targets from the intermediate folder.
                 var extensionPrefix = Path.GetFileName(buildInput) + '.';
-                foreach (var extension in buildInputs.Where(path =>
+                foreach (var extension in projectExtensions.Where(path =>
                              Path.GetFileName(path).StartsWith(extensionPrefix, StringComparison.OrdinalIgnoreCase)))
                 {
                     pending.Enqueue(extension);
@@ -921,12 +929,29 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 return [];
             usedFolders.UnionWith(uncertain.BinaryFolders);
             usedNames.UnionWith(uncertain.FileNames);
-            foreach (var path in declared.Paths.Where(IsBuildInput).Concat(buildInputs.Where(path =>
-                         uncertain.FileNames.Contains(Path.GetFileName(path))
-                         || IsBelowAny(path, uncertain.BuildFileFolders))))
+            usesArtifactsFolder |= uncertain.UsesArtifactsFolder;
+            foreach (var path in declared.Paths.Where(IsBuildInput)
+                         .Concat(uncertain.FileNames.SelectMany(name => buildInputsByName[name])))
             {
                 pending.Enqueue(path);
             }
+
+            if (uncertain.BuildFileFolders.Count == 0)
+                continue;
+            foreach (var path in buildInputs.Where(path => IsBelowAny(path, uncertain.BuildFileFolders)))
+                pending.Enqueue(path);
+        }
+
+        // The SDK puts the artifacts folder beside Directory.Build.props, wherever it is switched on. Without
+        // that file it is in the project's own folder.
+        if (usesArtifactsFolder)
+        {
+            usedFolders.UnionWith(reached
+                .Where(path => declaredBuildInputs.ContainsKey(path)
+                               && Path.GetFileName(path).Equals(
+                                   SharedBuildPropertiesFileName,
+                                   StringComparison.OrdinalIgnoreCase))
+                .Select(path => Path.Combine(Path.GetDirectoryName(path)!, ArtifactsFolderName)));
         }
 
         return repositoryBinaries
@@ -2272,14 +2297,17 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                     reusable = false;
                 }
 
-                // A reference can name a binary by its path and give no hint path.
+                // A reference can name a binary by its path, or give its hint path as an attribute.
                 if (HasName(element, "Reference"))
                 {
-                    paths.UnionWith(ReadReferencedBinaries(
-                        GetAttributeValue(element, "Include"),
-                        directory,
-                        projectDirectory,
-                        nuGetPackageRoot));
+                    foreach (var name in new[] { "Include", "HintPath" })
+                    {
+                        paths.UnionWith(ReadReferencedBinaries(
+                            GetAttributeValue(element, name),
+                            directory,
+                            projectDirectory,
+                            nuGetPackageRoot));
+                    }
                 }
 
                 var isProjectRelativeItem = IsProjectRelativeItem(element);

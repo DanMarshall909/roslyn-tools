@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace RoslynTools.Core;
@@ -6,19 +8,23 @@ namespace RoslynTools.Core;
 ///     What a build file could use through paths that cannot be worked out without running MSBuild: the
 ///     folder that a path starts in, else every file with the name that it ends in, else everything.
 /// </summary>
-internal sealed class UncertainInputs
+internal sealed partial class UncertainInputs
 {
     private const string ProjectFolder = "$(MSBuildProjectDirectory)";
     private const string ThisFileFolder = "$(MSBuildThisFileDirectory)";
-    private const string ArtifactsFolderName = "artifacts";
+    private const string ParentFolder = "..";
 
-    private static readonly string[] UnknownPartStarts = ["$(", "@(", "%(", "*", "?"];
+    private static readonly string[] UnknownValueStarts = ["$(", "@(", "%("];
+    private static readonly string[] UnknownPartStarts = [.. UnknownValueStarts, "*", "?"];
+    private static readonly char[] ExpressionCharacters = ['(', ')', '\''];
     private static readonly char[] UnknownExtensionCharacters = ['*', '?', ')', '('];
     private static readonly char[] Separators = ['/', '\\'];
     private static readonly string[] BinaryExtensions = [".dll", ".exe", ".winmd"];
     private static readonly string[] BinaryItems = ["Reference", "Analyzer", "Content", "None"];
     private static readonly string[] OutputFolderProperties =
         ["ArtifactsPath", "BaseOutputPath", "OutputPath", "OutDir"];
+    private static readonly string[] SearchFolderProperties =
+        ["ReferencePath", "AdditionalLibPaths", "AssemblySearchPaths"];
 
     private readonly string _directory;
     private readonly bool _isProject;
@@ -43,6 +49,9 @@ internal sealed class UncertainInputs
     /// <summary>True when any file could be used.</summary>
     internal bool IsAnything { get; private set; }
 
+    /// <summary>True when build output goes to the artifacts folder beside the shared build file.</summary>
+    internal bool UsesArtifactsFolder { get; private set; }
+
     internal static UncertainInputs Read(XDocument buildFile, string directory, bool isProject)
     {
         var inputs = new UncertainInputs(directory, isProject);
@@ -55,11 +64,16 @@ internal sealed class UncertainInputs
             else if (IsNamed(element, "HintPath"))
                 inputs.AddPaths(element.Value, inputs.BinaryFolders, static _ => true);
             else if (BinaryItems.Any(name => IsNamed(element, name)))
+            {
                 inputs.AddPaths(Attribute(element, "Include"), inputs.BinaryFolders, CouldBeBinary);
+                inputs.AddPaths(Attribute(element, "HintPath"), inputs.BinaryFolders, static _ => true);
+            }
             else if (IsNamed(element, "UseArtifactsOutput"))
-                inputs.BinaryFolders.Add(Path.Combine(directory, ArtifactsFolderName));
+                inputs.UsesArtifactsFolder = true;
             else if (OutputFolderProperties.Any(name => IsNamed(element, name)))
-                inputs.AddOutputFolder(element.Value);
+                inputs.AddBinaryFolder(element.Value);
+            else if (SearchFolderProperties.Any(name => IsNamed(element, name)))
+                inputs.AddSearchFolders(element);
         }
 
         return inputs;
@@ -71,34 +85,54 @@ internal sealed class UncertainInputs
                      ';',
                      StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            var path = ExpandKnownFolders(candidate);
+            var written = ExpandKnownFolders(candidate);
+            var path = Unescape(written);
             var unknown = UnknownPartStart(path);
             var name = path[(path.LastIndexOfAny(Separators) + 1)..];
             if (!isRelevant(name))
                 continue;
             if (unknown < 0)
             {
-                // A shared build file's relative path starts at each project that imports it.
-                if (name.Length > 0 && !_isProject && !Path.IsPathFullyQualified(path))
+                // A shared build file's relative path starts at each project that imports it, and a path
+                // with escaped characters is not followed.
+                if (name.Length > 0 && (path != written || (!_isProject && !Path.IsPathFullyQualified(path))))
                     FileNames.Add(name);
                 continue;
             }
 
-            var isNameKnown = UnknownPartStart(name) < 0 && name.Length > 0;
-            if (isNameKnown)
+            if (name.Length > 0 && !IsUnknownName(name))
+            {
                 FileNames.Add(name);
-            if (!TryAddFolder(path[..unknown], folders) && !isNameKnown)
+                TryAddFolder(path[..unknown], folders);
+                continue;
+            }
+
+            // Wildcards stay below the folder that they start in. A value can lead out of it.
+            var canLeaveFolder = path.IndexOf(ParentFolder, unknown, StringComparison.Ordinal) >= 0
+                                 || UnknownValueStarts.Any(start => path.Contains(start, StringComparison.Ordinal));
+            if (canLeaveFolder || !TryAddFolder(path[..unknown], folders))
                 IsAnything = true;
         }
     }
 
-    private void AddOutputFolder(string declared)
+    private void AddSearchFolders(XElement property)
     {
-        var path = ExpandKnownFolders(declared.Trim());
+        var previousValue = $"$({property.Name.LocalName})";
+        foreach (var folder in property.Value.Split(';'))
+        {
+            if (!folder.Trim().Equals(previousValue, StringComparison.OrdinalIgnoreCase))
+                AddBinaryFolder(folder);
+        }
+    }
+
+    private void AddBinaryFolder(string declared)
+    {
+        var path = Unescape(ExpandKnownFolders(declared.Trim()));
         if (path.Length == 0)
             return;
         var unknown = UnknownPartStart(path);
-        if (!TryAddFolder(unknown < 0 ? path + '/' : path[..unknown], BinaryFolders))
+        var canLeaveFolder = unknown >= 0 && path.IndexOf(ParentFolder, unknown, StringComparison.Ordinal) >= 0;
+        if (canLeaveFolder || !TryAddFolder(unknown < 0 ? path + '/' : path[..unknown], BinaryFolders))
             IsAnything = true;
     }
 
@@ -136,9 +170,21 @@ internal sealed class UncertainInputs
 
     private static bool CouldBeBinary(string name) =>
         BinaryExtensions.Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase)
-        || (UnknownPartStart(name) >= 0
+        || (IsUnknownName(name)
             && (Path.GetExtension(name).Length == 0
                 || Path.GetExtension(name).IndexOfAny(UnknownExtensionCharacters) >= 0));
+
+    /// <summary>The end of a function call is no file name.</summary>
+    private static bool IsUnknownName(string name) =>
+        UnknownPartStart(name) >= 0 || name.IndexOfAny(ExpressionCharacters) >= 0;
+
+    private static string Unescape(string path) => EscapedCharacter().Replace(
+        path,
+        static match => ((char)int.Parse(match.ValueSpan[1..], NumberStyles.HexNumber, CultureInfo.InvariantCulture))
+            .ToString());
+
+    [GeneratedRegex("%[0-9A-Fa-f]{2}")]
+    private static partial Regex EscapedCharacter();
 
     private static string? Attribute(XElement element, string name) => element.Attributes()
         .FirstOrDefault(attribute => attribute.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))
