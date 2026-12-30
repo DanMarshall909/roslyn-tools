@@ -1,7 +1,7 @@
 using System.Xml;
 
-using Microsoft.Build.Construction;
 using Microsoft.Build.Exceptions;
+using Microsoft.VisualStudio.SolutionPersistence.Model;
 
 namespace RoslynTools.Core;
 
@@ -18,13 +18,13 @@ internal sealed class SolutionBuild
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
-    private readonly Dictionary<string, ProjectConfigurationInSolution> _projects = new(PathComparer);
+    private readonly Dictionary<string, SolutionProjectBuild> _projects = new(PathComparer);
 
     private SolutionBuild(string solutionPath) => SolutionPath = solutionPath;
 
     internal string SolutionPath { get; }
 
-    /// <summary>False when MSBuild cannot read the solution, so that nothing else here is known.</summary>
+    /// <summary>False when the solution cannot be read, so that nothing else here is known.</summary>
     internal bool IsReadable { get; private init; }
 
     /// <summary>The platform that a load must use to see what a real build of the solution compiles.</summary>
@@ -37,17 +37,22 @@ internal sealed class SolutionBuild
     /// <param name="solutionPath">The solution to read.</param>
     /// <param name="configuration">The configuration a load uses.</param>
     /// <param name="requestedPlatform">The solution platform that the environment selects, if any.</param>
-    internal static SolutionBuild Read(string solutionPath, string configuration, string? requestedPlatform)
+    /// <param name="cancellationToken">Stops the reading.</param>
+    internal static async Task<SolutionBuild> ReadAsync(
+        string solutionPath, string configuration, string? requestedPlatform, CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(solutionPath);
         try
         {
-            var solution = SolutionFile.Parse(fullPath);
+            var solution = await SolutionContent.ReadAsync(fullPath, cancellationToken);
             var build = new SolutionBuild(fullPath) { IsReadable = true };
             build.ReadConfigurations(solution, configuration, requestedPlatform);
             return build;
         }
         catch (Exception exception) when (exception is InvalidProjectFileException
+                                               // The XML reader throws this one, and a SolutionException is one too.
+                                               or FormatException
+                                               or SolutionArgumentException
                                                or IOException
                                                or UnauthorizedAccessException
                                                or XmlException)
@@ -75,8 +80,8 @@ internal sealed class SolutionBuild
         properties.Remove("Platform");
         if (_projects.TryGetValue(Path.GetFullPath(projectPath), out var project))
         {
-            properties["Configuration"] = project.ConfigurationName;
-            properties["Platform"] = project.PlatformName;
+            properties["Configuration"] = project.Configuration;
+            properties["Platform"] = project.Platform;
         }
 
         properties["SolutionDir"] = FolderOf(SolutionPath);
@@ -89,36 +94,28 @@ internal sealed class SolutionBuild
         return properties;
     }
 
-    private void ReadConfigurations(SolutionFile solution, string configuration, string? requestedPlatform)
+    private void ReadConfigurations(SolutionContent solution, string configuration, string? requestedPlatform)
     {
         // A real build uses the first configuration when the solution does not declare this one.
-        var isDeclared = solution.SolutionConfigurations.Any(declared => Same(declared.ConfigurationName, configuration));
-        var built = isDeclared ? configuration : solution.GetDefaultConfigurationName();
+        // It passes the name as the solution spells it, and a project can compare names with their case.
+        var built = solution.Configurations.FirstOrDefault(declared => Same(declared, configuration))
+                    ?? solution.DefaultConfiguration;
         ChangesConfiguration = !Same(built, configuration);
-        var platform = solution.SolutionConfigurations
-                           .Select(declared => declared.PlatformName)
-                           .FirstOrDefault(declared => Same(declared, requestedPlatform ?? ""))
-                       ?? solution.GetDefaultPlatformName();
-        foreach (var project in solution.ProjectsInOrder)
-        {
-            var mapping = project.ProjectConfigurations
-                .FirstOrDefault(candidate => Same(candidate.Key, $"{built}|{platform}")).Value;
-            if (mapping is null)
-                continue;
-
-            _projects[Path.GetFullPath(project.AbsolutePath)] = mapping;
-        }
+        var platform = solution.Platforms.FirstOrDefault(declared => Same(declared, requestedPlatform ?? ""))
+                       ?? solution.DefaultPlatform;
+        foreach (var project in solution.ProjectsFor(built, platform))
+            _projects[project.ProjectPath] = project;
 
         // A load gives every project the same platform, so it can follow the solution only when that does too.
         var platforms = _projects
             .Where(project => Same(Path.GetExtension(project.Key), CSharpProjectExtension))
-            .Select(project => project.Value.PlatformName)
+            .Select(project => project.Value.Platform)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         if (platforms.Length == 1)
             Platform = platforms[0];
-        ChangesConfiguration |= _projects.Values.Any(mapping =>
-            !Same(mapping.ConfigurationName, configuration) || !Same(mapping.PlatformName, Platform));
+        ChangesConfiguration |= _projects.Values.Any(project =>
+            !Same(project.Configuration, configuration) || !Same(project.Platform, Platform));
     }
 
     private static bool Same(string left, string right) => left.Equals(right, StringComparison.OrdinalIgnoreCase);

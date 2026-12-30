@@ -744,6 +744,7 @@ public class PackageBuildFilesCompleteness
 
     [Theory]
     [InlineData("<Project Path=\"App.csproj\" />", false)]
+    [InlineData("<Project Path=\"App.csproj\"><Build Project=\"false\" /></Project>", false)]
     [InlineData("<Project Path=\"App.csproj\"><BuildType Solution=\"Release|*\" Project=\"Debug\" /></Project>", false)]
     [InlineData("<Project Path=\"App.csproj\"><Platform Solution=\"*|x64\" Project=\"x64\" /></Project>", false)]
     [InlineData("<Project Path=\"App.csproj\"><BuildType Solution=\"Debug|*\" Project=\"Release\" /></Project>", true)]
@@ -752,20 +753,55 @@ public class PackageBuildFilesCompleteness
     [InlineData("<Project Path=\"App.csproj\"><Platform Project=\"x64\" /></Project><Project Path=\"Lib.csproj\" />", true)]
     [InlineData("<Configurations><BuildType Name=\"Release\" /></Configurations><Project Path=\"App.csproj\" />", true)]
     [InlineData("<Configurations><BuildType Name=\"Release\" /><BuildType Name=\"Debug\" /></Configurations><Project Path=\"App.csproj\" />", false)]
-    public void an_xml_solution_shows_whether_it_maps_the_debug_configuration(string content, bool maps)
+    public async Task an_xml_solution_shows_whether_it_maps_the_debug_configuration(string content, bool maps)
     {
         using var files = new WorkspaceLoaderTestProject();
         var path = Path.Combine(files.RootDir, "Sample.slnx");
         File.WriteAllText(path, $"<Solution>{content}</Solution>");
 
-        SolutionBuild.Read(path, "Debug", null).ChangesConfiguration.ShouldBe(maps);
+        var build = await SolutionBuild.ReadAsync(path, "Debug", null, CancellationToken.None);
+
+        build.IsReadable.ShouldBeTrue();
+        build.ChangesConfiguration.ShouldBe(maps);
+    }
+
+    [Theory]
+    [InlineData("<Solution><Project")]
+    [InlineData("<Solution><Project Path=\"App.csproj\" /><Project Path=\"App.csproj\" /></Solution>")]
+    [InlineData("<Solution><Project Path=\"App.csproj\"><Build Project=\"maybe\" /></Project></Solution>")]
+    [InlineData("<Project />")]
+    [InlineData("")]
+    public async Task an_xml_solution_that_is_not_valid_is_not_readable(string content)
+    {
+        using var files = new WorkspaceLoaderTestProject();
+        var path = Path.Combine(files.RootDir, "Sample.slnx");
+        await File.WriteAllTextAsync(path, content);
+
+        (await SolutionBuild.ReadAsync(path, "Debug", null, CancellationToken.None)).IsReadable.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("debug", "Debug")]
+    [InlineData("Debug", "debug")]
+    public async Task a_project_is_built_with_the_configuration_name_as_the_solution_spells_it(
+        string declared, string requested)
+    {
+        using var files = new WorkspaceLoaderTestProject();
+        var path = Path.Combine(files.RootDir, "Sample.slnx");
+        await File.WriteAllTextAsync(path,
+            $"<Solution><Configurations><BuildType Name=\"{declared}\" /></Configurations><Project Path=\"App.csproj\" /></Solution>");
+
+        var build = await SolutionBuild.ReadAsync(path, requested, null, CancellationToken.None);
+
+        build.PropertiesFor(Path.Combine(files.RootDir, "App.csproj"), new Dictionary<string, string>())["Configuration"]
+            .ShouldBe(declared);
     }
 
     [Theory]
     [InlineData(null, "AnyCPU")]
     [InlineData("x64", "x64")]
     [InlineData("ARM64", "AnyCPU")]
-    public void a_load_uses_the_platform_that_the_environment_selects_in_the_solution(string? requested, string expected)
+    public async Task a_load_uses_the_platform_that_the_environment_selects_in_the_solution(string? requested, string expected)
     {
         using var files = new WorkspaceLoaderTestProject();
         var path = Path.Combine(files.RootDir, "Sample.slnx");
@@ -773,7 +809,7 @@ public class PackageBuildFilesCompleteness
             "<Solution><Configurations><Platform Name=\"Any CPU\" /><Platform Name=\"x64\" /></Configurations>"
             + "<Project Path=\"App.csproj\"><Platform Solution=\"*|x64\" Project=\"x64\" /></Project></Solution>");
 
-        var build = SolutionBuild.Read(path, "Debug", requested);
+        var build = await SolutionBuild.ReadAsync(path, "Debug", requested, CancellationToken.None);
 
         build.Platform.ShouldBe(expected);
         build.ChangesConfiguration.ShouldBeFalse();

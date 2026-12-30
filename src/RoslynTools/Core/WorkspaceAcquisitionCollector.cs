@@ -125,7 +125,8 @@ internal static class WorkspaceAcquisitionCollector
         var sdkIdentities = new HashSet<string>(StringComparer.Ordinal);
         var packageBuildFiles = new PackageBuildFiles();
         var solutionBuild = seed.Manifest.SolutionPath is { } solutionPath
-            ? SolutionBuild.Read(solutionPath, configuration, Environment.GetEnvironmentVariable("Platform"))
+            ? await SolutionBuild.ReadAsync(
+                solutionPath, configuration, Environment.GetEnvironmentVariable("Platform"), cancellationToken)
             : null;
         if (solutionBuild is not null)
             packageBuildFiles.ObserveSolution(solutionBuild);

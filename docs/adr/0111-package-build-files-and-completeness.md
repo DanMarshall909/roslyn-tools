@@ -75,6 +75,15 @@ one the solution gives its C# projects, for the solution platform that the envir
 else the default one. A load gives every project the same platform, so a solution that mixes them is
 loaded as `AnyCPU` and is `Partial`.
 
+A `.slnx` file is read with the reader that Roslyn's workspace uses, and a `.sln` file with MSBuild. The
+MSBuild of a .NET 8 SDK cannot read `.slnx`, but Visual Studio can open such a solution, and its projects
+can be built one by one. The result therefore depends on what the file says, not on the selected SDK.
+
+A project that the solution leaves out of its build is still loaded and compared, and does not make the
+workspace `Partial`. The load then sees more source than the solution build compiles, never less, so
+code that only this project uses is not reported as unused. In a trial with SDK 10.0.405, a solution
+build failed when a project it does build used code from such a project.
+
 ### Projects with package build files: everything must be known
 
 A non-reusable capture is accepted only when there is no known cause and all of these hold:
@@ -147,6 +156,8 @@ process agree on those, so the comparison cannot find them.
 - In a project without package build files, a condition that reads the environment, or a file outside
   the project's output folders.
 - An `Analyzer` item, reference or import that points at the output of another project.
+- Two projects at the root of a `.slnx` file with the same `DisplayName`. MSBuild refuses to build such a
+  solution, but the load accepts it.
 - A response file or solution build file outside the repository that changes after the load, while the
   loaded workspace is reused.
 

@@ -275,8 +275,8 @@ internal sealed class WorkspaceLoader
         }
 
         var configuration = Environment.GetEnvironmentVariable("Configuration") ?? SolutionBuild.DefaultConfiguration;
-        var platform = SolutionBuild
-            .Read(solutionPath, configuration, Environment.GetEnvironmentVariable("Platform")).Platform;
+        var solutionBuild = await SolutionBuild.ReadAsync(
+            solutionPath, configuration, Environment.GetEnvironmentVariable("Platform"), cancellationToken);
         var properties = new Dictionary<string, string>
         {
             // Essential for legacy web projects that import TypeScript/EF Design targets
@@ -285,7 +285,7 @@ internal sealed class WorkspaceLoader
             // A solution build passes both. Without them a shared build file that tests the configuration
             // before the SDK sets its default would be read differently.
             { "Configuration", configuration },
-            { "Platform", platform }
+            { "Platform", solutionBuild.Platform }
         };
 
         // AC4 of US-075: when RT_ISOLATED_OBJ=1, redirect obj/ output to a per-process
