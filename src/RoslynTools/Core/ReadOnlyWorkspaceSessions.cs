@@ -706,13 +706,18 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
     /// <summary>Waits out a change that is so recent that another write could leave the stamp the same.</summary>
     private async Task<FileStamp?> ReadSettledStampAsync(string path, CancellationToken cancellationToken)
     {
+        // The clock is read first: a pause after the stamp must not make a recent change look old.
+        var now = DateTime.UtcNow;
         if (ReadStamp(path) is not { } stamp)
             return null;
-        if (stamp.IsSettledAt(DateTime.UtcNow))
+        if (stamp.IsSettledAt(now))
             return stamp;
+        if (stamp.IsAheadOf(now + FileStamp.SettleTime))
+            return null;
 
         await Task.Delay(FileStamp.SettleTime * 2, cancellationToken);
-        return ReadStamp(path) is { } settled && settled.IsSettledAt(DateTime.UtcNow) ? settled : null;
+        now = DateTime.UtcNow;
+        return ReadStamp(path) is { } settled && settled.IsSettledAt(now) ? settled : null;
     }
 
     private async Task<SemanticInputDiscovery> DiscoverSemanticInputsAsync(
@@ -809,7 +814,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             }
         }
 
-        var declaredBuildInputs = new Dictionary<string, string[]>(PathComparer);
+        var declaredBuildInputs = new Dictionary<string, DeclaredBuildInputs>(PathComparer);
         var parsedBuildInputs = new HashSet<string>(PathComparer);
         while (buildInputs.TryDequeue(out var buildInput))
         {
@@ -823,7 +828,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             if (references.OnlyMovesOutput)
                 outputLayoutPaths.Add(buildInput);
             namedPaths.UnionWith(references.Paths);
-            declaredBuildInputs[buildInput] = references.Paths.Where(IsBuildInput).ToArray();
+            declaredBuildInputs[buildInput] = references;
             foreach (var referencedPath in references.Paths)
             {
                 var added = paths.Add(referencedPath);
@@ -853,43 +858,80 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 : nonReusableBuildInputPaths.OrderBy(path => path, PathComparer).ToArray(),
             hasUnattributedReuseBlocker,
             outputLayoutPaths.Count == 0 ? null : outputLayoutPaths,
-            FindUnusedBinaries(repositoryBinaries, namedPaths, projectPaths, declaredBuildInputs),
+            FindUnusedBinaries(
+                repositoryBinaries,
+                namedPaths,
+                projectPaths,
+                paths.Where(IsBuildInput).ToArray(),
+                declaredBuildInputs),
             gitInputs.GitConfigurationPaths);
     }
 
     /// <summary>
     ///     Finds the binaries in the repository that no project can use: nothing names them, and they are not
     ///     in the folder of a project that the solution reaches. A project's default items cover its folder.
+    ///     A path that cannot be worked out counts for everything that it could mean.
     /// </summary>
     private static HashSet<string> FindUnusedBinaries(
         IEnumerable<string> repositoryBinaries,
         HashSet<string> namedPaths,
         IEnumerable<string> projectPaths,
-        Dictionary<string, string[]> declaredBuildInputs)
+        string[] buildInputs,
+        Dictionary<string, DeclaredBuildInputs> declaredBuildInputs)
     {
-        var projectDirectories = new HashSet<string>(PathComparer);
+        var usedFolders = new HashSet<string>(PathComparer);
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var reached = new HashSet<string>(PathComparer);
         var pending = new Queue<string>(projectPaths.Select(Path.GetFullPath));
         while (pending.TryDequeue(out var buildInput))
         {
             if (!reached.Add(buildInput))
                 continue;
-            foreach (var declared in declaredBuildInputs.GetValueOrDefault(buildInput) ?? [])
-                pending.Enqueue(declared);
-            if (!IsProjectInput(buildInput))
-                continue;
-
-            var directory = Path.GetDirectoryName(buildInput);
-            projectDirectories.Add(directory!);
-            for (; directory is not null; directory = Path.GetDirectoryName(directory))
+            if (IsProjectInput(buildInput))
             {
-                foreach (var name in SharedBuildFileNames)
-                    pending.Enqueue(Path.Combine(directory, name));
+                var directory = Path.GetDirectoryName(buildInput);
+                usedFolders.Add(directory!);
+
+                // MSBuild imports <project file>.*.props and .targets from the intermediate folder.
+                var extensionPrefix = Path.GetFileName(buildInput) + '.';
+                foreach (var extension in buildInputs.Where(path =>
+                             Path.GetFileName(path).StartsWith(extensionPrefix, StringComparison.OrdinalIgnoreCase)))
+                {
+                    pending.Enqueue(extension);
+                }
+
+                for (; directory is not null; directory = Path.GetDirectoryName(directory))
+                {
+                    foreach (var name in SharedBuildFileNames)
+                        pending.Enqueue(Path.Combine(directory, name));
+                }
+            }
+
+            if (!declaredBuildInputs.TryGetValue(buildInput, out var declared))
+            {
+                // Build files in output folders are not followed, so one that is there can name anything.
+                if (File.Exists(buildInput))
+                    return [];
+                continue;
+            }
+
+            var uncertain = declared.Uncertain;
+            if (uncertain.IsAnything)
+                return [];
+            usedFolders.UnionWith(uncertain.BinaryFolders);
+            usedNames.UnionWith(uncertain.FileNames);
+            foreach (var path in declared.Paths.Where(IsBuildInput).Concat(buildInputs.Where(path =>
+                         uncertain.FileNames.Contains(Path.GetFileName(path))
+                         || IsBelowAny(path, uncertain.BuildFileFolders))))
+            {
+                pending.Enqueue(path);
             }
         }
 
         return repositoryBinaries
-            .Where(path => !namedPaths.Contains(path) && !IsBelowAny(path, projectDirectories))
+            .Where(path => !namedPaths.Contains(path)
+                           && !usedNames.Contains(Path.GetFileName(path))
+                           && !IsBelowAny(path, usedFolders))
             .ToHashSet(PathComparer);
     }
 
@@ -2229,6 +2271,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                     reusable = false;
                 }
 
+                // A reference can name a binary by its path and give no hint path.
                 if (HasName(element, "Reference"))
                 {
                     paths.UnionWith(ReadReferencedBinaries(
@@ -2290,7 +2333,10 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 }
             }
 
-            return new DeclaredBuildInputs(paths, reusable && !movesOutput, reusable && movesOutput);
+            return new DeclaredBuildInputs(paths, reusable && !movesOutput, reusable && movesOutput)
+            {
+                Uncertain = UncertainInputs.Read(document, directory, projectDirectory is not null)
+            };
         }
         catch (XmlException exception)
         {
@@ -2300,7 +2346,6 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         }
     }
 
-    /// <summary>A reference can name a binary by its path and give no hint path.</summary>
     private static IEnumerable<string> ReadReferencedBinaries(
         string? include,
         string directory,
@@ -3590,7 +3635,10 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
     private sealed record GitProcessResult(int ExitCode, byte[] Output, byte[] Error);
 
     private sealed record DeclaredBuildInputs(
-        IReadOnlySet<string> Paths, bool Reusable, bool OnlyMovesOutput = false);
+        IReadOnlySet<string> Paths, bool Reusable, bool OnlyMovesOutput = false)
+    {
+        internal UncertainInputs Uncertain { get; init; } = UncertainInputs.None;
+    }
 
     private sealed record SystemHookInputs(
         IReadOnlySet<string> Paths,

@@ -28,7 +28,13 @@ The content of a file is still read when a project could use it:
 - every binary in the folder of a project that the solution reaches, directly or through project
   references, including references declared in imported and shared build files;
 - every binary that a build file names (hint path, reference, analyzer, item) or that the loaded
-  solution uses.
+  solution uses;
+- every binary in a folder that a reached project builds into, such as `artifacts`.
+
+A reached build file can name a path that is known only to MSBuild, because it holds a property or a
+wildcard, or is relative in a shared build file. Then every file that the path could mean counts: those
+in the folder the path starts in and those with the name it ends in. When neither is known, every
+binary is read.
 
 For any other binary in the worktree the fingerprint holds a **stamp**: volume, file ID, length,
 modified time and change time. A binary that is added, removed, moved or edited still changes the
@@ -39,7 +45,7 @@ fingerprint.
 Windows moves the change time on every ordinary write, also when the length stays the same and the
 modified time is put back. A stamp is used only when:
 
-- the file is on a local NTFS or ReFS volume;
+- Windows confirms that the file is on a local NTFS or ReFS volume;
 - the change time is at least 50 ms old, so that a second write within one clock step cannot hide.
   A more recent file is stamped again after a short wait.
 

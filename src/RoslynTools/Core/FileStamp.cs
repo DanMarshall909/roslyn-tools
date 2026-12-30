@@ -35,7 +35,7 @@ internal readonly record struct FileStamp(
             FileMode.Open,
             FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        if (IsRemote(handle)
+        if (!IsLocal(handle)
             || !HasReliableChangeTime(handle)
             || !GetFileInformationByHandleEx(
                 handle, BasicInformationClass, out BasicInformation basic, Marshal.SizeOf<BasicInformation>())
@@ -57,11 +57,17 @@ internal readonly record struct FileStamp(
     /// <summary>True when a write from now on is sure to give a different stamp.</summary>
     internal bool IsSettledAt(DateTime utcNow) => DateTime.FromFileTimeUtc(ChangeTime) < utcNow - SettleTime;
 
-    private static bool IsRemote(SafeFileHandle handle) => GetFileInformationByHandleEx(
-        handle,
-        RemoteProtocolInformationClass,
-        out RemoteProtocolInformation _,
-        Marshal.SizeOf<RemoteProtocolInformation>());
+    /// <summary>True when the change time is later, as after the clock was set back.</summary>
+    internal bool IsAheadOf(DateTime utc) => DateTime.FromFileTimeUtc(ChangeTime) > utc;
+
+    /// <summary>Only a local file refuses the remote query as invalid. Any other outcome is not trusted.</summary>
+    private static bool IsLocal(SafeFileHandle handle) =>
+        !GetFileInformationByHandleEx(
+            handle,
+            RemoteProtocolInformationClass,
+            out RemoteProtocolInformation _,
+            Marshal.SizeOf<RemoteProtocolInformation>())
+        && Marshal.GetLastPInvokeError() == InvalidParameterError;
 
     private static bool HasReliableChangeTime(SafeFileHandle handle)
     {
@@ -73,6 +79,7 @@ internal readonly record struct FileStamp(
                    StringComparer.OrdinalIgnoreCase);
     }
 
+    private const int InvalidParameterError = 87;
     private const int BasicInformationClass = 0;
     private const int RemoteProtocolInformationClass = 13;
     private const int IdInformationClass = 18;

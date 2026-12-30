@@ -14,7 +14,10 @@ internal static partial class GitConfigurationContent
     private const int FieldsForEachEntry = 3;
     private static readonly byte[] BranchKeyPrefix = Encoding.ASCII.GetBytes("branch.");
 
-    /// <summary>Removes the branch sections from the content of a configuration file.</summary>
+    /// <summary>
+    ///     Removes the branch sections from the content of a configuration file. A heading counts only when it
+    ///     is alone on its line, because another section can follow it there.
+    /// </summary>
     internal static byte[] WithoutBranchSections(byte[] content)
     {
         // Latin-1 maps every byte to one character and back, so no content is lost.
@@ -71,6 +74,6 @@ internal static partial class GitConfigurationContent
         return entryStart == output.Length ? kept.ToArray() : null;
     }
 
-    [GeneratedRegex("""^\s*\[\s*branch(\s+"|\.|\s*\])""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""^\s*\[\s*branch(\s+"([^"\\]|\\.)*"|\.[^\]\s]*)?\s*\]\s*([#;][^\r\n]*)?\s*$""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BranchHeading();
 }

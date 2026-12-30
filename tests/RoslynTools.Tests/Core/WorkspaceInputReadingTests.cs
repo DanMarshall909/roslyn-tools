@@ -72,6 +72,141 @@ public sealed class WorkspaceInputReadingTests : IDisposable
         _read.ShouldContain(used);
     }
 
+    [Theory]
+    [InlineData("<Reference Include=\"$(LibDir)/Used.dll\" />")]
+    [InlineData("<Reference Include=\"$(EveryLibrary)\" />")]
+    [InlineData("<Reference Include=\"../../lib/*.dll\" />")]
+    [InlineData("<Reference Include=\"../../lib/$(Name).dll\" />")]
+    [InlineData("<Reference Include=\"$(MSBuildThisFileDirectory)../../lib/$(Name).dll\" />")]
+    [InlineData("<Reference Include=\"Used\"><HintPath>$(LibDir)/Used.dll</HintPath></Reference>")]
+    [InlineData("<Analyzer Include=\"$(LibDir)/$(Name).dll\" />")]
+    [InlineData("<None Include=\"../../lib/**\" />")]
+    public async Task binary_that_a_project_names_by_a_path_that_is_not_known_is_read(string item)
+    {
+        WriteProject("src/App/App.csproj", item);
+        var used = Write("lib/Used.dll", OriginalContent);
+
+        await CaptureAsync(StampAvailable);
+
+        _read.ShouldContain(used);
+    }
+
+    [Fact]
+    public async Task binary_that_a_shared_build_file_names_relative_to_each_project_is_read()
+    {
+        Write(
+            "Directory.Build.props",
+            "<Project><ItemGroup><Reference Include=\"../../lib/Used.dll\" /></ItemGroup></Project>");
+        var used = Write("lib/Used.dll", OriginalContent);
+
+        await CaptureAsync(StampAvailable);
+
+        _read.ShouldContain(used);
+    }
+
+    [Fact]
+    public async Task binary_that_a_project_extension_file_names_is_read()
+    {
+        Write(
+            "src/App/obj/App.csproj.custom.props",
+            "<Project><ItemGroup><Reference Include=\"$(LibDir)/Used.dll\" /></ItemGroup></Project>");
+        var used = Write("lib/Used.dll", OriginalContent);
+
+        await CaptureAsync(StampAvailable);
+
+        _read.ShouldContain(used);
+    }
+
+    [Theory]
+    [InlineData("<ProjectReference Include=\"$(Root)/src/Other/Other.csproj\" />")]
+    [InlineData("<ProjectReference Include=\"../Oth*/*.csproj\" />")]
+    public async Task binary_in_the_folder_of_a_project_referenced_by_a_path_that_is_not_known_is_read(string item)
+    {
+        WriteProject("src/App/App.csproj", item);
+        WriteProject("src/Other/Other.csproj");
+        var used = Write("src/Other/lib/Used.dll", OriginalContent);
+
+        await CaptureAsync(StampAvailable);
+
+        _read.ShouldContain(used);
+    }
+
+    [Theory]
+    [InlineData("<UseArtifactsOutput>true</UseArtifactsOutput>", "artifacts/bin/Gen/debug/Gen.dll")]
+    [InlineData("<BaseOutputPath>$(MSBuildThisFileDirectory)out/</BaseOutputPath>", "out/Gen/Gen.dll")]
+    [InlineData("<OutputPath>$(MSBuildThisFileDirectory)out/$(Configuration)</OutputPath>", "out/Debug/Gen.dll")]
+    [InlineData("<OutDir>$(Somewhere)</OutDir>", "out/Gen.dll")]
+    public async Task binary_in_a_folder_that_projects_build_into_is_read(string property, string path)
+    {
+        Write("Directory.Build.props", $"<Project><PropertyGroup>{property}</PropertyGroup></Project>");
+        var built = Write(path, OriginalContent);
+
+        await CaptureAsync(StampAvailable);
+
+        _read.ShouldContain(built);
+    }
+
+    [Fact]
+    public async Task path_that_is_not_known_in_an_unrelated_project_does_not_cause_reading()
+    {
+        WriteProject("other-checkout/src/Other/Other.csproj", "<Reference Include=\"$(EveryLibrary)\" />");
+        var unused = Write("scratch/Unused.dll", OriginalContent);
+
+        await CaptureAsync(StampAvailable);
+
+        _read.ShouldNotContain(unused);
+    }
+
+    [Theory]
+    [InlineData("<Reference Include=\"System.Xml\" />")]
+    [InlineData("<Compile Include=\"$(Shared)/**/*.cs\" />")]
+    [InlineData("<None Include=\"$(Shared)/readme.md\" />")]
+    [InlineData("<ProjectReference Include=\"$(Engine)/Engine.csproj\" />")]
+    public async Task item_that_cannot_name_a_binary_of_the_repository_does_not_cause_reading(string item)
+    {
+        WriteProject("src/App/App.csproj", item);
+        var unused = Write("scratch/Unused.dll", OriginalContent);
+
+        await CaptureAsync(StampAvailable);
+
+        _read.ShouldNotContain(unused);
+    }
+
+    [Fact]
+    public async Task recent_change_is_stamped_again_after_a_wait()
+    {
+        var unused = Write("scratch/Unused.dll", OriginalContent);
+        var count = 0;
+
+        await CaptureAsync(_ => new FileStamp(
+            1,
+            default,
+            1,
+            1,
+            (++count == 1 ? DateTime.UtcNow : DateTime.UnixEpoch).ToFileTimeUtc()));
+
+        count.ShouldBe(2);
+        _read.ShouldNotContain(unused);
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(1, 1)]
+    public async Task file_with_a_change_time_that_stays_too_recent_is_read(int hoursAhead, int stampsRead)
+    {
+        var unused = Write("scratch/Unused.dll", OriginalContent);
+        var count = 0;
+
+        await CaptureAsync(_ =>
+        {
+            count++;
+            return new FileStamp(1, default, 1, 1, DateTime.UtcNow.AddHours(hoursAhead).ToFileTimeUtc());
+        });
+
+        count.ShouldBe(stampsRead);
+        _read.ShouldContain(unused);
+    }
+
     [Fact]
     public async Task binary_in_the_folder_of_a_project_reached_only_by_references_is_read()
     {
@@ -122,6 +257,8 @@ public sealed class WorkspaceInputReadingTests : IDisposable
         var after = await CaptureAsync();
 
         after.Value.ShouldNotBe(before.Value);
+        if (OperatingSystem.IsWindows())
+            _read.ShouldNotContain(unused);
     }
 
     [Fact]
@@ -162,6 +299,7 @@ public sealed class WorkspaceInputReadingTests : IDisposable
             "[branch \"feature/x\"]\n\tremote = origin\n\tmerge = refs/heads/feature/x\n");
         var after = await CaptureAsync();
 
+        after.Reusable.ShouldBeTrue();
         after.Value.ShouldBe(before.Value);
     }
 
@@ -190,6 +328,10 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     [InlineData("  [ Branch.x ]\r\n\tremote = o\r\n[core]\r\n", "[core]\r\n")]
     [InlineData("[branch]\n\tautoSetupMerge = true", "")]
     [InlineData("[branches]\n\ta = 1\n", "[branches]\n\ta = 1\n")]
+    [InlineData("[branch \"x\"] ; note\n\tremote = o\n", "")]
+    [InlineData("[branch \"a]b\"]\n\tremote = o\n", "")]
+    [InlineData("[branch \"x\"] [core]\n\ta = 1\n", "[branch \"x\"] [core]\n\ta = 1\n")]
+    [InlineData("[branch \"x\"]\r[core]\r\ta = 1\r", "[branch \"x\"]\r[core]\r\ta = 1\r")]
     public void only_text_that_is_certainly_a_branch_section_is_left_out(string content, string expected) =>
         Encoding.UTF8.GetString(GitConfigurationContent.WithoutBranchSections(Encoding.UTF8.GetBytes(content)))
             .ShouldBe(expected);

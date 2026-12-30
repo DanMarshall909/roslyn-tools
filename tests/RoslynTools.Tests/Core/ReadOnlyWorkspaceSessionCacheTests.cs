@@ -3235,6 +3235,27 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
     }
 
     [Fact]
+    public async Task load_that_is_thrown_away_twice_names_the_changed_inputs_in_the_error()
+    {
+        using var root = new TemporaryDirectory();
+        var solutionPath = root.CreateSolution("App.slnx");
+        using var trust = RepositoryTrustContext.UseExplicitTrust(root.Path);
+        var source = System.IO.Path.Combine(root.Path, "Source.cs");
+        var fingerprint = new StubFingerprint();
+        foreach (var value in new[] { "one", "two", "three", "four", "five", "six" })
+        {
+            fingerprint.CaptureResults.Enqueue(value);
+            fingerprint.InputStates.Enqueue(new Dictionary<string, string> { [source] = value });
+        }
+
+        using var cache = new ReadOnlyWorkspaceSessionCache(new StubLoader(), fingerprint, new RecordingTelemetry());
+
+        var exception = await Should.ThrowAsync<IOException>(() => cache.AcquireAsync(solutionPath));
+
+        exception.Message.ShouldContain("while the solution was loading: Source.cs)");
+    }
+
+    [Fact]
     public async Task entry_that_cannot_be_reused_is_loaded_again_without_checking_it_first()
     {
         using var root = new TemporaryDirectory();
