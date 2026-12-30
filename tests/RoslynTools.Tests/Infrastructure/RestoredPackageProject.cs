@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using RoslynTools.Core;
 using Shouldly;
 
@@ -71,6 +72,25 @@ internal sealed class RestoredPackageProject : IDisposable
         using var trust = RepositoryTrustContext.UseExplicitTrust(RootDir);
         using var loader = new WorkspaceLoader();
         return await loader.LoadWorkspaceResultAsync(SolutionPath, CancellationToken.None);
+    }
+
+    /// <summary>Adds a message that the restore recorded. The SDK reports it again in every build.</summary>
+    internal async Task AddRestoreMessageAsync(string code, string message, string level = "Warning")
+    {
+        var path = Path.Combine(ProjectDirectory, "obj", "project.assets.json");
+        var assets = JsonNode.Parse(await File.ReadAllTextAsync(path)).ShouldNotBeNull().AsObject();
+        if (assets["logs"] is not JsonArray logs)
+            assets["logs"] = logs = [];
+        logs.Add(new JsonObject
+        {
+            ["code"] = code,
+            ["level"] = level,
+            ["warningLevel"] = 1,
+            ["message"] = message,
+            ["libraryId"] = PackageId,
+            ["targetGraphs"] = new JsonArray(TargetFramework)
+        });
+        await File.WriteAllTextAsync(path, assets.ToJsonString());
     }
 
     public void Dispose()

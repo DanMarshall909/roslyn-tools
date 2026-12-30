@@ -22,7 +22,8 @@ internal sealed class FindUnusedEnvelopeResult(RtResultEnvelope<FindUnusedAnalys
         DisplayedEnvelope().Diagnostics.Where(diagnostic => RtContext.ShowWorkspaceWarnings
                 || diagnostic.Severity == "Error"
                 || diagnostic.Context is { } context
-                    && context.TryGetValue("completenessImpact", out var impact) && impact != "None")
+                    && (context.TryGetValue("completenessImpact", out var impact) && impact != "None"
+                        || context.TryGetValue("origin", out var origin) && origin == NuGetAudit.Origin))
             .Select(diagnostic => $"{diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}"));
 
     [OutputField(OutputLevel.Llm, "symbols")]

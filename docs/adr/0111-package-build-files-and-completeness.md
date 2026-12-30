@@ -147,6 +147,22 @@ Conditions outside targets are also refused when they name properties of the bui
 for a file in an output folder, and files, the registry or the environment. Two evaluations in one
 process agree on those, so the comparison cannot find them.
 
+### Warnings about vulnerable packages
+
+NuGet checks restored packages for known vulnerabilities and gives the warnings NU1901 to NU1904. They
+depend on the day the restore ran, and say nothing about what a build compiles. They are shown as warnings
+with their code, and do not affect completeness. `ci check` and `replace-with-constant` do not count them
+as load failures either.
+
+Roslyn reports every warning of a load as a failure, without its code. The text is therefore compared with
+the restore result, `project.assets.json`, which has both. It must be the whole text Roslyn gives for that
+project and message, in the language Roslyn uses, and the restore must have recorded that message only as
+one of these warnings.
+
+Every other message of the restore keeps the workspace `Partial`. So does one of these warnings that the
+project's properties turn into an error, because a real build then fails. NU1900 and NU1905 say that the
+vulnerability data could not be read. They are left as they are, and so are `Partial`.
+
 ### What is still not noticed
 
 - Options the user gives on the command line of the real build, such as `-p:Extra=true` or
@@ -177,6 +193,7 @@ served from the cache.
 | Generated NuGet files and package files: present, unchanged and inert | Accepted |
 | `UseArtifactsOutput` in a shared build file | Accepted |
 | The same files: missing, not imported, changed during the load, or not inert | `Partial` |
+| None: the only message is a warning about a vulnerable package | Accepted |
 | Custom targets or tasks in the project or in `Directory.Build` files | `Partial` |
 | Environment overrides, unresolved solution or restore paths, projects outside the worktree | `Partial` |
 | Unproven Git or SourceLink state, strong-name key inputs | `Partial` |
@@ -210,6 +227,10 @@ applied, so they are not accepted.
   project `Partial`.
 - **List the properties that differ between a load and a build.** Rejected: the list came from one SDK
   version, and it did not follow a value through another property.
+- **Look for the word vulnerability in Roslyn's text.** Rejected: the text is translated, and another message
+  could contain it.
+- **Accept every restore warning.** Rejected: some of them say that another package version or another
+  framework was used than the project asks for.
 - **Run the real build and compare.** Rejected: it is slow, writes files and runs arbitrary code.
 
 ## References

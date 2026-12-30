@@ -49,7 +49,7 @@ internal sealed class CiCheckOperation(IWorkspaceSessionFactory sessions)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (workspace is MSBuildWorkspace msbuild
-                    && msbuild.Diagnostics.Any(diagnostic => diagnostic.Kind == WorkspaceDiagnosticKind.Failure))
+                    && msbuild.Diagnostics.Any(diagnostic => WorkspaceDiagnosticRegistry.IsLoadFailure(msbuild, diagnostic)))
                     return Failure("CI checks require a complete workspace. Resolve the MSBuild workspace failures and retry with --show-workspace-warnings.");
                 var root = Path.GetDirectoryName(Path.GetFullPath(
                     solution.FilePath ?? request.Solution

@@ -133,14 +133,18 @@ internal sealed record RtResultEnvelope<T>(
                 diagnostic.Code,
                 diagnostic.Severity,
                 Origin = ContextValue(diagnostic, "origin"),
-                CompletenessImpact = ContextValue(diagnostic, "completenessImpact")
+                CompletenessImpact = ContextValue(diagnostic, "completenessImpact"),
+                // Each vulnerable package matters, and they share a few codes.
+                Package = IsAuditWarning(diagnostic) ? diagnostic.Message : null
             })
             .OrderByDescending(group => group.Key.CompletenessImpact == "RequiredInputIncomplete")
             .ThenBy(group => Math.Min(SeverityRank(group.Key.Severity), 2))
+            .ThenByDescending(group => group.Key.Package is not null)
             .ThenByDescending(group => group.Count())
             .ThenBy(group => SeverityRank(group.Key.Severity))
             .ThenBy(group => group.Key.Code, StringComparer.Ordinal)
             .ThenBy(group => group.Key.Origin, StringComparer.Ordinal)
+            .ThenBy(group => group.Key.Package, StringComparer.Ordinal)
             .ToArray();
         var shownGroups = groups.Take(MaximumDiagnosticGroups).ToArray();
         var shownDiagnostics = shownGroups.Select(group =>
@@ -200,6 +204,9 @@ internal sealed record RtResultEnvelope<T>(
         Context = TruncateOptional(input.Context),
         Path = TruncateOptional(input.Path)
     };
+
+    private static bool IsAuditWarning(RtStructuredDiagnostic diagnostic) =>
+        ContextValue(diagnostic, "origin") == NuGetAudit.Origin;
 
     private static string ContextValue(RtStructuredDiagnostic diagnostic, string key) =>
         diagnostic.Context is not null && diagnostic.Context.TryGetValue(key, out var value)

@@ -128,6 +128,42 @@ public sealed class WorkspaceEvidenceOutputTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void find_unused_shows_every_vulnerable_package_when_other_warnings_are_hidden(bool full)
+    {
+        var previousFullEvidence = RtContext.FullWorkspaceEvidence;
+        var previousShowWarnings = RtContext.ShowWorkspaceWarnings;
+        try
+        {
+            RtContext.FullWorkspaceEvidence = full;
+            RtContext.ShowWorkspaceWarnings = false;
+            var envelope = LargePartialEnvelope(new FindUnusedAnalysisResult([]));
+            const int moreGroupsThanAreShown = 30;
+            var warnings = Enumerable.Range(0, moreGroupsThanAreShown)
+                .SelectMany(index => Enumerable.Repeat(Warning($"CS{index:D4}", "Ordinary.", "compiler"), 2));
+            envelope = envelope with
+            {
+                Diagnostics = [.. warnings, Warning("NU1903", "Package A.", "nuget-audit"),
+                    Warning("NU1903", "Package B.", "nuget-audit")]
+            };
+
+            var shown = new FindUnusedEnvelopeResult(envelope).Diagnostics;
+
+            shown.ShouldBe($"Warning NU1903: Package A.{Environment.NewLine}Warning NU1903: Package B.");
+        }
+        finally
+        {
+            RtContext.FullWorkspaceEvidence = previousFullEvidence;
+            RtContext.ShowWorkspaceWarnings = previousShowWarnings;
+        }
+
+        static RtStructuredDiagnostic Warning(string code, string message, string origin) => new(
+            code, "Warning", message,
+            new Dictionary<string, string> { ["origin"] = origin, ["completenessImpact"] = "None" });
+    }
+
     [Fact]
     public void blocked_and_unknown_inputs_survive_sample_pressure()
     {

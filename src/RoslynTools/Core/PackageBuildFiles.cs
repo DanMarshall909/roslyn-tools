@@ -31,6 +31,9 @@ internal sealed class PackageBuildFiles
     private readonly SortedDictionary<string, string> _doubts = new(PathComparer);
     private readonly BuildOutputUse _buildOutput = new();
 
+    /// <summary>The warnings about vulnerable packages in the restore results that were read.</summary>
+    internal NuGetAudit Audit { get; } = new();
+
     /// <summary>The files known to make a real build differ from a load, each with the reason.</summary>
     internal IReadOnlyDictionary<string, string> Causes => _causes;
 
@@ -221,6 +224,7 @@ internal sealed class PackageBuildFiles
         {
             using var stream = File.OpenRead(assetsPath);
             using var document = JsonDocument.Parse(stream);
+            Audit.Observe(evaluated, document.RootElement);
             var roots = document.RootElement.GetProperty("packageFolders").EnumerateObject()
                 .Select(folder => Path.GetFullPath(folder.Name))
                 .ToArray();
