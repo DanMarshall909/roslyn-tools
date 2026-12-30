@@ -254,6 +254,9 @@ Workspace cache telemetry reports cache events and trace failures through
 callbacks wired to the host's logger; Core no longer calls the ambient CLI
 logger from that component. See
 [ADR-0066](adr/0066-workspace-cache-diagnostics-through-host.md).
+A load that is thrown away is reported with its reason and the inputs that
+changed. Binaries that no project can use are checked by a file stamp instead of
+by content. See [ADR-0112](adr/0112-file-stamps-for-unused-binaries.md).
 Reusable logger extensions and the CLI console bridge now share a pure
 diagnostic template formatter in Core; the logger extensions do not call the
 console bridge. See [ADR-0067](adr/0067-pure-diagnostic-template-formatting.md).

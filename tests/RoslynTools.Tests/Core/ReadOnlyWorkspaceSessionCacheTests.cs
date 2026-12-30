@@ -3207,6 +3207,57 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
     }
 
     [Fact]
+    public async Task load_that_is_thrown_away_is_traced_with_the_reason_and_the_changed_inputs()
+    {
+        using var root = new TemporaryDirectory();
+        var solutionPath = root.CreateSolution("App.slnx");
+        using var trust = RepositoryTrustContext.UseExplicitTrust(root.Path);
+        var source = System.IO.Path.Combine(root.Path, "Source.cs");
+        var fingerprint = new StubFingerprint();
+        foreach (var value in new[] { "before", "after", "after", "after", "after" })
+        {
+            fingerprint.CaptureResults.Enqueue(value);
+            fingerprint.InputStates.Enqueue(new Dictionary<string, string> { [source] = value });
+        }
+
+        var telemetry = new RecordingTelemetry();
+        using var cache = new ReadOnlyWorkspaceSessionCache(new StubLoader(), fingerprint, telemetry);
+
+        using (await cache.AcquireAsync(solutionPath))
+        {
+        }
+
+        var discarded = telemetry.Events.Where(item => item.Kind == WorkspaceCacheEventKind.Discard)
+            .ShouldHaveSingleItem();
+        discarded.Reason.ShouldBe("repository inputs changed while the solution was loading");
+        discarded.ChangedInputs.ShouldBe(["Source.cs"]);
+        discarded.ChangedInputCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task entry_that_cannot_be_reused_is_loaded_again_without_checking_it_first()
+    {
+        using var root = new TemporaryDirectory();
+        var solutionPath = root.CreateSolution("App.slnx");
+        using var trust = RepositoryTrustContext.UseExplicitTrust(root.Path);
+        var loader = new StubLoader();
+        var fingerprint = new StubFingerprint();
+        fingerprint.ReusableResults.Enqueue(false);
+        using var cache = new ReadOnlyWorkspaceSessionCache(loader, fingerprint, new RecordingTelemetry());
+        using (await cache.AcquireAsync(solutionPath))
+        {
+        }
+
+        var capturesForOneLoad = fingerprint.CaptureCount;
+        using (await cache.AcquireAsync(solutionPath))
+        {
+        }
+
+        loader.LoadCount.ShouldBe(2);
+        fingerprint.CaptureCount.ShouldBe(2 * capturesForOneLoad);
+    }
+
+    [Fact]
     public async Task any_unprovable_cold_fingerprint_capture_makes_the_entry_non_reusable()
     {
         using var root = new TemporaryDirectory();
@@ -4277,6 +4328,8 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
         internal Queue<string> CaptureResults { get; } = new();
         internal Queue<bool> ReusableResults { get; } = new();
         internal Queue<string> EnvironmentIdentities { get; } = new();
+        internal Queue<IReadOnlyDictionary<string, string>> InputStates { get; } = new();
+        internal int CaptureCount { get; private set; }
 
         public string CaptureEnvironmentIdentity() => EnvironmentIdentities.TryDequeue(out var identity)
             ? identity
@@ -4288,6 +4341,7 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            CaptureCount++;
             if (FailNextCapture)
             {
                 FailNextCapture = false;
@@ -4298,7 +4352,10 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
                 ? result
                 : identity.SolutionPath;
             var reusable = !ReusableResults.TryDequeue(out var nextReusable) || nextReusable;
-            return Task.FromResult(new WorkspaceInputFingerprintResult(value, reusable));
+            return Task.FromResult(new WorkspaceInputFingerprintResult(
+                value,
+                reusable,
+                InputStates: InputStates.TryDequeue(out var states) ? new WorkspaceInputStates(states) : null));
         }
     }
 

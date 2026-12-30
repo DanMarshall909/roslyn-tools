@@ -172,3 +172,4 @@ Per the architecture-overview doc's "Updating this doc" section:
 | [0107](0107-semantic-static-dependency-planning.md) | Semantic static dependency planning | Accepted | 2026-10-15 |
 | [0110](0110-single-shared-engine.md) | One shared engine per user | Accepted | 2026-12-25 |
 | [0111](0111-package-build-files-and-completeness.md) | Package build files and workspace completeness | Accepted | 2026-12-29 |
+| [0112](0112-file-stamps-for-unused-binaries.md) | File stamps for binaries that no project uses | Accepted | 2026-12-30 |

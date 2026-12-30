@@ -46,12 +46,23 @@ internal static class HostServiceRegistration
         {
             var logger = sp.GetRequiredService<ILogger<WorkspaceCacheTelemetry>>();
             return new WorkspaceCacheTelemetry(
-                cacheEvent => logger.RtInfo(
-                    "[workspace-cache] {Kind} identity={IdentityHash} revision={SourceRevision} loadCount={LoadCount}",
-                    cacheEvent.Kind,
-                    cacheEvent.IdentityHash,
-                    cacheEvent.SourceRevision,
-                    cacheEvent.LoadCount),
+                cacheEvent =>
+                {
+                    logger.RtInfo(
+                        "[workspace-cache] {Kind} identity={IdentityHash} revision={SourceRevision} loadCount={LoadCount}",
+                        cacheEvent.Kind,
+                        cacheEvent.IdentityHash,
+                        cacheEvent.SourceRevision,
+                        cacheEvent.LoadCount);
+                    if (cacheEvent.Reason is { } reason)
+                    {
+                        logger.RtInfo(
+                            "[workspace-cache] Load thrown away: {Reason} ({ChangedInputCount} changed: {ChangedInputs})",
+                            reason,
+                            cacheEvent.ChangedInputCount,
+                            string.Join(", ", cacheEvent.ChangedInputs ?? []));
+                    }
+                },
                 exception => logger.RtWarning(
                     "[workspace-cache] Could not write instrumentation trace: {Message}",
                     exception.Message));
