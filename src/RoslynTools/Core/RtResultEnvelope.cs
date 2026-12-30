@@ -150,15 +150,21 @@ internal sealed record RtResultEnvelope<T>(
         var shownDiagnostics = shownGroups.Select(group =>
         {
             var first = group.First();
+            var context = new Dictionary<string, string>
+            {
+                ["origin"] = Truncate(group.Key.Origin),
+                ["completenessImpact"] = Truncate(group.Key.CompletenessImpact)
+            };
+            if (group.Key.Package is not null)
+                context["projectPath"] = Truncate(string.Join("; ", group
+                    .Select(diagnostic => ContextValue(diagnostic, "projectPath"))
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)));
             return new RtStructuredDiagnostic(
                 Truncate(first.Code),
                 Truncate(first.Severity),
                 Truncate(first.Message),
-                new Dictionary<string, string>
-                {
-                    ["origin"] = Truncate(group.Key.Origin),
-                    ["completenessImpact"] = Truncate(group.Key.CompletenessImpact)
-                });
+                context);
         }).ToArray();
         var shownLegacyDiagnostics = Diagnostics.Count == 0
             ? Workspace.Diagnostics.Distinct(StringComparer.Ordinal).Take(8).Select(Truncate).ToArray()

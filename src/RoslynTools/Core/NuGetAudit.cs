@@ -18,7 +18,7 @@ namespace RoslynTools.Core;
 /// </summary>
 internal sealed class NuGetAudit
 {
-    /// <summary>The origin of these warnings in a result. Results always show them.</summary>
+    /// <summary>The origin of these warnings in a result. A result that has diagnostics shows them.</summary>
     internal const string Origin = "nuget-audit";
 
     // Low, moderate, high and critical severity. NU1900 and NU1905 say that the audit itself failed.
@@ -72,7 +72,9 @@ internal sealed class NuGetAudit
             foreach (var (message, code) in messages)
             {
                 // The whole text must match, because another message can end with the same words.
+                // Windows may give the path in another case, but never the message.
                 if (code is not null
+                    && diagnostic.Message.Contains(message, StringComparison.Ordinal)
                     && PathComparer.Equals(
                         diagnostic.Message,
                         string.Format(CultureInfo.CurrentCulture, format, projectPath, message)))

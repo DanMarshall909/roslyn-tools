@@ -83,6 +83,10 @@ internal static class WorkspaceDiagnosticRegistry
             return entry.Original.ToImmutableArray();
     }
 
+    /// <summary>The warnings about vulnerable packages, once for each package and project.</summary>
+    internal static IEnumerable<WorkspaceAcquisitionDiagnostic> GetAuditWarnings(Workspace workspace) =>
+        GetStructured(workspace).Where(diagnostic => diagnostic.Origin == NuGetAudit.Origin).Distinct();
+
     internal static ImmutableArray<WorkspaceAcquisitionDiagnostic> GetStructured(Workspace workspace)
     {
         if (!Entries.TryGetValue(workspace, out var entry))

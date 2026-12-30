@@ -76,6 +76,7 @@ public class NuGetAuditWarnings
     [Theory]
     [InlineData("NU1603", "Another version of the package was used.")]
     [InlineData("NU1603", Vulnerable)]
+    [InlineData("NU1603", "PACKAGE 'Sample.Build' 1.0.0 has a known high severity vulnerability, https://example.test/advisory")]
     public async Task another_message_beside_a_vulnerable_package_is_partial(string code, string message)
     {
         using var project = await CreateAsync();
@@ -149,6 +150,27 @@ public class NuGetAuditWarnings
 
         result.Match(_ => "", error => error.Message)
             .ShouldBe(runs ? "" : "CI checks require a complete workspace. Resolve the MSBuild workspace failures and retry with --show-workspace-warnings.");
+    }
+
+    [Fact]
+    public async Task replacing_literals_shows_a_vulnerable_package_and_does_not_count_it_as_a_load_failure()
+    {
+        using var project = await CreateAsync();
+        await File.WriteAllTextAsync(Path.Combine(project.ProjectDirectory, "Sample.cs"),
+            "public class Sample { public const string Name = \"name\"; public string Text() => \"name\"; }");
+        await project.AddRestoreMessageAsync(High, Vulnerable);
+        using var trust = RepositoryTrustContext.UseExplicitTrust(project.RootDir);
+        using var loader = new WorkspaceLoader();
+
+        var result = (await new ReplaceWithConstantOperation(
+                loader, new ConstantReplacementService(), new CapturingSolutionChangeWriter())
+            .ExecuteAsync(new ReplaceWithConstantRequest("Sample.Name", project.SolutionPath, DryRun: true))).Unwrap();
+
+        result.Value.ShouldNotBeNull().WorkspaceLoadFailures.ShouldBeEmpty();
+        var shown = result.Diagnostics.ShouldHaveSingleItem();
+        shown.Severity.ShouldBe(MutationDiagnosticSeverity.Warning);
+        shown.Code.ShouldBe(High);
+        shown.Message.ShouldBe(Vulnerable);
     }
 
     private static Task<RestoredPackageProject> CreateAsync(string projectXml = "") =>

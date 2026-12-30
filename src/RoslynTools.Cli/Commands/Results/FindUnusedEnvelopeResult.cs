@@ -21,16 +21,21 @@ internal sealed class FindUnusedEnvelopeResult(RtResultEnvelope<FindUnusedAnalys
     public string Diagnostics => string.Join(Environment.NewLine,
         DisplayedEnvelope().Diagnostics.Where(diagnostic => RtContext.ShowWorkspaceWarnings
                 || diagnostic.Severity == "Error"
+                || IsAuditWarning(diagnostic)
                 || diagnostic.Context is { } context
-                    && (context.TryGetValue("completenessImpact", out var impact) && impact != "None"
-                        || context.TryGetValue("origin", out var origin) && origin == NuGetAudit.Origin))
-            .Select(diagnostic => $"{diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}"));
+                    && context.TryGetValue("completenessImpact", out var impact) && impact != "None")
+            .Select(diagnostic => $"{diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}"
+                + (IsAuditWarning(diagnostic) ? $" [{diagnostic.Context!["projectPath"]}]" : "")));
 
     [OutputField(OutputLevel.Llm, "symbols")]
     public IReadOnlyList<UnusedSymbolResult> Symbols => _symbols.Symbols;
 
     [OutputField(OutputLevel.Llm, "profile")]
     public string? ProfileSummary => _symbols.ProfileSummary;
+
+    private static bool IsAuditWarning(RtStructuredDiagnostic diagnostic) =>
+        diagnostic.Context is { } context
+        && context.TryGetValue("origin", out var origin) && origin == NuGetAudit.Origin;
 
     public void RenderJson(TextWriter writer)
         => writer.Write(JsonSerializer.Serialize(DisplayedEnvelope(), JsonEncoders.Select(RtContext.RelaxJson)));

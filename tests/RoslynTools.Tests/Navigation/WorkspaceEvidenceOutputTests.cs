@@ -145,13 +145,18 @@ public sealed class WorkspaceEvidenceOutputTests
                 .SelectMany(index => Enumerable.Repeat(Warning($"CS{index:D4}", "Ordinary.", "compiler"), 2));
             envelope = envelope with
             {
-                Diagnostics = [.. warnings, Warning("NU1903", "Package A.", "nuget-audit"),
-                    Warning("NU1903", "Package B.", "nuget-audit")]
+                Diagnostics = [.. warnings,
+                    Warning("NU1903", "Package A.", "nuget-audit", "/repo/One.csproj"),
+                    Warning("NU1903", "Package A.", "nuget-audit", "/repo/Two.csproj"),
+                    Warning("NU1903", "Package B.", "nuget-audit", "/repo/One.csproj")]
             };
 
             var shown = new FindUnusedEnvelopeResult(envelope).Diagnostics;
 
-            shown.ShouldBe($"Warning NU1903: Package A.{Environment.NewLine}Warning NU1903: Package B.");
+            string[] expected = full
+                ? ["A. [/repo/One.csproj]", "A. [/repo/Two.csproj]", "B. [/repo/One.csproj]"]
+                : ["A. [/repo/One.csproj; /repo/Two.csproj]", "B. [/repo/One.csproj]"];
+            shown.Split(Environment.NewLine).ShouldBe(expected.Select(line => $"Warning NU1903: Package {line}"));
         }
         finally
         {
@@ -159,9 +164,15 @@ public sealed class WorkspaceEvidenceOutputTests
             RtContext.ShowWorkspaceWarnings = previousShowWarnings;
         }
 
-        static RtStructuredDiagnostic Warning(string code, string message, string origin) => new(
+        static RtStructuredDiagnostic Warning(
+            string code, string message, string origin, string project = "/repo/Project.csproj") => new(
             code, "Warning", message,
-            new Dictionary<string, string> { ["origin"] = origin, ["completenessImpact"] = "None" });
+            new Dictionary<string, string>
+            {
+                ["origin"] = origin,
+                ["completenessImpact"] = "None",
+                ["projectPath"] = project
+            });
     }
 
     [Fact]

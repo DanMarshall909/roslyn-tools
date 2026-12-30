@@ -150,9 +150,13 @@ process agree on those, so the comparison cannot find them.
 ### Warnings about vulnerable packages
 
 NuGet checks restored packages for known vulnerabilities and gives the warnings NU1901 to NU1904. They
-depend on the day the restore ran, and say nothing about what a build compiles. They are shown as warnings
-with their code, and do not affect completeness. `ci check` and `replace-with-constant` do not count them
-as load failures either.
+depend on the day the restore ran, and say nothing about what a build compiles. They do not affect
+completeness. Results that describe the workspace, such as those of `find-unused`, and the result of
+`replace-with-constant` show them as warnings with their code and project. A shortened result shows at most
+24 kinds of message, and its evidence summary says how many it left out. Other commands, such as
+`delete-unreferenced` and `ci check`, do not report workspace warnings in their results;
+`--show-workspace-warnings` prints them. `ci check` and `replace-with-constant` do not count them as load
+failures.
 
 Roslyn reports every warning of a load as a failure, without its code. The text is therefore compared with
 the restore result, `project.assets.json`, which has both. It must be the whole text Roslyn gives for that
@@ -160,7 +164,8 @@ project and message, in the language Roslyn uses, and the restore must have reco
 one of these warnings.
 
 Every other message of the restore keeps the workspace `Partial`. So does one of these warnings that the
-project's properties turn into an error, because a real build then fails. NU1900 and NU1905 say that the
+project's properties turn into an error, because a real build then fails. For a project with several target
+frameworks, one framework that does so is enough, although the build may then still succeed. NU1900 and NU1905 say that the
 vulnerability data could not be read. They are left as they are, and so are `Partial`.
 
 ### What is still not noticed
