@@ -173,6 +173,29 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     }
 
     [Fact]
+    public async Task project_outside_the_repository_that_the_load_found_is_an_input_itself()
+    {
+        var unused = Write("scratch/Unused.dll", OriginalContent);
+        var outside = Directory.CreateDirectory($"{_root}-outside").FullName;
+        try
+        {
+            var project = Path.Combine(outside, "Engine.csproj");
+            File.WriteAllText(project, "<Project />");
+            var before = await CaptureAsync(StampAvailable, project);
+
+            File.WriteAllText(project, "<Project></Project>");
+            var after = await CaptureAsync(StampAvailable, project);
+
+            _read.ShouldNotContain(unused);
+            WorkspaceInputStates.Changed(before.InputStates, after.InputStates).ShouldBe([project]);
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task recent_change_is_stamped_again_after_a_wait()
     {
         var unused = Write("scratch/Unused.dll", OriginalContent);
@@ -372,16 +395,18 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     private static FileStamp? StampAvailable(string path) =>
         new(1, default, new FileInfo(path).Length, 1, DateTime.UnixEpoch.ToFileTimeUtc());
 
-    private Task<WorkspaceInputFingerprintResult> CaptureAsync(Func<string, FileStamp?>? readStamp = null)
+    private Task<WorkspaceInputFingerprintResult> CaptureAsync(
+        Func<string, FileStamp?>? readStamp = null,
+        params string[] foundProjects)
     {
         var fingerprint = new WorkspaceInputFingerprint(new FixedEnvironmentIdentity())
         {
             ReadStamp = readStamp ?? FileStamp.TryRead,
             ContentRead = _read.Add
         };
-        return fingerprint.CaptureAsync(
+        return fingerprint.CaptureRepositoryAsync(
             new TrustedWorkspaceIdentity(Full("App.slnx"), "repository", _root),
-            solution: null,
+            foundProjects,
             CancellationToken.None);
     }
 

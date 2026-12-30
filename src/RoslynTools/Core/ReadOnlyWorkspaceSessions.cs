@@ -750,6 +750,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         paths.UnionWith(namedPaths);
 
         paths.UnionWith(solutionProjects.Paths);
+        paths.UnionWith(projectPaths.Select(Path.GetFullPath));
         var gitInputs = await ReadGitSemanticInputsAsync(
             identity.WorktreeRoot,
             projectPaths.Select(Path.GetDirectoryName).Where(path => path is not null).Cast<string>(),
