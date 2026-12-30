@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Enumeration;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
@@ -23,6 +24,12 @@ internal sealed partial class UncertainInputs
     private static readonly string[] BinaryItems = ["Reference", "Analyzer", "Content", "None"];
     private static readonly string[] OutputFolderProperties =
         ["ArtifactsPath", "BaseOutputPath", "OutputPath", "OutDir"];
+
+    /// <summary>Values that are always one folder name.</summary>
+    private static readonly string[] FolderNameValues =
+    [
+        "$(Configuration)", "$(Platform)", "$(TargetFramework)", "$(RuntimeIdentifier)", "$(MSBuildProjectName)"
+    ];
     private static readonly string[] SearchFolderProperties =
         ["ReferencePath", "AdditionalLibPaths", "AssemblySearchPaths"];
 
@@ -45,6 +52,9 @@ internal sealed partial class UncertainInputs
 
     /// <summary>Names of binaries and build files that can be used from any folder.</summary>
     internal HashSet<string> FileNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Names with wildcards that match binaries and build files that can be used from any folder.</summary>
+    internal HashSet<string> NamePatterns { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>True when any file could be used.</summary>
     internal bool IsAnything { get; private set; }
@@ -107,10 +117,11 @@ internal sealed partial class UncertainInputs
                 continue;
             }
 
-            // Wildcards stay below the folder that they start in. A value can lead out of it.
-            var canLeaveFolder = path.IndexOf(ParentFolder, unknown, StringComparison.Ordinal) >= 0
-                                 || UnknownValueStarts.Any(start => path.Contains(start, StringComparison.Ordinal));
-            if (canLeaveFolder || !TryAddFolder(path[..unknown], folders))
+            if (!CanLeaveFolder(path, unknown) && TryAddFolder(path[..unknown], folders))
+                continue;
+            if (name.Length > 0 && name.IndexOfAny(ExpressionCharacters) < 0)
+                NamePatterns.Add(name);
+            else
                 IsAnything = true;
         }
     }
@@ -131,9 +142,18 @@ internal sealed partial class UncertainInputs
         if (path.Length == 0)
             return;
         var unknown = UnknownPartStart(path);
-        var canLeaveFolder = unknown >= 0 && path.IndexOf(ParentFolder, unknown, StringComparison.Ordinal) >= 0;
-        if (canLeaveFolder || !TryAddFolder(unknown < 0 ? path + '/' : path[..unknown], BinaryFolders))
+        if ((unknown >= 0 && CanLeaveFolder(path, unknown)) || !TryAddFolder(unknown < 0 ? path + '/' : path[..unknown], BinaryFolders))
             IsAnything = true;
+    }
+
+    /// <summary>Wildcards stay below the folder that they start in, but a value can lead out of it.</summary>
+    private static bool CanLeaveFolder(string path, int unknown)
+    {
+        var rest = FolderNameValues.Aggregate(
+            path[unknown..],
+            static (text, value) => text.Replace(value, string.Empty, StringComparison.OrdinalIgnoreCase));
+        return path.IndexOf(ParentFolder, unknown, StringComparison.Ordinal) >= 0
+               || UnknownValueStarts.Any(start => rest.Contains(start, StringComparison.Ordinal));
     }
 
     /// <summary>Adds the folder that the known start of a path lies in, when there is one.</summary>
@@ -177,6 +197,9 @@ internal sealed partial class UncertainInputs
     /// <summary>The end of a function call is no file name.</summary>
     private static bool IsUnknownName(string name) =>
         UnknownPartStart(name) >= 0 || name.IndexOfAny(ExpressionCharacters) >= 0;
+
+    internal static bool MatchesAny(string path, IReadOnlyCollection<string> namePatterns) =>
+        namePatterns.Any(pattern => FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(path)));
 
     private static string Unescape(string path) => EscapedCharacter().Replace(
         path,

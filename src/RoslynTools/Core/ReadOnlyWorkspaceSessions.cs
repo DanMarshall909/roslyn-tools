@@ -397,10 +397,10 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         [".dll", ".exe", ".winmd"],
         StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Build files that MSBuild imports into every project below their folder.</summary>
     private const string ArtifactsFolderName = "artifacts";
     private const string SharedBuildPropertiesFileName = "Directory.Build.props";
 
+    /// <summary>Build files that MSBuild imports into every project below their folder.</summary>
     private static readonly string[] SharedBuildFileNames =
     [
         SharedBuildPropertiesFileName,
@@ -885,6 +885,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
     {
         var usedFolders = new HashSet<string>(PathComparer);
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedNamePatterns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var reached = new HashSet<string>(PathComparer);
         var pending = new Queue<string>(projectPaths.Select(Path.GetFullPath));
         var buildInputsByName = buildInputs.ToLookup(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
@@ -929,6 +930,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 return [];
             usedFolders.UnionWith(uncertain.BinaryFolders);
             usedNames.UnionWith(uncertain.FileNames);
+            usedNamePatterns.UnionWith(uncertain.NamePatterns);
             usesArtifactsFolder |= uncertain.UsesArtifactsFolder;
             foreach (var path in declared.Paths.Where(IsBuildInput)
                          .Concat(uncertain.FileNames.SelectMany(name => buildInputsByName[name])))
@@ -936,10 +938,14 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 pending.Enqueue(path);
             }
 
-            if (uncertain.BuildFileFolders.Count == 0)
+            if (uncertain.BuildFileFolders.Count == 0 && uncertain.NamePatterns.Count == 0)
                 continue;
-            foreach (var path in buildInputs.Where(path => IsBelowAny(path, uncertain.BuildFileFolders)))
+            foreach (var path in buildInputs.Where(path =>
+                         IsBelowAny(path, uncertain.BuildFileFolders)
+                         || UncertainInputs.MatchesAny(path, uncertain.NamePatterns)))
+            {
                 pending.Enqueue(path);
+            }
         }
 
         // The SDK puts the artifacts folder beside Directory.Build.props, wherever it is switched on. Without
@@ -957,6 +963,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         return repositoryBinaries
             .Where(path => !namedPaths.Contains(path)
                            && !usedNames.Contains(Path.GetFileName(path))
+                           && !UncertainInputs.MatchesAny(path, usedNamePatterns)
                            && !IsBelowAny(path, usedFolders))
             .ToHashSet(PathComparer);
     }

@@ -86,6 +86,8 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     [InlineData("<Analyzer Include=\"$(LibDir)/$(Name).dll\" />")]
     [InlineData("<None Include=\"../../lib/**\" />")]
     [InlineData("<None Include=\"../../other/$(Folder)/../../lib/*.dll\" />")]
+    [InlineData("<None Include=\"$(LibDir)/use?.*\" />")]
+    [InlineData("<None Include=\"$(LibDir)/**\" />")]
     [InlineData("<None Include=\"$(MSBuildProjectDirectory)/$(RelativeLibDir)*.dll\" />")]
     [InlineData("<Reference Include=\"$([MSBuild]::NormalizePath('$(Root)/lib', 'Used.dll'))\" />")]
     public async Task binary_that_a_project_names_by_a_path_that_is_not_known_is_read(string item)
@@ -127,6 +129,7 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     [Theory]
     [InlineData("<ProjectReference Include=\"$(Root)/src/Other/Other.csproj\" />")]
     [InlineData("<ProjectReference Include=\"../Oth*/*.csproj\" />")]
+    [InlineData("<ProjectReference Include=\"$(Root)/src/Other/Oth*.csproj\" />")]
     public async Task binary_in_the_folder_of_a_project_referenced_by_a_path_that_is_not_known_is_read(string item)
     {
         WriteProject("src/App/App.csproj", item);
@@ -144,6 +147,8 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     [InlineData("<OutputPath>$(MSBuildThisFileDirectory)out/$(Configuration)</OutputPath>", "out/Debug/Gen.dll")]
     [InlineData("<OutDir>$(Somewhere)</OutDir>", "out/Gen.dll")]
     [InlineData("<OutDir>$(MSBuildThisFileDirectory)other/$(Folder)/../../out/</OutDir>", "out/Gen.dll")]
+    [InlineData("<OutDir>$(MSBuildThisFileDirectory)other/$(RelativeOutDir)</OutDir>", "out/Gen.dll")]
+    [InlineData("<ReferencePath>$(MSBuildThisFileDirectory)other/$(RelativeLibDir)</ReferencePath>", "lib/Used.dll")]
     [InlineData("<ReferencePath>$(MSBuildThisFileDirectory)first;$(MSBuildThisFileDirectory)lib</ReferencePath>", "lib/Used.dll")]
     [InlineData("<AssemblySearchPaths>$(AssemblySearchPaths);$(MSBuildThisFileDirectory)lib</AssemblySearchPaths>", "lib/Used.dll")]
     public async Task binary_in_a_folder_that_projects_build_into_is_read(string property, string path)
@@ -172,6 +177,7 @@ public sealed class WorkspaceInputReadingTests : IDisposable
 
     [Theory]
     [InlineData("<OutputPath>bin/$(Configuration)/</OutputPath>")]
+    [InlineData("<OutDir>bin/$(Platform)/$(TargetFramework)/$(RuntimeIdentifier)/$(MSBuildProjectName)/</OutDir>")]
     [InlineData("<AssemblySearchPaths>$(AssemblySearchPaths);lib</AssemblySearchPaths>")]
     public async Task folder_that_a_project_names_does_not_cause_reading_elsewhere(string property)
     {
@@ -199,6 +205,7 @@ public sealed class WorkspaceInputReadingTests : IDisposable
     [InlineData("<Compile Include=\"$(Shared)/**/*.cs\" />")]
     [InlineData("<None Include=\"$(Shared)/readme.md\" />")]
     [InlineData("<ProjectReference Include=\"$(Engine)/Engine.csproj\" />")]
+    [InlineData("<Content Include=\"$(MSBuildThisFileDirectory)runtimes/$(Runtime)/native/other.*\" />")]
     public async Task item_that_cannot_name_a_binary_of_the_repository_does_not_cause_reading(string item)
     {
         WriteProject("src/App/App.csproj", item);
