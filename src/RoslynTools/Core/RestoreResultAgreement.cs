@@ -145,7 +145,10 @@ internal static partial class RestoreResultAgreement
         var declared = evaluated.GetItems("ProjectReference")
             .Where(item => !item.GetMetadataValue("ReferenceOutputAssembly")
                 .Equals("false", StringComparison.OrdinalIgnoreCase))
-            .Select(item => Path.GetFullPath(item.EvaluatedInclude, evaluated.DirectoryPath))
+            // A project file writes a backslash between folders on every operating system, and MSBuild
+            // leaves it unless the path exists from where the process started.
+            .Select(item => Path.GetFullPath(
+                item.EvaluatedInclude.Replace('\\', Path.DirectorySeparatorChar), evaluated.DirectoryPath))
             .ToHashSet(PathComparer);
         var restored = new HashSet<string>(PathComparer);
         if (restoredProject.GetProperty("restore").TryGetProperty("frameworks", out var frameworks)

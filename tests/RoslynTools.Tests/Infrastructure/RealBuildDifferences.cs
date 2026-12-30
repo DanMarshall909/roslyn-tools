@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Build.Evaluation;
 using RoslynTools.Core;
 using Shouldly;
@@ -193,6 +194,54 @@ public class RealBuildDifferences
         var loaded = await project.LoadAsync();
 
         ShouldBePartialBecauseOf(loaded, project.ProjectPath);
+    }
+
+    // A project file names folders with a backslash on every operating system. The test process does
+    // not start in the project's folder, as rt usually does not.
+    [Theory]
+    [InlineData("sub\\Lib\\Lib.csproj", true)]
+    [InlineData("sub/Lib/Lib.csproj", true)]
+    [InlineData("sub\\Other\\Other.csproj", false)]
+    public void a_reference_to_a_project_in_a_folder_below_is_compared_with_the_restore(string include, bool matches)
+    {
+        using var files = new WorkspaceLoaderTestProject();
+        var restoredReference = Path.Combine(files.RootDir, "sub", "Lib", "Lib.csproj");
+        foreach (var name in new[] { "Lib", "Other" })
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(files.RootDir, "sub", name)).FullName;
+            File.WriteAllText(Path.Combine(folder, $"{name}.csproj"), "<Project />");
+        }
+
+        var path = Path.Combine(files.RootDir, "App.proj");
+        File.WriteAllText(path,
+            $"<Project><PropertyGroup><TargetFramework>{RestoredPackageProject.TargetFramework}</TargetFramework></PropertyGroup>"
+            + $"<ItemGroup><ProjectReference Include=\"{include}\" /></ItemGroup></Project>");
+        using var collection = new ProjectCollection();
+        var restored = JsonSerializer.SerializeToElement(new
+        {
+            project = new
+            {
+                frameworks = new Dictionary<string, object>
+                {
+                    [RestoredPackageProject.TargetFramework] = new { targetAlias = RestoredPackageProject.TargetFramework }
+                },
+                restore = new
+                {
+                    frameworks = new Dictionary<string, object>
+                    {
+                        [RestoredPackageProject.TargetFramework] = new
+                        {
+                            projectReferences = new Dictionary<string, object>
+                            {
+                                [restoredReference] = new { projectPath = restoredReference }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        RestoreResultAgreement.MatchesDeclarations(collection.LoadProject(path), restored).ShouldBe(matches);
     }
 
     [Theory]
