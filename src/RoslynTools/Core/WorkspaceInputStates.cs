@@ -16,9 +16,12 @@ internal sealed class WorkspaceInputStates(IReadOnlyDictionary<string, string> s
                 .Order(StringComparer.Ordinal)
                 .ToArray();
 
+    /// <summary>Two captures are equal when they found the same inputs in the same states.</summary>
     public bool Equals(WorkspaceInputStates? other) => other is not null && Changed(this, other).Count == 0;
 
+    /// <inheritdoc cref="Equals(WorkspaceInputStates?)" />
     public override bool Equals(object? obj) => Equals(obj as WorkspaceInputStates);
 
+    /// <summary>Uses only the number of inputs, so equal captures always have equal hash codes.</summary>
     public override int GetHashCode() => _states.Count;
 }
