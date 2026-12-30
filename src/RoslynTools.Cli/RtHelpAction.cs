@@ -33,8 +33,9 @@ internal sealed class RtHelpAction(HelpAction fallback) : SynchronousCommandLine
 
         var width = rows.Max(row => row.Left.Length) + 2;
         RtConsole.WriteLine(RtOutputContext.Ui, "Options:");
+        // Descriptions and default values are plain text. Without a colour, Ui reads "[default: x]" as markup.
         foreach (var (left, right) in rows)
-            RtConsole.WriteLine(RtOutputContext.Ui, $"  {left.PadRight(width)}{right}");
+            RtConsole.WriteLine(RtOutputContext.None, $"  {left.PadRight(width)}{right}");
         RtConsole.WriteLine(RtOutputContext.Ui);
     }
 
