@@ -44,6 +44,9 @@ internal static class PrimeCommand
             RtConsole.WriteLine(RtOutputContext.Result, "Hot commands:");
             foreach (var cmd2 in result.HotCommands)
                 RtConsole.WriteLine(RtOutputContext.Result, $"  {cmd2}");
+            RtConsole.WriteLine(RtOutputContext.Result, "");
+            RtConsole.WriteLine(RtOutputContext.Result, $"MCP:   {result.McpNote}");
+            RtConsole.WriteLine(RtOutputContext.Result, $"  {string.Join(", ", result.McpTools)}");
         });
 
         return cmd;

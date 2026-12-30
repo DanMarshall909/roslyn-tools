@@ -29,6 +29,7 @@ internal sealed class Server(ToolRegistry toolRegistry, Stream input, Stream out
                 Name = "roslyn-tools-mcp",
                 Version = "1.0.0"
             },
+            ServerInstructions = McpServerInstructions.Text,
             Handlers = new McpServerHandlers
             {
                 ListToolsHandler = (request, _) =>

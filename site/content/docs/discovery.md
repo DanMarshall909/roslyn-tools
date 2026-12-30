@@ -29,6 +29,14 @@ rt prime
 
 MCP clients invoke `prime` with an empty object and receive the same structured primer. It is intended for coding agents that need the product's operating rules without loading the complete human-formatted reference.
 
+The primer serves both hosts. `hotCommands` holds `rt` commands for a CLI session. `mcpTools` names the MCP tools to start with, and `mcpNote` gives the rules for calling them. Each tool's input schema gives its arguments.
+
+An MCP client also receives short `instructions` when it connects, before it reads any tool schema:
+
+- Pass `solution` as an absolute `.sln` or `.slnx` path.
+- Find a symbol with `search_symbols`, then inspect it by its fully qualified name.
+- A tool that changes code only previews until told to apply. For most tools that is the dry-run parameter set to false; a few also need an `apply` or `reviewed` parameter.
+
 ## Browse the canonical catalogue
 
 Use `dump-help` when you need deterministic command metadata:

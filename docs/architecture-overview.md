@@ -213,6 +213,10 @@ The outer MCP host pages `tools/list` at 20 tools per response, placing `prime`
 and `suggest_command` first for bounded discovery. The cursor is checked against
 the current catalogue count. Installation doctor follows every page and checks
 each tool schema, while the application catalogue and ports stay host-neutral.
+The handshake returns `instructions` with the calling rules common to every
+tool; the shared primer gives the short form as `mcpNote` and names the tools
+to start with as `mcpTools`
+([ADR-0080](adr/0080-official-mcp-sdk-transport.md)).
 
 Architecture tests lock the production project graph: Core has no project
 reference; Hosting depends only on Core; MCP and DaemonHost depend only on Core

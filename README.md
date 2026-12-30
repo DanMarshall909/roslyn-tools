@@ -101,6 +101,10 @@ MCP clients invoke `prime` with `{}` and `suggest_command` with
 `{"query":"find callers of a method","top":3}`. Both work before workspace
 selection or repository trust. Use the selected command's help or MCP input
 schema for its actual arguments and apply controls.
+The MCP handshake returns short `instructions` with the rules that hold for
+every tool: an absolute `solution`, symbol lookup before inspection, and
+preview before apply. `prime` gives the short form in `mcpNote` and names the
+tools to start with in `mcpTools`.
 Raw `tools/list` responses contain at most 20 tools. `prime` and
 `suggest_command` appear on the first page; follow `nextCursor` to inspect the
 complete catalogue and its schemas.
