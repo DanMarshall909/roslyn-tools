@@ -32,7 +32,8 @@ The content of a file is still read when a project could use it:
 - every binary in a folder that a reached project builds into, such as `artifacts`.
 
 A reached build file can name a path that is known only to MSBuild, because it holds a property or a
-wildcard. Such a path counts for everything that it could mean: the files in the folder it starts in,
+wildcard, or is relative in a shared build file.
+Such a path counts for everything that it could mean: the files in the folder it starts in,
 and those with the name it ends in. A name with wildcards counts for the files that it matches. A
 property value or a later `..` can lead out of the starting folder, so that folder alone is not enough
 then. When neither the folder nor the name settles it, every binary is read. Folders that a build file
