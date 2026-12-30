@@ -118,6 +118,7 @@ public class NuGetAuditWarnings
     [InlineData("<MSBuildWarningsAsErrors>NU1901, NU1903</MSBuildWarningsAsErrors>", false)]
     [InlineData("<TreatWarningsAsErrors>true</TreatWarningsAsErrors>", false)]
     [InlineData("<MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>", false)]
+    [InlineData("<TreatWarningsAsErrors>true</TreatWarningsAsErrors><WarningsNotAsErrors>NU1603</WarningsNotAsErrors>", false)]
     [InlineData("<TreatWarningsAsErrors>true</TreatWarningsAsErrors><WarningsNotAsErrors>NU1903</WarningsNotAsErrors>", true)]
     [InlineData("<WarningsAsErrors>$(WarningsAsErrors);NU1904</WarningsAsErrors>", true)]
     public async Task a_warning_that_the_project_makes_an_error_is_partial(string properties, bool complete)
