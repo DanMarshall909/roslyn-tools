@@ -71,6 +71,12 @@ internal sealed class ReplaceWithConstantOperation
                     cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
 
+                var auditWarnings = WorkspaceDiagnosticRegistry.GetAuditWarnings(workspace)
+                    .Select(warning => new MutationDiagnostic(
+                        MutationDiagnosticSeverity.Warning,
+                        warning.Message,
+                        warning.Id,
+                        new Dictionary<string, string> { ["projectPath"] = warning.ProjectPath! }));
                 var loadFailures = await LoadFailuresAsync(workspace, solution, cancellationToken);
                 if (!request.DryRun && !string.Equals(request.Reviewed, prepared.ReviewToken, StringComparison.OrdinalIgnoreCase))
                 {
@@ -103,14 +109,18 @@ internal sealed class ReplaceWithConstantOperation
                             value,
                             [new MutationDiagnostic(
                                 MutationDiagnosticSeverity.Information,
-                                $"No literal to replace with {prepared.Constant}.")]));
+                                $"No literal to replace with {prepared.Constant}."), .. auditWarnings]));
                 }
 
                 var changes = new PreparedChangeSet(solution, prepared.Solution);
                 var execution = request.DryRun
                     ? _executor.Preview(value, changes)
                     : await _executor.ApplyAsync(value, changes, cancellationToken: cancellationToken);
-                return Result<MutationExecutionResult<ReplaceWithConstantResult>, RtError>.Ok(execution);
+                return Result<MutationExecutionResult<ReplaceWithConstantResult>, RtError>.Ok(new(
+                    execution.Status,
+                    execution.Value,
+                    execution.AffectedPaths,
+                    [.. execution.Diagnostics, .. auditWarnings]));
             }
             catch (InvalidOperationException exception)
             {

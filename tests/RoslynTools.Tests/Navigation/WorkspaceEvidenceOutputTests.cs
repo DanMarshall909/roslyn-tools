@@ -128,6 +128,53 @@ public sealed class WorkspaceEvidenceOutputTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void find_unused_shows_every_vulnerable_package_when_other_warnings_are_hidden(bool full)
+    {
+        var previousFullEvidence = RtContext.FullWorkspaceEvidence;
+        var previousShowWarnings = RtContext.ShowWorkspaceWarnings;
+        try
+        {
+            RtContext.FullWorkspaceEvidence = full;
+            RtContext.ShowWorkspaceWarnings = false;
+            var envelope = LargePartialEnvelope(new FindUnusedAnalysisResult([]));
+            const int moreGroupsThanAreShown = 30;
+            var warnings = Enumerable.Range(0, moreGroupsThanAreShown)
+                .SelectMany(index => Enumerable.Repeat(Warning($"CS{index:D4}", "Ordinary.", "compiler"), 2));
+            envelope = envelope with
+            {
+                Diagnostics = [.. warnings,
+                    Warning("NU1903", "Package A.", "nuget-audit", "/repo/One.csproj"),
+                    Warning("NU1903", "Package A.", "nuget-audit", "/repo/Two.csproj"),
+                    Warning("NU1903", "Package B.", "nuget-audit", "/repo/One.csproj")]
+            };
+
+            var shown = new FindUnusedEnvelopeResult(envelope).Diagnostics;
+
+            string[] expected = full
+                ? ["A. [/repo/One.csproj]", "A. [/repo/Two.csproj]", "B. [/repo/One.csproj]"]
+                : ["A. [/repo/One.csproj; /repo/Two.csproj]", "B. [/repo/One.csproj]"];
+            shown.Split(Environment.NewLine).ShouldBe(expected.Select(line => $"Warning NU1903: Package {line}"));
+        }
+        finally
+        {
+            RtContext.FullWorkspaceEvidence = previousFullEvidence;
+            RtContext.ShowWorkspaceWarnings = previousShowWarnings;
+        }
+
+        static RtStructuredDiagnostic Warning(
+            string code, string message, string origin, string project = "/repo/Project.csproj") => new(
+            code, "Warning", message,
+            new Dictionary<string, string>
+            {
+                ["origin"] = origin,
+                ["completenessImpact"] = "None",
+                ["projectPath"] = project
+            });
+    }
+
     [Fact]
     public void blocked_and_unknown_inputs_survive_sample_pressure()
     {

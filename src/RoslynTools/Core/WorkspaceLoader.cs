@@ -357,6 +357,8 @@ internal sealed class WorkspaceLoader
             WorkspaceAcquisitionRegistry.RefineDeclaration(workspace, seed.Manifest, discovery.Manifest, provenance);
             foreach (var diagnostic in discovery.Diagnostics.Except(seed.Diagnostics))
                 WorkspaceDiagnosticRegistry.Record(workspace, diagnostic);
+            if (discovery.PackageBuildFiles is { } packageBuildFiles)
+                WorkspaceDiagnosticRegistry.UseAudit(workspace, packageBuildFiles.Audit);
             if (AfterDiscoveryOverride.Value is { } afterDiscovery)
                 await afterDiscovery();
         }
