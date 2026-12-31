@@ -22,6 +22,15 @@ internal sealed class PackageBuildFiles
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
+    // MSBuild imports every file in folders of these names, so a machine can add its own beside the SDK's.
+    private static readonly string[] ExtensionFolders = ["ImportBefore", "ImportAfter"];
+
+    private static readonly string[] ShippedExtensions =
+    [
+        "Microsoft.NET.Build.Extensions.targets", "Microsoft.TestPlatform.CrossTargeting.targets",
+        "Microsoft.TestPlatform.ImportAfter.targets"
+    ];
+
     private static readonly string[] BuildFolders = ["build", "buildMultiTargeting", "buildTransitive"];
 
     private readonly HashSet<string> _packageDirectories = new(PathComparer);
@@ -309,6 +318,16 @@ internal sealed class PackageBuildFiles
     // Taken from the toolset, because a project can assign the properties that name the SDK.
     private static string FindToolsPath(Project evaluated) => Path.TrimEndingDirectorySeparator(
         Path.GetFullPath(evaluated.ProjectCollection.GetToolset(evaluated.ToolsVersion).ToolsPath));
+
+    /// <summary>False for a file that was added to a folder of the SDK that MSBuild imports as a whole.</summary>
+    internal static bool IsShippedWithSdk(string path) =>
+        Path.GetFileName(Path.GetDirectoryName(path)) is not { } folder
+        || !ExtensionFolders.Contains(folder, StringComparer.OrdinalIgnoreCase)
+        || ShippedExtensions.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Gives a path the separators of this system. Build files may use a backslash on every system.</summary>
+    internal static string WithSystemSeparators(string path) =>
+        OperatingSystem.IsWindows() ? path : path.Replace('\\', Path.DirectorySeparatorChar);
 
     internal static bool IsWithin(string path, string directory)
     {

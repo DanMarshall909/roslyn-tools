@@ -58,6 +58,15 @@ use a task that another file registered. Any other target must be one of these:
   `Exists` must be known from the evaluation, and is then recorded;
 - it is one of the shipped steps in `ShippedLoadSteps`, compared as a whole.
 
+A target of the first kind may not set a property, or add an item, that a step of the SDK then uses. The
+SDK could look for files with it that nothing records. Items that only become files of the loaded solution,
+such as `Compile` and `Analyzer`, are allowed, because the fingerprint covers those files. What a target
+includes or removes may not come from metadata or from a property that a target sets, because either can
+hold a wildcard. A property that names an item list counts as unknown until the targets run.
+
+A file that a machine adds to the SDK's own `ImportBefore` and `ImportAfter` folders is not a step of the
+SDK.
+
 Anything else is a **doubt**, and the workspace is loaded for each request as before. So are strong-name
 keys, rulesets, custom assembly search paths, COM references, a `.NETFramework` reference without a hint
 path, and a reference that gives another project its own properties.
@@ -81,6 +90,7 @@ a slow second request can be explained.
   means adding the step and a test.
 - When only the loaded solution shows a project outside the worktree, the first load is not evaluated.
   The second is, and the third request reuses it. The log says so.
+- A file that cannot be read, or an evaluation that fails, is a doubt. It never fails the request.
 - Projects are evaluated side by side, each in its own MSBuild collection, and joined in a fixed order.
 
 ## Alternatives considered

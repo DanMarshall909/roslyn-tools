@@ -25,6 +25,10 @@ internal sealed partial class LoadTargets
     private static readonly HashSet<string> TargetAttributes = Names(
         "Name", "Condition", "BeforeTargets", "AfterTargets", "DependsOnTargets", "Label", "Returns");
 
+    // A load turns these into files of its own, and the fingerprint of a loaded solution covers those.
+    private static readonly HashSet<string> LoadedFileItems = Names(
+        "AdditionalFiles", "Analyzer", "Compile", "EditorConfigFiles", "FileWrites");
+
     private static readonly HashSet<string> ItemSelections = Names("Include", "Exclude", "Remove");
 
     // These work out their result from their parameters and, for the first, from a file that is recorded.
@@ -57,7 +61,7 @@ internal sealed partial class LoadTargets
     private readonly Action<string> _recordFile;
     private readonly Lazy<ProjectInstance> _instance;
     private readonly HashSet<string> _assigned = Names();
-    private readonly HashSet<string> _assignedBySdk = Names();
+    private readonly HashSet<string> _usedBySdk = Names();
     private readonly Dictionary<string, XDocument> _documents = new(StringComparer.OrdinalIgnoreCase);
 
     private LoadTargets(Project evaluated, Func<string, bool> isSdkFile, Action<string> recordFile)
@@ -103,18 +107,40 @@ internal sealed partial class LoadTargets
             foreach (var target in reached)
             {
                 if (_isSdkFile(target.FullPath))
-                    _assignedBySdk.UnionWith(AssignedProperties(target));
+                    ObserveUse(target);
                 scheduleProperties.UnionWith(PropertyNames(target.DependsOnTargets));
                 scheduleProperties.UnionWith(target.Tasks.Where(IsCallTarget).SelectMany(CalledTargetProperties));
             }
 
             // What a target runs next must be known from the evaluation.
-            doubt ??= reached.Where(target => AssignedProperties(target).Any(scheduleProperties.Contains))
+            doubt ??= reached.Where(target => AssignedProperties(target).Any(scheduleProperties.Contains)
+                                              || HasItems(target.DependsOnTargets)
+                                              || HasItemsInProperties(target.DependsOnTargets))
                 .Select(Describe)
                 .FirstOrDefault();
             return reached;
         }
     }
+
+    // The properties and items an SDK step works with, and the items that those properties name in turn.
+    private void ObserveUse(ProjectTargetInstance target)
+    {
+        foreach (var text in Texts(target))
+        {
+            foreach (var property in PropertyNames(text))
+            {
+                if (_usedBySdk.Add(PropertyKey(property)))
+                    _usedBySdk.UnionWith(ItemNames(_evaluated.GetPropertyValue(property)).Select(ItemKey));
+            }
+
+            _usedBySdk.UnionWith(ItemNames(text).Select(ItemKey));
+        }
+    }
+
+    // An SDK step may look for files with a value that only a target sets, so nothing would record them.
+    private bool FeedsSdk(ProjectTargetInstance target) =>
+        AssignedProperties(target).Any(name => _usedBySdk.Contains(PropertyKey(name)))
+        || AssignedItems(target).Any(name => !LoadedFileItems.Contains(name) && _usedBySdk.Contains(ItemKey(name)));
 
     // Every target that a load can run. A target whose condition is false still starts the targets before
     // and after it, but not the ones it depends on.
@@ -198,7 +224,8 @@ internal sealed partial class LoadTargets
     {
         var file = registration.ContainingProject.FullPath;
         var path = ExpandIn(file, registration.AssemblyFile);
-        return path.Length == 0 || _isSdkFile(Path.GetFullPath(path, Path.GetDirectoryName(file)!));
+        return path.Length == 0 || _isSdkFile(Path.GetFullPath(
+            PackageBuildFiles.WithSystemSeparators(path), Path.GetDirectoryName(file)!));
     }
 
     private bool IsRepeatable(ProjectTargetInstance target)
@@ -208,8 +235,9 @@ internal sealed partial class LoadTargets
         if (ShippedLoadSteps.Find(element) is { } step)
             return IsUndisturbed(step, element, target);
 
-        return element.Attributes().All(attribute => attribute.IsNamespaceDeclaration
-                                                     || TargetAttributes.Contains(attribute.Name.LocalName))
+        return !FeedsSdk(target)
+               && element.Attributes().All(attribute => attribute.IsNamespaceDeclaration
+                                                        || TargetAttributes.Contains(attribute.Name.LocalName))
                && IsPureCondition(element, target)
                && element.Elements().All(child => IsRepeatableStep(child, target));
     }
@@ -223,7 +251,7 @@ internal sealed partial class LoadTargets
             return false;
         var package = step.PackageName(element);
         if (step.PlainNames.Select(name => ShippedLoadStep.NameFor(package, name))
-            .Any(name => _evaluated.GetPropertyValue(name).IndexOfAny(['/', '\\', '*', '?']) >= 0
+            .Any(name => _evaluated.GetPropertyValue(name).IndexOfAny(['/', '\\', '*', '?', '@', '%']) >= 0
                          || IsAssignedElsewhere(name, target)))
             return false;
         if (step.UnsetNames.Select(name => ShippedLoadStep.NameFor(package, name))
@@ -236,7 +264,8 @@ internal sealed partial class LoadTargets
         if (step.TaskAssembly is not { } assembly)
             return true;
 
-        var path = Path.GetFullPath(ExpandIn(target.FullPath, assembly), folder);
+        var path = Path.GetFullPath(
+            PackageBuildFiles.WithSystemSeparators(ExpandIn(target.FullPath, assembly)), folder);
         _recordFile(path);
         return _evaluated.Imports.Select(import => import.ImportedProject).Append(_evaluated.Xml)
             .SelectMany(file => file.UsingTasks)
@@ -283,10 +312,14 @@ internal sealed partial class LoadTargets
         IsPureCondition(item, target)
         && Parameters(item).All(attribute => IsPureValue(attribute.Value)
                                              && (!ItemSelections.Contains(attribute.Name.LocalName)
-                                                 || !PropertyNames(attribute.Value).Any(_assignedBySdk.Contains)))
+                                                 || IsPlainSelection(attribute.Value)))
         && item.Elements().All(metadata => IsPureCondition(metadata, target)
                                            && !metadata.HasElements
                                            && IsPureValue(metadata.Value));
+
+    // Metadata, and a property that a target sets, can hold a wildcard that the evaluation does not show.
+    private bool IsPlainSelection(string text) =>
+        !text.Contains("%(", StringComparison.Ordinal) && !PropertyNames(text).Any(_assigned.Contains);
 
     // A condition may ask whether a file exists, when the evaluation tells which file that is.
     private bool IsPureCondition(XElement element, ProjectTargetInstance target)
@@ -297,7 +330,8 @@ internal sealed partial class LoadTargets
         var files = ExistsRegex().Matches(condition.Value);
         return files.All(match => TryRecord(match.Groups["path"].Value, target))
                && files.Count == AnyExistsRegex().Count(condition.Value)
-               && IsPureText(condition.Value);
+               && IsPureText(condition.Value)
+               && !HasItemsInProperties(condition.Value);
     }
 
     private bool TryRecord(string path, ProjectTargetInstance target)
@@ -306,7 +340,7 @@ internal sealed partial class LoadTargets
         if (!IsKnownFromEvaluation(ownPath) || !IsPureText(ownPath))
             return false;
         foreach (var file in _evaluated.ExpandString(ownPath).Split(';', StringSplitOptions.RemoveEmptyEntries))
-            _recordFile(Path.GetFullPath(file.Trim(), _evaluated.DirectoryPath));
+            _recordFile(Path.GetFullPath(PackageBuildFiles.WithSystemSeparators(file.Trim()), _evaluated.DirectoryPath));
         return true;
     }
 
@@ -315,6 +349,7 @@ internal sealed partial class LoadTargets
         IsPureText(text)
         && !HasWildcard(text)
         && !AnyExistsRegex().IsMatch(text)
+        && !HasItemsInProperties(text)
         && !PropertyNames(text).Any(name => HasWildcard(_evaluated.GetPropertyValue(name)));
 
     /// <summary>True when a text uses nothing but values, and functions that only work with their arguments.</summary>
@@ -343,10 +378,18 @@ internal sealed partial class LoadTargets
     }
 
     private bool IsKnownFromEvaluation(string text) =>
-        !text.Contains("@(", StringComparison.Ordinal)
-        && !text.Contains("%(", StringComparison.Ordinal)
+        !HasItems(text)
+        && !HasItemsInProperties(text)
         && !PropertyNames(text).Any(name => _assigned.Contains(name)
+                                            || Same(name, "MSBuildLastTaskResult")
                                             || name.StartsWith("MSBuildThisFile", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasItems(string text) =>
+        text.Contains("@(", StringComparison.Ordinal) || text.Contains("%(", StringComparison.Ordinal);
+
+    // A property can hold the name of an item list, and only a target that runs reads that list.
+    private bool HasItemsInProperties(string text) =>
+        PropertyNames(text).Any(name => HasItems(_evaluated.GetPropertyValue(name)));
 
     private XElement? FindElement(ProjectTargetInstance target)
     {
@@ -385,6 +428,38 @@ internal sealed partial class LoadTargets
             .OfType<ProjectTaskOutputPropertyInstance>()
             .Select(output => output.PropertyName));
 
+    // An item without anything to include or remove changes the metadata of the items that are there.
+    private static IEnumerable<string> AssignedItems(ProjectTargetInstance target) => target.Children
+        .OfType<ProjectItemGroupTaskInstance>()
+        .SelectMany(group => group.Items)
+        .Where(item => item.Remove.Length == 0)
+        .Select(item => item.ItemType)
+        .Concat(target.Tasks.SelectMany(task => task.Outputs)
+            .OfType<ProjectTaskOutputItemInstance>()
+            .Select(output => output.ItemType));
+
+    private static IEnumerable<string> Texts(ProjectTargetInstance target) =>
+        target.Children.SelectMany(child => child switch
+        {
+            ProjectTaskInstance task => task.Parameters.Values.Append(task.Condition),
+            ProjectPropertyGroupTaskInstance group => group.Properties
+                .SelectMany(property => new[] { property.Value, property.Condition })
+                .Append(group.Condition),
+            ProjectItemGroupTaskInstance group => group.Items
+                .SelectMany(item => item.Metadata
+                    .SelectMany(metadata => new[] { metadata.Value, metadata.Condition })
+                    .Concat([item.Include, item.Exclude, item.Remove, item.Condition]))
+                .Append(group.Condition),
+            _ => []
+        }).Concat([target.Condition, target.Inputs, target.Outputs]);
+
+    private static string PropertyKey(string name) => $"$({name})";
+
+    private static string ItemKey(string name) => $"@({name})";
+
+    private static IEnumerable<string> ItemNames(string text) => ItemReferenceRegex().Matches(text)
+        .Select(match => match.Groups["name"].Value);
+
     private static bool IsCallTarget(ProjectTaskInstance task) => Same(task.Name, "CallTarget");
 
     private static string TargetsOf(ProjectTaskInstance task) =>
@@ -420,6 +495,10 @@ internal sealed partial class LoadTargets
 
     [GeneratedRegex(@"\$\(\s*(?<name>\w+)")]
     private static partial Regex PropertyReferenceRegex();
+
+    // An item list, or the metadata of one item type.
+    [GeneratedRegex(@"@\(\s*(?<name>[\w-]+)|%\(\s*(?<name>[\w-]+)\s*\.")]
+    private static partial Regex ItemReferenceRegex();
 
     [GeneratedRegex(@"\[\s*(?<type>[\w.]+)\s*\]\s*::\s*(?<member>\w+)")]
     private static partial Regex StaticMemberRegex();

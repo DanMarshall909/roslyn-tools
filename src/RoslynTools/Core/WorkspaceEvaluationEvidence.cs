@@ -52,8 +52,19 @@ internal sealed class WorkspaceEvaluationEvidence : IWorkspaceEvaluationEvidence
 
     private static readonly string[] AssemblyExtensions = [".dll", ".exe", ".winmd"];
 
-    Task<WorkspaceEvaluation> IWorkspaceEvaluationEvidence.CollectAsync(
-        string solutionPath, CancellationToken cancellationToken) => CollectAsync(solutionPath, cancellationToken);
+    async Task<WorkspaceEvaluation> IWorkspaceEvaluationEvidence.CollectAsync(
+        string solutionPath, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await CollectAsync(solutionPath, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Without evidence the solution is loaded again. That load reports a fault that matters.
+            return new WorkspaceEvaluation(null, $"the evaluation failed: {exception.GetBaseException().Message}");
+        }
+    }
 
     /// <summary>Evaluates the workspace now. Collect it before and after a load to know what the load saw.</summary>
     /// <param name="solutionPath">The solution that a load would open.</param>
@@ -196,6 +207,7 @@ internal sealed class WorkspaceEvaluationEvidence : IWorkspaceEvaluationEvidence
                 ? known
                 : sdkFiles[file] = !PathComparer.Equals(file, project.FullPath)
                                    && PackageBuildFiles.IsWithin(Path.GetFullPath(file), sdkRoot)
+                                   && PackageBuildFiles.IsShippedWithSdk(file)
                                    && !IsInPackage(file);
 
             ObserveRestore(project);
@@ -448,7 +460,7 @@ internal sealed class WorkspaceEvaluationEvidence : IWorkspaceEvaluationEvidence
         {
             if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
                 return null;
-            return Path.GetFullPath(path.Trim(), directory);
+            return Path.GetFullPath(PackageBuildFiles.WithSystemSeparators(path.Trim()), directory);
         }
 
         private static string[] Split(string values) =>

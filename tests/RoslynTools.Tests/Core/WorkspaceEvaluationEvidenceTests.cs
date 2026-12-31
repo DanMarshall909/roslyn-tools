@@ -165,6 +165,14 @@ public sealed class WorkspaceEvaluationEvidenceTests
     [InlineData("<PropertyGroup><P>a.txt</P><Q Condition=\"Exists('$(P)')\">1</Q></PropertyGroup>")]
     [InlineData("<CallTarget Targets=\"Other\" />")]
     [InlineData("<UnknownTask />")]
+    [InlineData("<PropertyGroup><AssemblySearchPaths>vendor;$(AssemblySearchPaths)</AssemblySearchPaths></PropertyGroup>")]
+    [InlineData("<PropertyGroup><ProjectAssetsFile>other.json</ProjectAssetsFile></PropertyGroup>")]
+    [InlineData("<ItemGroup><Reference Include=\"Vendor.Api\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><Reference><HintPath>other.dll</HintPath></Reference></ItemGroup>")]
+    [InlineData("<ItemGroup><ProjectReference Include=\"Other.csproj\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><AdditionalFiles Include=\"%(Source.Pattern)\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><AdditionalFiles Include=\"@(Source->'%(Pattern)')\" /></ItemGroup>")]
+    [InlineData("<PropertyGroup><P>%(Source.Pattern)</P></PropertyGroup><ItemGroup><AdditionalFiles Include=\"$(P)\" /></ItemGroup>")]
     public async Task a_step_that_can_use_anything_else_is_a_doubt(string body)
     {
         using var project = await RestoredPackageProject.CreateAsync(targets: Target(BeforeCompiler, body));
@@ -179,9 +187,10 @@ public sealed class WorkspaceEvaluationEvidenceTests
     [InlineData("BeforeTargets=\"CoreCompile\" Condition=\"'$(NeverSet)' == 'true' or '$(SetLater)' == 'true'\"", true)]
     [InlineData("AfterTargets=\"ResolveAssemblyReferences\"", true)]
     [InlineData("AfterTargets=\"$(Hook)\"", true)]
+    [InlineData("BeforeTargets=\"CoreCompile\" Condition=\"'$(Joined)' == 'on'\"", true)]
     public async Task only_a_step_that_a_load_can_run_counts(string schedule, bool isDoubt)
     {
-        var targets = "<Project><PropertyGroup><Hook>CoreCompile</Hook></PropertyGroup>"
+        var targets = "<Project><PropertyGroup><Hook>CoreCompile</Hook><Joined>@(Mode)</Joined></PropertyGroup>"
                       + "<Target Name=\"Setter\" BeforeTargets=\"CoreCompile\"><PropertyGroup><SetLater>true</SetLater></PropertyGroup></Target>"
                       + $"<Target Name=\"Step\" {schedule}><Exec Command=\"generate\" /></Target></Project>";
         using var project = await RestoredPackageProject.CreateAsync(targets: targets);
@@ -303,7 +312,7 @@ public sealed class WorkspaceEvaluationEvidenceTests
 
     [Theory]
     [InlineData("$(MSBuildThisFileDirectory)..\\tasks\\", "", false)]
-    [InlineData("C:\\elsewhere\\", "", true)]
+    [InlineData("$(MSBuildThisFileDirectory)..\\..\\elsewhere\\", "", true)]
     [InlineData("$(MSBuildThisFileDirectory)..\\tasks\\", "<UsingTask TaskName=\"TestingPlatformEntryPointTask\" AssemblyFile=\"mine.dll\" />", true)]
     public async Task a_shipped_entry_point_step_must_run_the_task_of_its_own_package(string folder, string projectXml, bool isDoubt)
     {
@@ -342,6 +351,32 @@ public sealed class WorkspaceEvaluationEvidenceTests
 
         after.Value.ShouldNotBeNull().ShouldNotBe(before.Value);
     }
+
+    [Fact]
+    public async Task a_step_that_depends_on_an_item_list_is_a_doubt()
+    {
+        const string targets = "<Project><Target Name=\"Step\" BeforeTargets=\"CoreCompile\" DependsOnTargets=\"@(Steps)\" /></Project>";
+        using var project = await RestoredPackageProject.CreateAsync(targets: targets);
+
+        (await CollectAsync(project)).Doubt.ShouldNotBeNull().ShouldContain("Step");
+    }
+
+    [Fact]
+    public async Task a_file_that_cannot_be_read_is_a_doubt_and_no_failure()
+    {
+        using var project = await RestoredPackageProject.CreateAsync();
+        var path = Path.Combine(project.ProjectDirectory, "locked.txt");
+        await using var locked = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+
+        (await CollectAsync(project)).Doubt.ShouldNotBeNull().ShouldContain("locked.txt");
+    }
+
+    [Theory]
+    [InlineData("Microsoft.Common.targets/ImportAfter/Corp.targets", false)]
+    [InlineData("Microsoft.Common.targets/ImportAfter/Microsoft.TestPlatform.ImportAfter.targets", true)]
+    [InlineData("Microsoft.Common.CurrentVersion.targets", true)]
+    public void a_hook_file_that_was_added_to_the_sdk_is_not_the_sdks_own(string file, bool isShipped) =>
+        PackageBuildFiles.IsShippedWithSdk(Path.Combine(Path.GetTempPath(), file)).ShouldBe(isShipped);
 
     private static Task<WorkspaceEvaluation> CollectAsync(RestoredPackageProject project) =>
         ((IWorkspaceEvaluationEvidence)new WorkspaceEvaluationEvidence())
