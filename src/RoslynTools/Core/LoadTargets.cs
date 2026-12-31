@@ -231,7 +231,8 @@ internal sealed partial class LoadTargets
 
     private bool IsRepeatable(ProjectTargetInstance target)
     {
-        if (FindElement(target) is not { } element)
+        // What these return goes straight to Roslyn or to a project that refers to this one.
+        if (Roots.Contains(target.Name) || FindElement(target) is not { } element)
             return false;
         if (ShippedLoadSteps.Find(element) is { } step)
             return IsUndisturbed(step, element, target);

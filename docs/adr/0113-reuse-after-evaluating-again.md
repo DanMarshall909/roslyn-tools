@@ -65,7 +65,10 @@ ignores a missing analyzer, and nothing would notice when it appears. What a tar
 includes or removes may not come from metadata or from a property that a target sets, because either can
 hold a wildcard. A property that names an item list counts as unknown until the targets run.
 
-A file that a machine adds to the SDK's own `ImportBefore` and `ImportAfter` folders is not part of the
+A target that replaces one of those that Roslyn and the SDK ask for is always a doubt.
+
+A file that a machine adds to the SDK's own `ImportBefore` and `ImportAfter` folders, or as
+`Custom.Before.*` or `Custom.After.*`, is not part of the
 SDK, and neither is a file it imports.
 
 Anything else is a **doubt**, and the workspace is loaded for each request as before. So are strong-name

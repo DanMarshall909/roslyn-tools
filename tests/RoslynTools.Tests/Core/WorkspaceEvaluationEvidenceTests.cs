@@ -363,6 +363,15 @@ public sealed class WorkspaceEvaluationEvidenceTests
     }
 
     [Fact]
+    public async Task a_replaced_target_that_a_load_asks_for_is_a_doubt()
+    {
+        const string replaced = "<Target Name=\"GetTargetPath\" Returns=\"@(Own)\"><ItemGroup><Own Include=\"Extra.dll\" /></ItemGroup></Target>";
+        using var project = await RestoredPackageProject.CreateAsync(targets: $"<Project>{replaced}</Project>");
+
+        (await CollectAsync(project)).Doubt.ShouldNotBeNull().ShouldContain("GetTargetPath");
+    }
+
+    [Fact]
     public async Task a_step_that_depends_on_an_item_list_is_a_doubt()
     {
         const string targets = "<Project><Target Name=\"Step\" BeforeTargets=\"CoreCompile\" DependsOnTargets=\"@(Steps)\" /></Project>";
@@ -384,6 +393,8 @@ public sealed class WorkspaceEvaluationEvidenceTests
     [Theory]
     [InlineData("Microsoft.Common.targets/ImportAfter/Corp.targets", false)]
     [InlineData("Microsoft.Common.targets/ImportAfter/Microsoft.TestPlatform.ImportAfter.targets", true)]
+    [InlineData("v17.0/Custom.After.Microsoft.Common.targets", false)]
+    [InlineData("v17.0/Custom.Before.Microsoft.CSharp.targets", false)]
     [InlineData("Microsoft.Common.CurrentVersion.targets", true)]
     public void a_hook_file_that_was_added_to_the_sdk_is_not_the_sdks_own(string file, bool isShipped) =>
         PackageBuildFiles.IsShippedWithSdk(Path.Combine(Path.GetTempPath(), file)).ShouldBe(isShipped);
