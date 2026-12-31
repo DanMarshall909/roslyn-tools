@@ -64,10 +64,31 @@ public sealed class WorkspaceCompletenessTests
         var (workspace, solution) = builder.Build();
         using (workspace)
         {
-            var first = CompilerErrors(await WorkspaceCompleteness.AssessSemanticAsync(solution, default));
-            var second = CompilerErrors(await WorkspaceCompleteness.AssessSemanticAsync(solution, default));
+            var first = await WorkspaceCompleteness.AssessSemanticAsync(solution, default);
+            var second = await WorkspaceCompleteness.AssessSemanticAsync(solution, default);
 
-            second.ShouldHaveSingleItem().ShouldBeSameAs(first.ShouldHaveSingleItem());
+            CompilerErrors(second).ShouldHaveSingleItem()
+                .ShouldBeSameAs(CompilerErrors(first).ShouldHaveSingleItem());
+            second.State.ShouldBe(first.State);
+            second.FailedProjects.ShouldHaveSingleItem().ShouldBe(first.FailedProjects.ShouldHaveSingleItem());
+            second.Diagnostics.ShouldBe(first.Diagnostics);
+        }
+    }
+
+    [Fact]
+    public async Task a_cancelled_query_leaves_the_errors_for_the_next_one()
+    {
+        using var builder = new AdhocProjectBuilder("Noisy");
+        builder.AddSource("Noisy.cs", ManyErrors(1));
+        var (workspace, solution) = builder.Build();
+        using (workspace)
+        {
+            using var cancelled = new CancellationTokenSource();
+            var assessment = WorkspaceCompleteness.AssessSemanticAsync(solution, cancelled.Token);
+            await cancelled.CancelAsync();
+            await Record.ExceptionAsync(() => assessment);
+
+            CompilerErrors(await WorkspaceCompleteness.AssessSemanticAsync(solution, default)).ShouldHaveSingleItem();
         }
     }
 
