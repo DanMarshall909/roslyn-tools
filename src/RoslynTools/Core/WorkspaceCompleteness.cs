@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -24,6 +25,9 @@ internal sealed record WorkspaceCompleteness(
     string CompilerVersion,
     string EvaluatorPolicy)
 {
+    // A project belongs to one snapshot of a solution and never changes, so neither do its compiler results.
+    private static readonly ConditionalWeakTable<Project, CompilerFindings> CompilerFindingsByProject = new();
+
     internal WorkspaceAcquisitionResult? Acquisition { get; init; }
     internal IReadOnlyList<WorkspaceAcquisitionDiagnostic> StructuredDiagnostics => Acquisition?.Diagnostics ?? [];
 
@@ -104,8 +108,7 @@ internal sealed record WorkspaceCompleteness(
                 }
             }
 
-            var compilation = await project.GetCompilationAsync(cancellationToken);
-            if (compilation is null)
+            if (await FindCompilerDiagnosticsAsync(project, identity, cancellationToken) is not { } findings)
             {
                 failedProjects.Add(identity);
                 observed.Add(new RtWorkspaceInput($"compilation:{project.Id}", "compilation", "Failed", true, identity));
@@ -117,18 +120,9 @@ internal sealed record WorkspaceCompleteness(
 
             usableProjects.Add(identity);
             observed.Add(new RtWorkspaceInput($"compilation:{project.Id}", "compilation", "Resolved", true, identity));
-            foreach (var diagnostic in compilation.GetDiagnostics(cancellationToken))
-            {
-                // These compiler warning IDs report analyzer/generator acquisition failures, not ordinary source warnings.
-                var degrades = diagnostic.Severity == DiagnosticSeverity.Error
-                    || diagnostic.Id is "CS8032" or "CS8784" or "CS8785" or "CS9057";
-                diagnostics.Add(new WorkspaceAcquisitionDiagnostic(diagnostic.Id, diagnostic.Severity,
-                    degrades ? CompletenessDiagnosticImpact.RequiredInputIncomplete : CompletenessDiagnosticImpact.None,
-                    "compiler", diagnostic.GetMessage(CultureInfo.InvariantCulture),
-                    $"compiler:{project.Id}:{diagnostic.Location.SourceTree?.FilePath}:{diagnostic.Location.SourceSpan.Start}", identity));
-                if (degrades)
-                    failedProjects.Add(identity);
-            }
+            diagnostics.AddRange(findings.Diagnostics);
+            if (findings.Diagnostics.Any(diagnostic => diagnostic.Impact != CompletenessDiagnosticImpact.None))
+                failedProjects.Add(identity);
         }
 
         var requested = manifest.Inputs.Where(input => input.Kind == SemanticInputKind.Project).ToArray();
@@ -255,6 +249,30 @@ internal sealed record WorkspaceCompleteness(
             Acquisition = acquisition
         };
     }
+
+    private static async Task<CompilerFindings?> FindCompilerDiagnosticsAsync(
+        Project project, string identity, CancellationToken cancellationToken)
+    {
+        if (CompilerFindingsByProject.TryGetValue(project, out var known))
+            return known;
+        if (await project.GetCompilationAsync(cancellationToken) is not { } compilation)
+            return null;
+
+        var findings = new CompilerFindings(compilation.GetDiagnostics(cancellationToken).Select(diagnostic =>
+        {
+            // These compiler warning IDs report analyzer/generator acquisition failures, not ordinary source warnings.
+            var degrades = diagnostic.Severity == DiagnosticSeverity.Error
+                || diagnostic.Id is "CS8032" or "CS8784" or "CS8785" or "CS9057";
+            return new WorkspaceAcquisitionDiagnostic(diagnostic.Id, diagnostic.Severity,
+                degrades ? CompletenessDiagnosticImpact.RequiredInputIncomplete : CompletenessDiagnosticImpact.None,
+                "compiler", diagnostic.GetMessage(CultureInfo.InvariantCulture),
+                $"compiler:{project.Id}:{diagnostic.Location.SourceTree?.FilePath}:{diagnostic.Location.SourceSpan.Start}", identity);
+        }).ToImmutableArray());
+        CompilerFindingsByProject.AddOrUpdate(project, findings);
+        return findings;
+    }
+
+    private sealed record CompilerFindings(ImmutableArray<WorkspaceAcquisitionDiagnostic> Diagnostics);
 
     internal static string ProjectIdentity(Project project)
         => project.FilePath is null ? $"roslyn-project:{project.Id.Id:D}" : Path.GetFullPath(project.FilePath);
