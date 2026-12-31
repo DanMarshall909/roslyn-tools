@@ -101,7 +101,15 @@ internal readonly record struct WorkspaceInputFingerprintResult(
     IReadOnlyList<string>? NonReusableBuildInputPaths = null,
     bool HasUnattributedReuseBlocker = false,
     IReadOnlySet<string>? OutputLayoutPaths = null,
-    WorkspaceInputStates? InputStates = null);
+    WorkspaceInputStates? InputStates = null,
+    string? EvaluationObstacle = null)
+{
+    /// <summary>
+    ///     Whether evaluating the projects again settles everything that the files alone leave open. When it
+    ///     does not, <see cref="EvaluationObstacle" /> says why.
+    /// </summary>
+    internal bool EvaluationCanDecide => EvaluationObstacle is null;
+}
 
 internal interface IWorkspaceEnvironmentIdentity
 {
@@ -142,6 +150,10 @@ internal sealed record WorkspaceCacheEvent(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ChangedInputCount { get; init; }
+
+    /// <summary>Why the next request will load the workspace again.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReuseDoubt { get; init; }
 }
 
 internal interface IWorkspaceCacheTelemetry
@@ -231,6 +243,9 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             "Microsoft.NET.Sdk.Worker"
         ],
         StringComparer.OrdinalIgnoreCase);
+
+    private const string UnreadableHooks = "the build files in the MSBuild extension folders could not be read";
+    private const string ChangedHooks = "the build files in the MSBuild extension folders changed since rt started";
 
     private static readonly string[] NonReusableEnvironmentOverrides =
     [
@@ -682,7 +697,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             discovery.NonReusableBuildInputPaths,
             discovery.HasUnattributedReuseBlocker,
             discovery.OutputLayoutPaths,
-            new WorkspaceInputStates(states));
+            new WorkspaceInputStates(states),
+            discovery.EvaluationObstacle);
     }
 
     private async Task<string> CaptureInputStateAsync(
@@ -761,13 +777,17 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         var hasUnprovenLoadedSigningInputs = await HasUnprovenLoadedSigningInputsAsync(
             solution,
             cancellationToken);
-        var reusable = solutionProjects.Reusable
-                       && gitInputs.Reusable
-                       && !hasUnprovenLoadedSigningInputs
-                       && !HasExistingProjectOutsideWorktree(identity, solution)
-                       && !HasAmbiguousEnvironmentProperties()
-                       && NonReusableEnvironmentOverrides.All(variable =>
-                           string.IsNullOrWhiteSpace(GetEnvironmentProperty(variable)));
+        // Evaluating the projects again does not settle these. It does settle every other reason below.
+        var overridingVariable = NonReusableEnvironmentOverrides.FirstOrDefault(variable =>
+            !string.IsNullOrWhiteSpace(GetEnvironmentProperty(variable)));
+        var evaluationObstacle =
+            !solutionProjects.Reusable ? "the projects that the solution lists are not all known"
+            : !gitInputs.Reusable ? "the Git state that a build uses is not fully known"
+            : hasUnprovenLoadedSigningInputs ? "a project is signed with a strong-name key"
+            : HasAmbiguousEnvironmentProperties() ? "an environment variable is set twice with different casing"
+            : overridingVariable is not null ? $"the environment variable {overridingVariable} is set"
+            : null;
+        var reusable = evaluationObstacle is null && !HasExistingProjectOutsideWorktree(identity, solution);
         foreach (var projectPath in projectPaths)
         {
             var implicitInputs = ReadImplicitRestoreInputs(projectPath);
@@ -798,10 +818,13 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                                                         environmentTargetFrameworks)
                                                     || AreDefinitelyModernTargetFrameworks(
                                                         environmentTargetFrameworks));
-        reusable &= AddDefaultMsBuildWildcardHookInputs(
+        var hasProvenHooks = AddDefaultMsBuildWildcardHookInputs(
             paths,
             opaqueBuildInputs,
-            canSkipLegacySdkExtensionImports);
+            canSkipLegacySdkExtensionImports,
+            out var hookObstacle);
+        evaluationObstacle ??= hookObstacle;
+        reusable &= hasProvenHooks;
         // Everything found so far applies to the whole workspace. Later reasons name a build file.
         var hasUnattributedReuseBlocker = !reusable;
 
@@ -868,7 +891,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 projectPaths,
                 paths.Where(IsBuildInput).ToArray(),
                 declaredBuildInputs),
-            gitInputs.GitConfigurationPaths);
+            gitInputs.GitConfigurationPaths,
+            evaluationObstacle);
     }
 
     /// <summary>
@@ -981,23 +1005,30 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         return false;
     }
 
+    /// <summary>
+    ///     Adds the build files that MSBuild imports for every project on this machine. What they contain can be
+    ///     settled by evaluating the projects. Which files they are cannot, and is then given as an obstacle.
+    /// </summary>
     private bool AddDefaultMsBuildWildcardHookInputs(
         HashSet<string> paths,
         HashSet<string> opaqueBuildInputs,
-        bool canSkipLegacySdkExtensionImports)
+        bool canSkipLegacySdkExtensionImports,
+        out string? obstacle)
     {
+        obstacle = "the MSBuild extension folders are not known";
         if (!TryGetMsBuildToolsVersion(out var toolsVersion))
             return false;
 
         if (!TryGetUserExtensionsPath(out var userExtensionsPath))
             return false;
 
+        obstacle = null;
         var reusable = true;
         if (!string.IsNullOrWhiteSpace(GetEnvironmentProperty("VSTestTargets"))
             || !string.IsNullOrWhiteSpace(
                 GetEnvironmentProperty("MicrosoftNETBuildExtensionsTargets")))
         {
-            reusable = false;
+            obstacle = "an environment variable chooses the build files of the MSBuild extension folders";
         }
 
         foreach (var hookDirectory in EnumerateMsBuildHookDirectories(
@@ -1021,17 +1052,29 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
 
         var systemExtensionsPath = GetSystemExtensionsPath();
         if (systemExtensionsPath is null)
-            return reusable && _systemHookBaseline.Reusable;
+        {
+            if (!_systemHookBaseline.Reusable)
+                obstacle = UnreadableHooks;
+            return reusable && obstacle is null;
+        }
+
         if (!TryNormalizeRoot(systemExtensionsPath, out var normalizedSystemRoot))
+        {
+            obstacle = UnreadableHooks;
             return false;
+        }
 
         var systemHookBaseline = GetSystemHookBaseline();
-        reusable &= systemHookBaseline.Reusable
-                    && PathComparer.Equals(systemHookBaseline.Root, normalizedSystemRoot)
-                    && string.Equals(
-                        systemHookBaseline.ToolsVersion,
-                        toolsVersion,
-                        StringComparison.OrdinalIgnoreCase);
+        if (!systemHookBaseline.Reusable
+            || !PathComparer.Equals(systemHookBaseline.Root, normalizedSystemRoot)
+            || !string.Equals(
+                systemHookBaseline.ToolsVersion,
+                toolsVersion,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            obstacle = UnreadableHooks;
+        }
+
         var currentSystemFiles = new HashSet<string>(PathComparer);
         foreach (var hookDirectory in EnumerateMsBuildHookDirectories(
                      normalizedSystemRoot,
@@ -1056,7 +1099,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 || !TryCaptureFileHash(baselineFile.Key, out var currentHash)
                 || !string.Equals(currentHash, baselineFile.Value, StringComparison.Ordinal))
             {
-                reusable = false;
+                obstacle = ChangedHooks;
             }
 
             if (File.Exists(baselineFile.Key))
@@ -1094,10 +1137,10 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         if (currentSystemFiles.Any(path =>
                 !systemHookBaseline.FileHashes.ContainsKey(path)))
         {
-            reusable = false;
+            obstacle = ChangedHooks;
         }
 
-        return reusable;
+        return reusable && obstacle is null;
 
         void EnqueueBuildInputs(SystemHookInputs dependencies)
         {
@@ -3654,7 +3697,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         bool HasUnattributedReuseBlocker = false,
         IReadOnlySet<string>? OutputLayoutPaths = null,
         IReadOnlySet<string>? UnusedBinaries = null,
-        IReadOnlySet<string>? GitConfigurationPaths = null);
+        IReadOnlySet<string>? GitConfigurationPaths = null,
+        string? EvaluationObstacle = null);
 
     private enum GitRepositoryInputState
     {
@@ -3959,6 +4003,7 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
     private readonly TimeProvider _timeProvider;
     private readonly int _capacity;
     private readonly SemaphoreSlim _retirementGate = new(1, 1);
+    private readonly IWorkspaceEvaluationEvidence? _evaluationEvidence;
     private long _accessSequence;
     private long _loadCount;
     private int _disposed;
@@ -3971,9 +4016,11 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
         IWorkspaceCacheTelemetry telemetry,
         int capacity = DefaultCapacity,
         ReadOnlyWorkspaceCacheTestHooks? testHooks = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IWorkspaceEvaluationEvidence? evaluationEvidence = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        _evaluationEvidence = evaluationEvidence;
         _loader = loader;
         _fingerprint = fingerprint;
         _telemetry = telemetry;
@@ -4102,29 +4149,18 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
                 }
 
                 var current = slot.Current;
-                WorkspaceInputFingerprintResult? currentFingerprint = null;
+                var isCurrent = false;
                 try
                 {
-                    if (current is { Reusable: true })
-                    {
-                        currentFingerprint = await _fingerprint.CaptureAsync(
-                            identity,
-                            current.Solution,
-                            cancellationToken);
-                    }
+                    isCurrent = current is not null
+                                && await IsCurrentAsync(current, identity, cancellationToken);
                 }
                 catch (Exception exception) when (exception is IOException
                                                    or UnauthorizedAccessException)
                 {
                 }
 
-                if (current is { Reusable: true }
-                    && currentFingerprint is
-                    {
-                        Reusable: true,
-                        SnapshotConsistent: true
-                    } captured
-                    && string.Equals(current.Fingerprint, captured.Value, StringComparison.Ordinal))
+                if (current is not null && isCurrent)
                 {
                     slot.LastAccess = Interlocked.Increment(ref _accessSequence);
                     Volatile.Write(ref slot.LastAccessTimestamp, _timeProvider.GetTimestamp());
@@ -4146,6 +4182,7 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
                         key,
                         identity,
                         beforeLoadFingerprint,
+                        mustEvaluate: current is { Reusable: false },
                         cancellationToken);
                     slot.Current = replacement;
                     slot.LastAccess = Interlocked.Increment(ref _accessSequence);
@@ -4156,7 +4193,10 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
                         current is null ? WorkspaceCacheEventKind.Load : WorkspaceCacheEventKind.Refresh,
                         key.IdentityHash,
                         replacement.SourceRevision,
-                        loadCount));
+                        loadCount)
+                    {
+                        ReuseDoubt = replacement.ReuseDoubt
+                    });
                     lease = replacement.Lease();
                 }
             }
@@ -4215,16 +4255,54 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
         }
     }
 
+    /// <summary>
+    ///     Checks that another load would give the entry's solution. The files alone can prove it for a simple
+    ///     workspace. For any other, the projects are evaluated again as well.
+    /// </summary>
+    private async Task<bool> IsCurrentAsync(
+        CacheEntry entry, TrustedWorkspaceIdentity identity, CancellationToken cancellationToken)
+    {
+        if (!entry.Reusable && entry.Evaluation is null)
+            return false;
+
+        var captured = await _fingerprint.CaptureAsync(identity, entry.Solution, cancellationToken);
+        if (!captured.SnapshotConsistent
+            || !string.Equals(entry.Fingerprint, captured.Value, StringComparison.Ordinal))
+            return false;
+        if (entry.Reusable)
+            return captured.Reusable;
+
+        // The files are checked again last, so that a change during the evaluation is not missed.
+        return captured.EvaluationCanDecide
+               && (await _evaluationEvidence!.CollectAsync(identity.SolutionPath, cancellationToken)).Value
+               == entry.Evaluation
+               && (await _fingerprint.CaptureAsync(identity, entry.Solution, cancellationToken)).Value
+               == entry.Fingerprint;
+    }
+
+    private async Task<WorkspaceEvaluation?> EvaluateAsync(
+        TrustedWorkspaceIdentity identity,
+        WorkspaceInputFingerprintResult fingerprint,
+        bool mustEvaluate,
+        CancellationToken cancellationToken) =>
+        _evaluationEvidence is null || (fingerprint.Reusable && !mustEvaluate) || !fingerprint.EvaluationCanDecide
+            ? null
+            : await _evaluationEvidence.CollectAsync(identity.SolutionPath, cancellationToken);
+
     private async Task<CacheEntry> LoadFreshEntryAsync(
         WorkspaceCacheKey key,
         TrustedWorkspaceIdentity identity,
         WorkspaceInputFingerprintResult beforeRepositoryFingerprint,
+        bool mustEvaluate,
         CancellationToken cancellationToken)
     {
         var lastFailure = "input stability could not be established";
         IReadOnlyList<string> changedInputs = [];
         for (var attempt = 0; attempt < 2; attempt++)
         {
+            // Only a loaded solution shows every project, so an earlier load can show the need as well.
+            var evaluationBefore = await EvaluateAsync(
+                identity, beforeRepositoryFingerprint, mustEvaluate, cancellationToken);
             var snapshot = await _loader.LoadOwnedWorkspaceAsync(
                 identity.SolutionPath,
                 cancellationToken);
@@ -4246,6 +4324,9 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
                         identity,
                         solution,
                         cancellationToken);
+                    var evaluationAfter = evaluationBefore?.Value is null
+                        ? evaluationBefore
+                        : await _evaluationEvidence!.CollectAsync(identity.SolutionPath, cancellationToken);
                     var finalRepositoryFingerprint = await _fingerprint.CaptureAsync(
                         identity,
                         solution: null,
@@ -4256,15 +4337,31 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
                             StringComparison.Ordinal)
                         && fullFingerprint.SnapshotConsistent)
                     {
+                        WorkspaceInputFingerprintResult[] fingerprints =
+                        [
+                            beforeRepositoryFingerprint, afterRepositoryFingerprint,
+                            fullFingerprint, finalRepositoryFingerprint
+                        ];
+                        var reusable = fingerprints.All(fingerprint => fingerprint.Reusable);
+                        var obstacle = fingerprints.Select(fingerprint => fingerprint.EvaluationObstacle)
+                            .FirstOrDefault(found => found is not null);
+                        var evaluationIsStable = evaluationAfter?.Value is not null
+                                                 && evaluationAfter.Value == evaluationBefore?.Value
+                                                 && obstacle is null;
                         return new CacheEntry(
                             owner,
                             solution,
                             sourceRevision,
                             fullFingerprint.Value,
-                            beforeRepositoryFingerprint.Reusable
-                            && afterRepositoryFingerprint.Reusable
-                            && fullFingerprint.Reusable
-                            && finalRepositoryFingerprint.Reusable,
+                            reusable,
+                            evaluationIsStable ? evaluationAfter!.Value : null,
+                            reusable || evaluationIsStable
+                                ? null
+                                : evaluationAfter?.Doubt
+                                  ?? obstacle
+                                  ?? (evaluationAfter is null
+                                      ? "only the loaded solution showed that its projects must be evaluated"
+                                      : "the projects or the files they use changed while the solution was loading"),
                             () => _telemetry.Record(new WorkspaceCacheEvent(
                                 WorkspaceCacheEventKind.Dispose,
                                 key.IdentityHash,
@@ -4425,6 +4522,8 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
         string sourceRevision,
         string fingerprint,
         bool reusable,
+        string? evaluation,
+        string? reuseDoubt,
         Action onDisposed)
     {
         private readonly object _sync = new();
@@ -4435,7 +4534,13 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
         internal Solution Solution { get; } = solution;
         internal string SourceRevision { get; } = sourceRevision;
         internal string Fingerprint { get; } = fingerprint;
+        /// <summary>True when unchanged files alone prove that another load would give this solution.</summary>
         internal bool Reusable { get; } = reusable;
+
+        /// <summary>What the projects evaluated to, when that and unchanged files prove it.</summary>
+        internal string? Evaluation { get; } = evaluation;
+
+        internal string? ReuseDoubt { get; } = reuseDoubt;
 
         internal ReadOnlyWorkspaceLease Lease()
         {

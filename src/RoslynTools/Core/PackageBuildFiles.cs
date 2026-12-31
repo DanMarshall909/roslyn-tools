@@ -22,6 +22,18 @@ internal sealed class PackageBuildFiles
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
+    // MSBuild imports every file in folders of these names, so a machine can add its own beside the SDK's.
+    private static readonly string[] ExtensionFolders = ["ImportBefore", "ImportAfter"];
+
+    // MSBuild also imports files with these names when they exist. The SDK has none.
+    private static readonly string[] CustomFilePrefixes = ["Custom.Before.", "Custom.After."];
+
+    private static readonly string[] ShippedExtensions =
+    [
+        "Microsoft.NET.Build.Extensions.targets", "Microsoft.TestPlatform.CrossTargeting.targets",
+        "Microsoft.TestPlatform.ImportAfter.targets"
+    ];
+
     private static readonly string[] BuildFolders = ["build", "buildMultiTargeting", "buildTransitive"];
 
     private readonly HashSet<string> _packageDirectories = new(PathComparer);
@@ -295,7 +307,7 @@ internal sealed class PackageBuildFiles
         }
     }
 
-    private static string FindSdkRoot(Project evaluated)
+    internal static string FindSdkRoot(Project evaluated)
     {
         var toolsPath = FindToolsPath(evaluated);
         var sdkFolder = Path.GetDirectoryName(toolsPath);
@@ -310,7 +322,35 @@ internal sealed class PackageBuildFiles
     private static string FindToolsPath(Project evaluated) => Path.TrimEndingDirectorySeparator(
         Path.GetFullPath(evaluated.ProjectCollection.GetToolset(evaluated.ToolsVersion).ToolsPath));
 
-    private static bool IsWithin(string path, string directory)
+    /// <summary>False for a file that was added to a folder of the SDK that MSBuild imports as a whole.</summary>
+    internal static bool IsShippedWithSdk(string path) =>
+        !CustomFilePrefixes.Any(prefix => Path.GetFileName(path).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        && (Path.GetFileName(Path.GetDirectoryName(path)) is not { } folder
+            || !ExtensionFolders.Contains(folder, StringComparer.OrdinalIgnoreCase)
+            || ShippedExtensions.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>Finds the files that were added to the SDK's extension folders, and what those files import.</summary>
+    internal static HashSet<string> FindAddedToSdk(IEnumerable<(string Importer, string Imported)> imports)
+    {
+        var importsOf = imports.ToLookup(import => import.Importer, import => import.Imported, PathComparer);
+        var pending = new Queue<string>(importsOf.SelectMany(files => files).Where(path => !IsShippedWithSdk(path)));
+        var added = new HashSet<string>(PathComparer);
+        while (pending.TryDequeue(out var path))
+        {
+            if (!added.Add(path))
+                continue;
+            foreach (var imported in importsOf[path])
+                pending.Enqueue(imported);
+        }
+
+        return added;
+    }
+
+    /// <summary>Gives a path the separators of this system. Build files may use a backslash on every system.</summary>
+    internal static string WithSystemSeparators(string path) =>
+        OperatingSystem.IsWindows() ? path : path.Replace('\\', Path.DirectorySeparatorChar);
+
+    internal static bool IsWithin(string path, string directory)
     {
         var relative = Path.GetRelativePath(directory, path);
         return !Path.IsPathRooted(relative)

@@ -31,7 +31,7 @@ public class WorkspaceLoaderObjIsolation
         Environment.SetEnvironmentVariable(EnvVar, null);
         try
         {
-            WorkspaceLoader.ResolveIsolatedObjPath().ShouldBeNull();
+            LoadProperties.ResolveIsolatedObjPath().ShouldBeNull();
         }
         finally
         {
@@ -46,7 +46,7 @@ public class WorkspaceLoaderObjIsolation
         Environment.SetEnvironmentVariable(EnvVar, "1");
         try
         {
-            var path = WorkspaceLoader.ResolveIsolatedObjPath();
+            var path = LoadProperties.ResolveIsolatedObjPath();
             path.ShouldNotBeNull();
             path!.ShouldStartWith(Path.Combine(Path.GetTempPath(), "rt-obj"), Case.Insensitive);
             path.ShouldContain(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));

@@ -62,6 +62,9 @@ internal static class HostServiceRegistration
                             cacheEvent.ChangedInputCount,
                             string.Join(", ", cacheEvent.ChangedInputs ?? []));
                     }
+
+                    if (cacheEvent.ReuseDoubt is { } doubt)
+                        logger.RtInfo("[workspace-cache] The next request will load again: {Doubt}", doubt);
                 },
                 exception => logger.RtWarning(
                     "[workspace-cache] Could not write instrumentation trace: {Message}",
@@ -70,7 +73,8 @@ internal static class HostServiceRegistration
         services.AddSingleton(sp => new ReadOnlyWorkspaceSessionCache(
             sp.GetRequiredService<IWorkspaceSnapshotLoader>(),
             sp.GetRequiredService<IWorkspaceInputFingerprint>(),
-            sp.GetRequiredService<IWorkspaceCacheTelemetry>()));
+            sp.GetRequiredService<IWorkspaceCacheTelemetry>(),
+            evaluationEvidence: new WorkspaceEvaluationEvidence()));
         services.AddSingleton<IReadOnlyWorkspaceSessions>(
             sp => sp.GetRequiredService<IWorkspaceSessionFactory>() is WorkspaceLoader
                 ? sp.GetRequiredService<ReadOnlyWorkspaceSessionCache>()

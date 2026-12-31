@@ -182,14 +182,15 @@ vulnerability data could not be read. They are left as they are, and so are `Par
 - Two projects at the root of a `.slnx` file with the same `DisplayName`. MSBuild refuses to build such a
   solution, but the load accepts it.
 - A response file or solution build file outside the repository that changes after the load, while the
-  loaded workspace is reused.
+  loaded workspace is reused because its files alone prove it. The evaluation of
+  [ADR-0113](0113-reuse-after-evaluating-again.md) covers these files.
 
 The other conditions do not change. Every imported build file is hashed as a required input
 before it is read, all captures must agree, and the check that runs after semantic work accepts a
 non-reusable capture only if it is identical to the one the load accepted.
 
-Reuse does not change. A non-reusable workspace is loaded again for every request and is never
-served from the cache.
+This decision does not change reuse. [ADR-0113](0113-reuse-after-evaluating-again.md) decides when a
+workspace that is non-reusable here can still be served from the cache.
 
 | What prevents reuse | Completeness |
 | --- | --- |
@@ -215,7 +216,8 @@ applied, so they are not accepted.
   these targets gives `Partial` until the new form is added.
 - Packages that declare their own build task, such as coverlet.msbuild and Shouldly, keep their
   projects `Partial`.
-- Projects with package build files still load again for each request.
+- Projects with package build files are reused only under
+  [ADR-0113](0113-reuse-after-evaluating-again.md).
 - A project that uses one of the known causes becomes `Partial` although it was `Complete` before. The
   message says which file to change.
 - Each load evaluates a project once more than before, or once more for each target framework.

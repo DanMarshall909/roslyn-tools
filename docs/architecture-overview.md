@@ -257,6 +257,10 @@ logger from that component. See
 A load that is thrown away is reported with its reason and the inputs that
 changed. Binaries that no project can use are checked by a file stamp instead of
 by content. See [ADR-0112](adr/0112-file-stamps-for-unused-binaries.md).
+When the files alone do not prove that a loaded workspace is current, its projects
+are evaluated again, and it is reused only if nothing differs and every build step
+of a load is known to repeat its result. See
+[ADR-0113](adr/0113-reuse-after-evaluating-again.md).
 Reusable logger extensions and the CLI console bridge now share a pure
 diagnostic template formatter in Core; the logger extensions do not call the
 console bridge. See [ADR-0067](adr/0067-pure-diagnostic-template-formatting.md).
@@ -1087,7 +1091,7 @@ status indeterminate. No new apply or operation ID is created automatically.
 
 Under [ADR-0110](adr/0110-single-shared-engine.md), at most one `rt` process per user holds a loaded workspace. An operating-system lock on `engine.lock` in the state directory (`~/.rt`, or `RT_STATE_DIR`) is the authority. The daemon is on by default and holds that lock for its life. MCP hosts never load a workspace; an unavailable daemon is a typed error. A CLI command that must run in process asks the daemon to finish and stop, then holds the lock until it exits. Setting `daemon.enabled=false` or `RT_DAEMON_EXPERIMENT=0` gives up the guarantee.
 
-The daemon accepts many clients and runs one operation at a time. Requests have no response deadline. Each connection starts with a greeting, only a request that provably never ran is resent, and a mutation is never resent after dispatch. A client uses only a daemon of its own build and replaces any other. Cancelling stops waiting work, read-only work and previews; a mutation that has begun runs to its end. Waiting for another process to release the lock ends in a typed error after ten minutes. The pipe is restricted to the current user by the operating system, as [ADR-0009](adr/0009-authenticated-daemon-endpoints.md) requires. [ADR-0017](adr/0017-bounded-read-only-workspace-reuse.md) still governs the bounded, fingerprint-validated read-only cache.
+The daemon accepts many clients and runs one operation at a time. Requests have no response deadline. Each connection starts with a greeting, only a request that provably never ran is resent, and a mutation is never resent after dispatch. A client uses only a daemon of its own build and replaces any other. Cancelling stops waiting work, read-only work and previews; a mutation that has begun runs to its end. Waiting for another process to release the lock ends in a typed error after ten minutes. The pipe is restricted to the current user by the operating system, as [ADR-0009](adr/0009-authenticated-daemon-endpoints.md) requires. [ADR-0017](adr/0017-bounded-read-only-workspace-reuse.md) still governs the bounded, fingerprint-validated read-only cache, with the evaluation that [ADR-0113](adr/0113-reuse-after-evaluating-again.md) adds.
 
 The CLI binds application arguments locally, and typed application adapters use
 structured daemon RPC to invoke ports. The daemon understands typed requests only:
