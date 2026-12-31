@@ -74,7 +74,8 @@ RT-016; the adapter-owned invariant above applies to the legacy field.
 The primer's gate, entry point and hot commands are `rt` commands, which an MCP
 agent cannot run. The primer now also carries `mcpNote` (the calling rules in
 one line) and `mcpTools` (the names of the read tools to start with). Both hosts
-still return the same primer. The list is static, like the hot commands, and a
+still return the same primer, except that an MCP host leaves out of `mcpTools`
+any tool its policy hides. The list is static, like the hot commands, and a
 test checks each name against the tools an untrusted MCP host offers. See
 [ADR-0080](0080-official-mcp-sdk-transport.md) for the handshake instructions
 and why the list holds names instead of example calls.

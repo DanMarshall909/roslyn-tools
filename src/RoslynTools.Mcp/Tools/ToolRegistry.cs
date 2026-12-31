@@ -28,6 +28,11 @@ internal sealed class ToolRegistry
         return [.. _schemaBuilder.Build()];
     }
 
+    public bool Offers(string toolName)
+    {
+        return _adapter.Offers(toolName);
+    }
+
     public Task<ToolResult> InvokeAsync(
         string toolName,
         JsonElement arguments,

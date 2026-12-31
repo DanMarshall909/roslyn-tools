@@ -57,10 +57,21 @@ start with as `mcpTools`, beside its `rt` commands, so CLI and MCP still return
 one primer ([ADR-0007](0007-host-neutral-command-contracts.md)). `mcpTools`
 holds plain tool names only. Example calls written as JSON inside a string were
 rejected: the serializer escapes each quotation mark and angle bracket to six
-characters, which took the primer past its 400-token target. Tests check that
+characters, which took the primer past its 400-token target.
+
+Both texts name a tool only when the host offers it. An MCP policy
+(`enabledTools`, `disabledTools`) or missing trust can hide a tool, and an agent
+told to call a hidden tool gets an unknown-tool error. The host builds the
+instructions from the tools it offers, and filters `mcpTools` in the MCP
+adapter, because the shared primer cannot know what one host offers. So a host
+with a narrowed policy returns a shorter `mcpTools` than the CLI does; the
+rules that name no tool always stay. Known limit: a policy that offers `prime`
+and none of the tools it names leaves `mcpNote` pointing at an empty list.
+Tests check that
 every tool either text names is offered by a host with no trusted repository
-(such a host hides the tools that change code), that the MCP fields need no
-escaping, and that the primer stays under 1,600 bytes.
+(such a host hides the tools that change code), that a narrowed policy leaves
+only its own tools in both texts, that the MCP fields need no escaping, and
+that the primer stays under 1,600 bytes.
 
 ## Consequences
 
