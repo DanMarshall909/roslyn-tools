@@ -295,7 +295,7 @@ internal sealed class PackageBuildFiles
         }
     }
 
-    private static string FindSdkRoot(Project evaluated)
+    internal static string FindSdkRoot(Project evaluated)
     {
         var toolsPath = FindToolsPath(evaluated);
         var sdkFolder = Path.GetDirectoryName(toolsPath);
@@ -310,7 +310,7 @@ internal sealed class PackageBuildFiles
     private static string FindToolsPath(Project evaluated) => Path.TrimEndingDirectorySeparator(
         Path.GetFullPath(evaluated.ProjectCollection.GetToolset(evaluated.ToolsVersion).ToolsPath));
 
-    private static bool IsWithin(string path, string directory)
+    internal static bool IsWithin(string path, string directory)
     {
         var relative = Path.GetRelativePath(directory, path);
         return !Path.IsPathRooted(relative)

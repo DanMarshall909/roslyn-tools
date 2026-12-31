@@ -95,6 +95,21 @@ internal static class RealBuildSettings
             .Where(path => File.Exists(path) && ChangesSolutionBuild(path));
     }
 
+    /// <summary>Lists every path where a file could change the build of the solution, whether it exists or not.</summary>
+    internal static IEnumerable<string> ListSolutionBuildCandidates(string solutionPath)
+    {
+        var folder = Path.GetDirectoryName(solutionPath)!;
+        var name = Path.GetFileName(solutionPath);
+        return SharedSolutionFiles.SelectMany(file => ListUpwards(folder, file))
+            .Append(Path.Combine(folder, $"before.{name}.targets"))
+            .Append(Path.Combine(folder, $"after.{name}.targets"))
+            .Concat(ListResponseFileCandidates(folder));
+    }
+
+    /// <summary>Lists every path where MSBuild looks for options for a folder, whether the file exists or not.</summary>
+    internal static IEnumerable<string> ListResponseFileCandidates(string directory) =>
+        ListUpwards(directory, InheritedResponseFileName).Append(Path.Combine(directory, FolderResponseFileName));
+
     private static bool ChangesSolutionBuild(string path)
     {
         try
@@ -120,15 +135,12 @@ internal static class RealBuildSettings
             ? element.Elements().All(property => !IsPassedToProjects(property.Name.LocalName))
             : BuildFileInertness.HasName(element, "Target") && element.Elements().All(BuildFileInertness.IsMessage);
 
-    private static string? FindUpwards(string directory, string name)
+    private static string? FindUpwards(string directory, string name) =>
+        ListUpwards(directory, name).FirstOrDefault(File.Exists);
+
+    private static IEnumerable<string> ListUpwards(string directory, string name)
     {
         for (var folder = new DirectoryInfo(directory); folder is not null; folder = folder.Parent)
-        {
-            var path = Path.Combine(folder.FullName, name);
-            if (File.Exists(path))
-                return path;
-        }
-
-        return null;
+            yield return Path.Combine(folder.FullName, name);
     }
 }

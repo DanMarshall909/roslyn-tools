@@ -695,6 +695,7 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
 
         before.Reusable.ShouldBeTrue();
         after.Reusable.ShouldBeFalse();
+        after.EvaluationCanDecide.ShouldBeFalse();
         after.Value.ShouldNotBe(before.Value);
     }
 
@@ -787,6 +788,7 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
         var result = await fingerprint.CaptureAsync(identity, solution: null, CancellationToken.None);
 
         result.Reusable.ShouldBeFalse();
+        result.EvaluationCanDecide.ShouldBeTrue();
     }
 
     [Theory]
@@ -1290,6 +1292,7 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
 
         before.Reusable.ShouldBeTrue();
         after.Reusable.ShouldBeFalse();
+        after.EvaluationCanDecide.ShouldBeFalse();
         after.Value.ShouldNotBe(before.Value);
     }
 
@@ -3256,6 +3259,168 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
     }
 
     [Fact]
+    public async Task unproven_files_are_reused_when_the_projects_evaluate_the_same_again()
+    {
+        var evaluation = new StubEvaluation();
+
+        var (loader, _) = await AcquireTwiceAsync(evaluation);
+
+        loader.LoadCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task projects_that_evaluate_differently_are_loaded_again()
+    {
+        var evaluation = new StubEvaluation();
+
+        var (loader, _) = await AcquireTwiceAsync(
+            evaluation, (_, _) => evaluation.Current = new WorkspaceEvaluation("changed", null));
+
+        loader.LoadCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task projects_that_become_doubtful_are_loaded_again()
+    {
+        var evaluation = new StubEvaluation();
+
+        var (loader, _) = await AcquireTwiceAsync(
+            evaluation, (_, _) => evaluation.Current = new WorkspaceEvaluation(null, "a custom step"));
+
+        loader.LoadCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task changed_files_are_loaded_again_even_when_the_projects_evaluate_the_same()
+    {
+        var (loader, _) = await AcquireTwiceAsync(
+            new StubEvaluation(), (fingerprint, _) => fingerprint.CaptureResults.Enqueue("changed"));
+
+        loader.LoadCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task files_that_change_during_the_evaluation_are_loaded_again()
+    {
+        var (loader, _) = await AcquireTwiceAsync(
+            new StubEvaluation(),
+            (fingerprint, solutionPath) =>
+            {
+                fingerprint.CaptureResults.Enqueue(solutionPath);
+                fingerprint.CaptureResults.Enqueue("changed");
+            });
+
+        loader.LoadCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task an_unproven_input_that_evaluation_cannot_settle_is_loaded_again()
+    {
+        var evaluation = new StubEvaluation();
+
+        var (loader, telemetry) = await AcquireTwiceAsync(evaluation, evaluationCanDecide: false);
+
+        loader.LoadCount.ShouldBe(2);
+        telemetry.Events[0].ReuseDoubt.ShouldBe("an unproven input");
+        evaluation.CollectCount.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task an_unproven_input_that_appears_later_is_loaded_again()
+    {
+        var (loader, _) = await AcquireTwiceAsync(
+            new StubEvaluation(), (fingerprint, _) => fingerprint.EvaluationCanDecide = false);
+
+        loader.LoadCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task projects_that_changed_while_loading_are_loaded_again_with_the_reason()
+    {
+        var evaluation = new StubEvaluation();
+        evaluation.Results.Enqueue(new WorkspaceEvaluation("before", null));
+        evaluation.Results.Enqueue(new WorkspaceEvaluation("after", null));
+
+        var (loader, telemetry) = await AcquireTwiceAsync(evaluation);
+
+        loader.LoadCount.ShouldBe(2);
+        telemetry.Events[0].ReuseDoubt.ShouldNotBeNull().ShouldContain("changed while the solution was loading");
+    }
+
+    [Fact]
+    public async Task a_doubt_is_traced_with_the_load_it_belongs_to()
+    {
+        var evaluation = new StubEvaluation { Current = new WorkspaceEvaluation(null, "a custom step") };
+
+        var (loader, telemetry) = await AcquireTwiceAsync(evaluation);
+
+        loader.LoadCount.ShouldBe(2);
+        telemetry.Events[0].Reason.ShouldBeNull();
+        telemetry.Events[0].ReuseDoubt.ShouldBe("a custom step");
+    }
+
+    [Fact]
+    public async Task proven_files_are_reused_without_evaluating_the_projects()
+    {
+        var evaluation = new StubEvaluation();
+
+        var (loader, _) = await AcquireTwiceAsync(evaluation, filesAreProven: true);
+
+        loader.LoadCount.ShouldBe(1);
+        evaluation.CollectCount.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task a_need_to_evaluate_that_only_the_loaded_solution_shows_counts_for_the_next_load()
+    {
+        using var root = new TemporaryDirectory();
+        var solutionPath = root.CreateSolution("App.slnx");
+        using var trust = RepositoryTrustContext.UseExplicitTrust(root.Path);
+        var loader = new StubLoader();
+        var fingerprint = new StubFingerprint { EvaluationCanDecide = true };
+        const int withLoadedSolution = 2;
+        for (var load = 0; load < 2; load++)
+        {
+            for (var capture = 0; capture < 4; capture++)
+                fingerprint.ReusableResults.Enqueue(capture != withLoadedSolution);
+        }
+        using IDisposable cacheLifetime = new ReadOnlyWorkspaceSessionCache(
+            loader, fingerprint, new RecordingTelemetry(), evaluationEvidence: new StubEvaluation());
+        var cache = (ReadOnlyWorkspaceSessionCache)cacheLifetime;
+
+        for (var request = 0; request < 3; request++)
+            (await cache.AcquireAsync(solutionPath)).Dispose();
+
+        loader.LoadCount.ShouldBe(2);
+    }
+
+    private static async Task<(StubLoader Loader, RecordingTelemetry Telemetry)> AcquireTwiceAsync(
+        StubEvaluation evaluation,
+        Action<StubFingerprint, string>? change = null,
+        bool evaluationCanDecide = true,
+        bool filesAreProven = false)
+    {
+        using var root = new TemporaryDirectory();
+        var solutionPath = root.CreateSolution("App.slnx");
+        using var trust = RepositoryTrustContext.UseExplicitTrust(root.Path);
+        var loader = new StubLoader();
+        var telemetry = new RecordingTelemetry();
+        var fingerprint = new StubFingerprint
+        {
+            AlwaysReusable = filesAreProven,
+            EvaluationCanDecide = evaluationCanDecide
+        };
+        using IDisposable cacheLifetime = new ReadOnlyWorkspaceSessionCache(
+            loader, fingerprint, telemetry, evaluationEvidence: evaluation);
+        var cache = (ReadOnlyWorkspaceSessionCache)cacheLifetime;
+
+        (await cache.AcquireAsync(solutionPath)).Dispose();
+        change?.Invoke(fingerprint, solutionPath);
+        (await cache.AcquireAsync(solutionPath)).Dispose();
+        return (loader, telemetry);
+    }
+
+    [Fact]
     public async Task entry_that_cannot_be_reused_is_loaded_again_without_checking_it_first()
     {
         using var root = new TemporaryDirectory();
@@ -4348,6 +4513,8 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
         internal string EnvironmentIdentity { get; set; } = "environment";
         internal Queue<string> CaptureResults { get; } = new();
         internal Queue<bool> ReusableResults { get; } = new();
+        internal bool AlwaysReusable { get; init; } = true;
+        internal bool EvaluationCanDecide { get; set; }
         internal Queue<string> EnvironmentIdentities { get; } = new();
         internal Queue<IReadOnlyDictionary<string, string>> InputStates { get; } = new();
         internal int CaptureCount { get; private set; }
@@ -4372,11 +4539,25 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
             var value = CaptureResults.TryDequeue(out var result)
                 ? result
                 : identity.SolutionPath;
-            var reusable = !ReusableResults.TryDequeue(out var nextReusable) || nextReusable;
+            var reusable = ReusableResults.TryDequeue(out var nextReusable) ? nextReusable : AlwaysReusable;
             return Task.FromResult(new WorkspaceInputFingerprintResult(
                 value,
                 reusable,
-                InputStates: InputStates.TryDequeue(out var states) ? new WorkspaceInputStates(states) : null));
+                InputStates: InputStates.TryDequeue(out var states) ? new WorkspaceInputStates(states) : null,
+                EvaluationObstacle: EvaluationCanDecide ? null : "an unproven input"));
+        }
+    }
+
+    private sealed class StubEvaluation : IWorkspaceEvaluationEvidence
+    {
+        internal WorkspaceEvaluation Current { get; set; } = new("same", null);
+        internal Queue<WorkspaceEvaluation> Results { get; } = new();
+        internal int CollectCount { get; private set; }
+
+        public Task<WorkspaceEvaluation> CollectAsync(string solutionPath, CancellationToken cancellationToken)
+        {
+            CollectCount++;
+            return Task.FromResult(Results.TryDequeue(out var next) ? next : Current);
         }
     }
 
@@ -4601,7 +4782,7 @@ public sealed class ReadOnlyWorkspaceSessionCacheTests
     {
         private readonly ConcurrentQueue<WorkspaceCacheEvent> _events = new();
 
-        internal IReadOnlyList<WorkspaceCacheEvent> Events => _events.ToArray();
+        internal WorkspaceCacheEvent[] Events => _events.ToArray();
 
         public void Record(WorkspaceCacheEvent cacheEvent) => _events.Enqueue(cacheEvent);
     }
