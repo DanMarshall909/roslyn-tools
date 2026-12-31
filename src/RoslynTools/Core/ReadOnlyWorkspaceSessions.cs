@@ -100,7 +100,8 @@ internal readonly record struct WorkspaceInputFingerprintResult(
     bool SnapshotConsistent = true,
     IReadOnlyList<string>? NonReusableBuildInputPaths = null,
     bool HasUnattributedReuseBlocker = false,
-    IReadOnlySet<string>? OutputLayoutPaths = null);
+    IReadOnlySet<string>? OutputLayoutPaths = null,
+    WorkspaceInputStates? InputStates = null);
 
 internal interface IWorkspaceEnvironmentIdentity
 {
@@ -119,14 +120,29 @@ internal enum WorkspaceCacheEventKind
     Hit,
     Refresh,
     Evict,
-    Dispose
+    Dispose,
+
+    /// <summary>A load was thrown away because its inputs changed while it ran.</summary>
+    Discard
 }
 
 internal sealed record WorkspaceCacheEvent(
     WorkspaceCacheEventKind Kind,
     string IdentityHash,
     string? SourceRevision,
-    long LoadCount);
+    long LoadCount)
+{
+    /// <summary>Why a load was thrown away.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reason { get; init; }
+
+    /// <summary>The first inputs that changed, relative to the worktree where they are inside it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ChangedInputs { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ChangedInputCount { get; init; }
+}
 
 internal interface IWorkspaceCacheTelemetry
 {
@@ -377,6 +393,21 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         ],
         StringComparer.OrdinalIgnoreCase);
 
+    private static readonly HashSet<string> BinaryExtensions = new(
+        [".dll", ".exe", ".winmd"],
+        StringComparer.OrdinalIgnoreCase);
+
+    private const string ArtifactsFolderName = "artifacts";
+    private const string SharedBuildPropertiesFileName = "Directory.Build.props";
+
+    /// <summary>Build files that MSBuild imports into every project below their folder.</summary>
+    private static readonly string[] SharedBuildFileNames =
+    [
+        SharedBuildPropertiesFileName,
+        "Directory.Build.targets",
+        "Directory.Packages.props"
+    ];
+
     private static readonly string[] MsBuildWildcardHookFamilies =
     [
         Path.Combine("Imports", "Microsoft.Common.props"),
@@ -409,6 +440,11 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
     private readonly Func<string?> _getUserProfileDirectory;
     private readonly object _systemHookBaselineLock = new();
     private MsBuildSystemHookBaseline _systemHookBaseline;
+
+    internal Func<string, FileStamp?> ReadStamp { get; init; } = FileStamp.TryRead;
+
+    /// <summary>Told the path of every file whose content is read into the fingerprint.</summary>
+    internal Action<string>? ContentRead { get; init; }
 
     internal WorkspaceInputFingerprint(IWorkspaceEnvironmentIdentity environmentIdentity)
         : this(
@@ -606,7 +642,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Append(hash, "rt.workspace.inputs.v1");
+        Append(hash, "rt.workspace.inputs.v2");
         Append(hash, identity.RepositoryId);
         Append(hash, identity.WorktreeRoot);
         Append(hash, identity.SolutionPath);
@@ -619,18 +655,14 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             cancellationToken);
         Append(hash, discovery.Reusable ? "reusable" : "non-reusable");
 
+        var states = new Dictionary<string, string>(discovery.Paths.Count, PathComparer);
         foreach (var path in discovery.Paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var state = await CaptureInputStateAsync(path, discovery, cancellationToken);
+            states[path] = state;
             Append(hash, path);
-            if (File.Exists(path))
-            {
-                Append(hash, "file");
-                await AppendStableFileAsync(hash, path, cancellationToken);
-                continue;
-            }
-
-            Append(hash, Directory.Exists(path) ? "directory" : "missing");
+            Append(hash, state);
         }
 
         foreach (var value in discovery.Values ?? Array.Empty<string>())
@@ -638,6 +670,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             cancellationToken.ThrowIfCancellationRequested();
             Append(hash, "semantic-value");
             Append(hash, value);
+            states[value[..value.LastIndexOf('\0')].Replace('\0', ' ')] = value;
         }
 
         var snapshotConsistent = solution is null
@@ -648,7 +681,46 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             snapshotConsistent,
             discovery.NonReusableBuildInputPaths,
             discovery.HasUnattributedReuseBlocker,
-            discovery.OutputLayoutPaths);
+            discovery.OutputLayoutPaths,
+            new WorkspaceInputStates(states));
+    }
+
+    private async Task<string> CaptureInputStateAsync(
+        string path,
+        SemanticInputDiscovery discovery,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path))
+            return Directory.Exists(path) ? "directory" : "missing";
+        if (discovery.UnusedBinaries?.Contains(path) == true
+            && await ReadSettledStampAsync(path, cancellationToken) is { } stamp)
+        {
+            return $"stamp {stamp}";
+        }
+
+        return "file " + await HashStableFileAsync(
+            path,
+            discovery.GitConfigurationPaths?.Contains(path) == true
+                ? GitConfigurationContent.WithoutBranchSections
+                : null,
+            cancellationToken);
+    }
+
+    /// <summary>Waits out a change that is so recent that another write could leave the stamp the same.</summary>
+    private async Task<FileStamp?> ReadSettledStampAsync(string path, CancellationToken cancellationToken)
+    {
+        // The clock is read first: a pause after the stamp must not make a recent change look old.
+        var now = DateTime.UtcNow;
+        if (ReadStamp(path) is not { } stamp)
+            return null;
+        if (stamp.IsSettledAt(now))
+            return stamp;
+        if (stamp.IsAheadOf(now + FileStamp.SettleTime))
+            return null;
+
+        await Task.Delay(FileStamp.SettleTime * 2, cancellationToken);
+        now = DateTime.UtcNow;
+        return ReadStamp(path) is { } settled && settled.IsSettledAt(now) ? settled : null;
     }
 
     private async Task<SemanticInputDiscovery> DiscoverSemanticInputsAsync(
@@ -668,18 +740,20 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             .Distinct(PathComparer)
             .ToArray();
         var defaultOutputDirectories = ReadDefaultProjectOutputDirectories(projectPaths);
-        var paths = new HashSet<string>(PathComparer);
-        foreach (var path in EnumerateRelevantRepositoryFiles(
-                         identity.WorktreeRoot,
-                         defaultOutputDirectories)
-                     .Concat(solution is null ? [] : EnumerateSolutionInputs(solution))
-                     .Append(identity.SolutionPath))
-        {
-            var fullPath = Path.GetFullPath(path);
-            paths.Add(fullPath);
-        }
+        var paths = EnumerateRelevantRepositoryFiles(identity.WorktreeRoot, defaultOutputDirectories)
+            .Select(Path.GetFullPath)
+            .ToHashSet(PathComparer);
+        var repositoryBinaries = paths
+            .Where(path => BinaryExtensions.Contains(Path.GetExtension(path)))
+            .ToArray();
+        var namedPaths = (solution is null ? [] : EnumerateSolutionInputs(solution))
+            .Append(identity.SolutionPath)
+            .Select(Path.GetFullPath)
+            .ToHashSet(PathComparer);
+        paths.UnionWith(namedPaths);
 
         paths.UnionWith(solutionProjects.Paths);
+        paths.UnionWith(projectPaths.Select(Path.GetFullPath));
         var gitInputs = await ReadGitSemanticInputsAsync(
             identity.WorktreeRoot,
             projectPaths.Select(Path.GetDirectoryName).Where(path => path is not null).Cast<string>(),
@@ -744,6 +818,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             }
         }
 
+        var declaredBuildInputs = new Dictionary<string, DeclaredBuildInputs>(PathComparer);
         var parsedBuildInputs = new HashSet<string>(PathComparer);
         while (buildInputs.TryDequeue(out var buildInput))
         {
@@ -756,6 +831,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 nonReusableBuildInputPaths.Add(buildInput);
             if (references.OnlyMovesOutput)
                 outputLayoutPaths.Add(buildInput);
+            namedPaths.UnionWith(references.Paths);
+            declaredBuildInputs[buildInput] = references;
             foreach (var referencedPath in references.Paths)
             {
                 var added = paths.Add(referencedPath);
@@ -784,7 +861,124 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 ? null
                 : nonReusableBuildInputPaths.OrderBy(path => path, PathComparer).ToArray(),
             hasUnattributedReuseBlocker,
-            outputLayoutPaths.Count == 0 ? null : outputLayoutPaths);
+            outputLayoutPaths.Count == 0 ? null : outputLayoutPaths,
+            FindUnusedBinaries(
+                repositoryBinaries,
+                namedPaths,
+                projectPaths,
+                paths.Where(IsBuildInput).ToArray(),
+                declaredBuildInputs),
+            gitInputs.GitConfigurationPaths);
+    }
+
+    /// <summary>
+    ///     Finds the binaries in the repository that no project can use: nothing names them, and they are not
+    ///     in the folder of a project that the solution reaches. A project's default items cover its folder.
+    ///     A path that cannot be worked out counts for everything that it could mean.
+    /// </summary>
+    private static HashSet<string> FindUnusedBinaries(
+        IEnumerable<string> repositoryBinaries,
+        HashSet<string> namedPaths,
+        IEnumerable<string> projectPaths,
+        string[] buildInputs,
+        Dictionary<string, DeclaredBuildInputs> declaredBuildInputs)
+    {
+        var usedFolders = new HashSet<string>(PathComparer);
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedNamePatterns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reached = new HashSet<string>(PathComparer);
+        var pending = new Queue<string>(projectPaths.Select(Path.GetFullPath));
+        var buildInputsByName = buildInputs.ToLookup(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
+        var projectExtensions = buildInputs
+            .Where(path => Path.GetFileName(path).Contains("proj.", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var usesArtifactsFolder = false;
+        while (pending.TryDequeue(out var buildInput))
+        {
+            if (!reached.Add(buildInput))
+                continue;
+            if (IsProjectInput(buildInput))
+            {
+                var directory = Path.GetDirectoryName(buildInput);
+                usedFolders.Add(directory!);
+
+                // MSBuild imports <project file>.*.props and .targets from the intermediate folder.
+                var extensionPrefix = Path.GetFileName(buildInput) + '.';
+                foreach (var extension in projectExtensions.Where(path =>
+                             Path.GetFileName(path).StartsWith(extensionPrefix, StringComparison.OrdinalIgnoreCase)))
+                {
+                    pending.Enqueue(extension);
+                }
+
+                for (; directory is not null; directory = Path.GetDirectoryName(directory))
+                {
+                    foreach (var name in SharedBuildFileNames)
+                        pending.Enqueue(Path.Combine(directory, name));
+                }
+            }
+
+            if (!declaredBuildInputs.TryGetValue(buildInput, out var declared))
+            {
+                // Build files in output folders are not followed, so one that is there can name anything.
+                if (File.Exists(buildInput))
+                    return [];
+                continue;
+            }
+
+            var uncertain = declared.Uncertain;
+            if (uncertain.IsAnything)
+                return [];
+            usedFolders.UnionWith(uncertain.BinaryFolders);
+            usedNames.UnionWith(uncertain.FileNames);
+            usedNamePatterns.UnionWith(uncertain.NamePatterns);
+            usesArtifactsFolder |= uncertain.UsesArtifactsFolder;
+            foreach (var path in declared.Paths.Where(IsBuildInput)
+                         .Concat(uncertain.FileNames.SelectMany(name => buildInputsByName[name])))
+            {
+                pending.Enqueue(path);
+            }
+
+            if (uncertain.BuildFileFolders.Count == 0 && uncertain.NamePatterns.Count == 0)
+                continue;
+            foreach (var path in buildInputs.Where(path =>
+                         IsBelowAny(path, uncertain.BuildFileFolders)
+                         || UncertainInputs.MatchesAny(path, uncertain.NamePatterns)))
+            {
+                pending.Enqueue(path);
+            }
+        }
+
+        // The SDK puts the artifacts folder beside Directory.Build.props, wherever it is switched on. Without
+        // that file it is in the project's own folder.
+        if (usesArtifactsFolder)
+        {
+            usedFolders.UnionWith(reached
+                .Where(path => declaredBuildInputs.ContainsKey(path)
+                               && Path.GetFileName(path).Equals(
+                                   SharedBuildPropertiesFileName,
+                                   StringComparison.OrdinalIgnoreCase))
+                .Select(path => Path.Combine(Path.GetDirectoryName(path)!, ArtifactsFolderName)));
+        }
+
+        return repositoryBinaries
+            .Where(path => !namedPaths.Contains(path)
+                           && !usedNames.Contains(Path.GetFileName(path))
+                           && !UncertainInputs.MatchesAny(path, usedNamePatterns)
+                           && !IsBelowAny(path, usedFolders))
+            .ToHashSet(PathComparer);
+    }
+
+    private static bool IsBelowAny(string path, HashSet<string> directories)
+    {
+        for (var directory = Path.GetDirectoryName(path);
+             directory is not null;
+             directory = Path.GetDirectoryName(directory))
+        {
+            if (directories.Contains(directory))
+                return true;
+        }
+
+        return false;
     }
 
     private bool AddDefaultMsBuildWildcardHookInputs(
@@ -2110,6 +2304,19 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                     reusable = false;
                 }
 
+                // A reference can name a binary by its path, or give its hint path as an attribute.
+                if (HasName(element, "Reference"))
+                {
+                    foreach (var name in new[] { "Include", "HintPath" })
+                    {
+                        paths.UnionWith(ReadReferencedBinaries(
+                            GetAttributeValue(element, name),
+                            directory,
+                            projectDirectory,
+                            nuGetPackageRoot));
+                    }
+                }
+
                 var isProjectRelativeItem = IsProjectRelativeItem(element);
                 string? declaredPath;
                 if (isImport)
@@ -2162,13 +2369,39 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 }
             }
 
-            return new DeclaredBuildInputs(paths, reusable && !movesOutput, reusable && movesOutput);
+            return new DeclaredBuildInputs(paths, reusable && !movesOutput, reusable && movesOutput)
+            {
+                Uncertain = UncertainInputs.Read(document, directory, projectDirectory is not null)
+            };
         }
         catch (XmlException exception)
         {
             throw new IOException(
                 $"Workspace build input could not be parsed consistently: '{buildInput}'.",
                 exception);
+        }
+    }
+
+    private static IEnumerable<string> ReadReferencedBinaries(
+        string? include,
+        string directory,
+        string? projectDirectory,
+        string? nuGetPackageRoot)
+    {
+        foreach (var candidate in (include ?? string.Empty).Split(
+                     ';',
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (BinaryExtensions.Contains(Path.GetExtension(candidate))
+                && TryResolveDeclaredPath(
+                    candidate,
+                    directory,
+                    projectDirectory,
+                    nuGetPackageRoot,
+                    out var fullPath))
+            {
+                yield return fullPath;
+            }
         }
     }
 
@@ -2641,6 +2874,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         var values = new HashSet<string>(StringComparer.Ordinal);
         var configurationDigests = new Dictionary<string, string?>(PathComparer);
         var sourceLinkConfigurations = new Dictionary<string, bool>(PathComparer);
+        var gitConfigurationPaths = new HashSet<string>(PathComparer);
         var reusable = true;
         foreach (var startDirectory in projectDirectories
                      .Append(worktreeRoot)
@@ -2672,6 +2906,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                     sourceLinkConfigurationReusable = await AddSourceLinkConfigurationInputsAsync(
                         repository,
                         paths,
+                        gitConfigurationPaths,
                         cancellationToken);
                     sourceLinkConfigurations.Add(
                         repository.GitDirectory,
@@ -2698,7 +2933,8 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         return new SemanticInputDiscovery(
             paths.OrderBy(path => path, PathComparer).ToArray(),
             reusable,
-            values.OrderBy(value => value, StringComparer.Ordinal).ToArray());
+            values.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
+            GitConfigurationPaths: gitConfigurationPaths);
     }
 
     private static GitRepositoryInputState AddGitRepositoryInputs(
@@ -2844,6 +3080,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
     private async Task<bool> AddSourceLinkConfigurationInputsAsync(
         GitRepositoryLocation repository,
         HashSet<string> paths,
+        HashSet<string> gitConfigurationPaths,
         CancellationToken cancellationToken)
     {
         if (!TryGetSourceLinkConfigurationRoots(repository, paths, out var roots))
@@ -2865,6 +3102,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             }
         }
 
+        gitConfigurationPaths.UnionWith(processed);
         return true;
     }
 
@@ -3206,11 +3444,15 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
                 "--list"
             ],
             cancellationToken);
-        if (result is null || result.ExitCode != 0)
+        if (result is null
+            || result.ExitCode != 0
+            || GitConfigurationContent.WithoutBranchEntries(result.Output) is not { } settings)
+        {
             return null;
+        }
 
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(result.Output);
+        hash.AppendData(settings);
         hash.AppendData(result.Error);
         return Convert.ToHexString(hash.GetHashAndReset());
     }
@@ -3410,7 +3652,9 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         IReadOnlyList<string>? Values = null,
         IReadOnlyList<string>? NonReusableBuildInputPaths = null,
         bool HasUnattributedReuseBlocker = false,
-        IReadOnlySet<string>? OutputLayoutPaths = null);
+        IReadOnlySet<string>? OutputLayoutPaths = null,
+        IReadOnlySet<string>? UnusedBinaries = null,
+        IReadOnlySet<string>? GitConfigurationPaths = null);
 
     private enum GitRepositoryInputState
     {
@@ -3427,7 +3671,10 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
     private sealed record GitProcessResult(int ExitCode, byte[] Output, byte[] Error);
 
     private sealed record DeclaredBuildInputs(
-        IReadOnlySet<string> Paths, bool Reusable, bool OnlyMovesOutput = false);
+        IReadOnlySet<string> Paths, bool Reusable, bool OnlyMovesOutput = false)
+    {
+        internal UncertainInputs Uncertain { get; init; } = UncertainInputs.None;
+    }
 
     private sealed record SystemHookInputs(
         IReadOnlySet<string> Paths,
@@ -3566,6 +3813,11 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         }
     }
 
+    internal static string DisplayPath(string input, string worktreeRoot) =>
+        Path.IsPathFullyQualified(input) && IsPathWithinRoot(input, worktreeRoot)
+            ? Path.GetRelativePath(worktreeRoot, input)
+            : input;
+
     private static async Task<bool> IsLoadedSolutionConsistentAsync(
         Solution solution,
         CancellationToken cancellationToken)
@@ -3619,11 +3871,12 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
         return loadedText.ContentEquals(physicalText);
     }
 
-    private static async Task AppendStableFileAsync(
-        IncrementalHash hash,
+    private async Task<string> HashStableFileAsync(
         string path,
+        Func<byte[], byte[]>? selectContent,
         CancellationToken cancellationToken)
     {
+        ContentRead?.Invoke(path);
         var before = new FileInfo(path);
         var beforeLength = before.Length;
         var beforeWrite = before.LastWriteTimeUtc;
@@ -3637,13 +3890,16 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             bufferSize,
             // Stryker disable once Bitwise : these are performance hints and do not change read semantics.
             FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var buffer = new byte[bufferSize];
-        while (true)
+        byte[] hash;
+        if (selectContent is null)
         {
-            var read = await stream.ReadAsync(buffer, cancellationToken);
-            if (read == 0)
-                break;
-            hash.AppendData(buffer.AsSpan(0, read));
+            hash = await SHA256.HashDataAsync(stream, cancellationToken);
+        }
+        else
+        {
+            using var content = new MemoryStream();
+            await stream.CopyToAsync(content, cancellationToken);
+            hash = SHA256.HashData(selectContent(content.ToArray()));
         }
 
         var after = new FileInfo(path);
@@ -3654,6 +3910,7 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
             beforeWrite,
             after.LastWriteTimeUtc,
             path);
+        return Convert.ToHexString(hash);
     }
 
     internal static void EnsureFileUnchanged(
@@ -3690,6 +3947,9 @@ internal sealed class WorkspaceInputFingerprint : IWorkspaceInputFingerprint
 internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions, IDisposable
 {
     internal const int DefaultCapacity = 4;
+
+    /// <summary>How many changed inputs a trace event or an error names.</summary>
+    internal const int MaximumNamedInputs = 10;
 
     private readonly ConcurrentDictionary<WorkspaceCacheKey, CacheSlot> _slots = new();
     private readonly IWorkspaceSnapshotLoader _loader;
@@ -3845,7 +4105,7 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
                 WorkspaceInputFingerprintResult? currentFingerprint = null;
                 try
                 {
-                    if (current is not null)
+                    if (current is { Reusable: true })
                     {
                         currentFingerprint = await _fingerprint.CaptureAsync(
                             identity,
@@ -3962,6 +4222,7 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
         CancellationToken cancellationToken)
     {
         var lastFailure = "input stability could not be established";
+        IReadOnlyList<string> changedInputs = [];
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var snapshot = await _loader.LoadOwnedWorkspaceAsync(
@@ -4014,14 +4275,34 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
                     lastFailure = fullFingerprint.SnapshotConsistent
                         ? "repository inputs changed after the loaded snapshot was checked"
                         : "the loaded solution did not match its physical document inputs";
+                    changedInputs = WorkspaceInputStates.Changed(
+                        beforeRepositoryFingerprint.InputStates,
+                        finalRepositoryFingerprint.InputStates);
 
                     beforeRepositoryFingerprint = finalRepositoryFingerprint;
                 }
                 else
                 {
                     lastFailure = "repository inputs changed while the solution was loading";
+                    changedInputs = WorkspaceInputStates.Changed(
+                        beforeRepositoryFingerprint.InputStates,
+                        afterRepositoryFingerprint.InputStates);
                     beforeRepositoryFingerprint = afterRepositoryFingerprint;
                 }
+
+                changedInputs = changedInputs
+                    .Select(input => WorkspaceInputFingerprint.DisplayPath(input, identity.WorktreeRoot))
+                    .ToArray();
+                _telemetry.Record(new WorkspaceCacheEvent(
+                    WorkspaceCacheEventKind.Discard,
+                    key.IdentityHash,
+                    sourceRevision,
+                    Volatile.Read(ref _loadCount))
+                {
+                    Reason = lastFailure,
+                    ChangedInputs = changedInputs.Take(MaximumNamedInputs).ToArray(),
+                    ChangedInputCount = changedInputs.Count
+                });
             }
             catch
             {
@@ -4034,7 +4315,12 @@ internal sealed class ReadOnlyWorkspaceSessionCache : IReadOnlyWorkspaceSessions
 
         throw new IOException(
             $"Workspace inputs for '{identity.SolutionPath}' changed repeatedly during load; "
-            + $"no stable snapshot was served ({lastFailure}).");
+            + $"no stable snapshot was served ({lastFailure}{DescribeInputs(changedInputs)}).");
+
+        static string DescribeInputs(IReadOnlyList<string> inputs) => inputs.Count == 0
+            ? string.Empty
+            : ": " + string.Join(", ", inputs.Take(MaximumNamedInputs))
+              + (inputs.Count > MaximumNamedInputs ? $" and {inputs.Count - MaximumNamedInputs} more" : string.Empty);
     }
 
     private async Task TrimAsync(
