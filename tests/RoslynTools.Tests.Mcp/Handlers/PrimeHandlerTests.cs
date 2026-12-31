@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using RoslynTools.Core.CommandDescriptors;
@@ -52,5 +53,54 @@ public sealed class PrimeHandlerTests
         entry.ShouldNotBeNull();
         entry.ShouldContain("rt suggest");
         payload.RootElement.GetProperty("hotCommands").GetArrayLength().ShouldBe(6);
+    }
+
+    [Fact]
+    public async Task prime_names_the_mcp_tools_to_call_in_place_of_the_rt_commands()
+    {
+        // This host has no trusted repository, so it offers only what every MCP host offers.
+        using var provider = McpTestHost.CreateProvider();
+        using var arguments = JsonDocument.Parse("{}");
+        var registry = provider.GetRequiredService<ToolRegistry>();
+
+        var result = await registry.InvokeAsync("prime", arguments.RootElement);
+
+        result.isError.ShouldBeFalse(result.content);
+        using var payload = JsonDocument.Parse(result.content);
+        payload.RootElement.TryGetProperty("mcpNote", out var note)
+            .ShouldBeTrue("prime should say how its rules apply over MCP");
+        var noteText = note.GetString();
+        noteText.ShouldNotBeNull();
+        noteText.ShouldContain("absolute");
+        noteText.ShouldContain("preview");
+        payload.RootElement.TryGetProperty("mcpTools", out var tools)
+            .ShouldBeTrue("prime should name MCP tools beside the CLI commands");
+
+        var named = tools.EnumerateArray().Select(tool => tool.GetString()).ToArray();
+        var offered = registry.GetTools().Select(tool => tool.name).ToArray();
+        named.ShouldNotBeEmpty();
+        named.ShouldBeUnique();
+        foreach (var name in named)
+        {
+            offered.ShouldContain(name, $"prime names '{name}', which this host does not offer");
+        }
+    }
+
+    [Fact]
+    public async Task prime_mcp_guidance_needs_no_json_escaping_and_keeps_the_primer_small()
+    {
+        using var provider = McpTestHost.CreateProvider();
+        using var arguments = JsonDocument.Parse("{}");
+
+        var result = await provider.GetRequiredService<ToolRegistry>()
+            .InvokeAsync("prime", arguments.RootElement);
+
+        result.isError.ShouldBeFalse(result.content);
+        using var payload = JsonDocument.Parse(result.content);
+        // An escaped character reaches the agent as six, such as \u0022 for a quotation mark.
+        payload.RootElement.GetProperty("mcpNote").GetRawText().ShouldNotContain("\\u");
+        payload.RootElement.GetProperty("mcpTools").GetRawText().ShouldNotContain("\\u");
+        // The primer targets under 400 tokens; four bytes a token is the usual estimate.
+        Encoding.UTF8.GetByteCount(result.content).ShouldBeLessThan(1600);
     }
 }

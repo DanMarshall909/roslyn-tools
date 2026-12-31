@@ -22,7 +22,7 @@ The contract: any inspection DTO can carry a `_suggestions` init property (`[Jso
 
 **2. `rt prime` (ritual layer)**
 
-Root-level command (not `IRtCommand` — registered at root like `suggest` and `dump-help`). Its shared typed `PrimeOperation` serves CLI and MCP without MSBuild or a solution load. It returns a hardcoded gate rule, entry-point hint, and hot-command list as compact JSON (≈200 tokens) or human-readable text. The hot-command list is static — a deliberate trade-off (see Alternatives).
+Root-level command (not `IRtCommand` — registered at root like `suggest` and `dump-help`). Its shared typed `PrimeOperation` serves CLI and MCP without MSBuild or a solution load. It returns a hardcoded gate rule, entry-point hint, and hot-command list as compact JSON (≈200 tokens when written; under 400 since the 2026-12-30 amendment) or human-readable text. The hot-command list is static — a deliberate trade-off (see Alternatives).
 
 **3. Session-start hook (harness layer)**
 
@@ -68,6 +68,17 @@ outside ordinary MCP discovery. `CommandFollowOn` still carries only a name and
 reason, so this does not make the mode a populated invokable argument. General
 workflow generation and legacy `_suggestions` reconciliation remain open in
 RT-016; the adapter-owned invariant above applies to the legacy field.
+
+## 2026-12-30 amendment: MCP tool names in the primer
+
+The primer's gate, entry point and hot commands are `rt` commands, which an MCP
+agent cannot run. The primer now also carries `mcpNote` (the calling rules in
+one line) and `mcpTools` (the names of the read tools to start with). Both hosts
+still return the same primer, except that an MCP host leaves out of `mcpTools`
+any tool its policy hides. The list is static, like the hot commands, and a
+test checks each name against the tools an untrusted MCP host offers. See
+[ADR-0080](0080-official-mcp-sdk-transport.md) for the handshake instructions
+and why the list holds names instead of example calls.
 
 ## Alternatives considered
 

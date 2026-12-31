@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using RoslynTools.Configuration;
 using RoslynTools.Core.CommandDescriptors;
@@ -33,6 +34,58 @@ public sealed class McpConfigurationPolicyTests
             JsonSerializer.SerializeToElement(new { symbol = "Example" }));
         rejected.isError.ShouldBeTrue();
         rejected.content.ShouldBe("Unknown tool: source");
+    }
+
+    [Fact]
+    public async Task handshake_instructions_name_only_the_tools_a_narrowed_policy_leaves()
+    {
+        using var fixture = ConfigurationFixture.Create(
+            """{"schemaVersion":1,"mcp":{"enabledTools":["prime","outline"]}}""");
+        var options = new McpHostOptions(configuration: fixture.Resolution);
+
+        var output = await McpProtocolHarness.RunAsync(
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rt-policy-test","version":"1.0"}}}""",
+            options);
+
+        using var response = JsonDocument.Parse(
+            output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)[0]);
+        var instructions = response.RootElement.GetProperty("result")
+            .GetProperty("instructions").GetString();
+        instructions.ShouldNotBeNull();
+        Regex.Matches(instructions, "`([a-z][a-z_]*)`")
+            .Select(match => match.Groups[1].Value)
+            .Where(name => name != "solution")
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ShouldBe(["outline", "prime"]);
+        // The rules that name no tool still hold, so they stay.
+        instructions.ShouldContain("`solution`");
+        instructions.ShouldContain("preview");
+    }
+
+    [Theory]
+    [InlineData("""{"enabledTools":["prime","outline"]}""", "outline")]
+    [InlineData(
+        """{"disabledTools":["suggest_command","search_symbols"]}""",
+        "describe,outline,relationships,source")]
+    public async Task prime_names_only_the_tools_a_narrowed_policy_leaves(string policy, string expected)
+    {
+        using var fixture = ConfigurationFixture.Create(
+            $$"""{"schemaVersion":1,"mcp":{{policy}}}""");
+        var options = new McpHostOptions(configuration: fixture.Resolution);
+        using var provider = McpTestHost.CreateProvider(options);
+
+        var result = await provider.GetRequiredService<ToolRegistry>()
+            .InvokeAsync("prime", JsonSerializer.SerializeToElement(new { }));
+
+        result.isError.ShouldBeFalse(result.content);
+        using var payload = JsonDocument.Parse(result.content);
+        payload.RootElement.GetProperty("mcpTools").EnumerateArray()
+            .Select(tool => tool.GetString())
+            .ShouldBe(expected.Split(','));
+        result.structuredContent!.Value.GetProperty("mcpTools").EnumerateArray()
+            .Select(tool => tool.GetString())
+            .ShouldBe(expected.Split(','));
     }
 
     [Fact]

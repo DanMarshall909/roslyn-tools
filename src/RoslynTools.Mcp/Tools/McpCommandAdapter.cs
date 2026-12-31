@@ -131,7 +131,9 @@ internal sealed class McpCommandAdapter(
                         ? "Command failed."
                         : SerializeError(result.Error)));
 
-            return ToolResult.Structured(SerializeSuccess(result.Value, MaximumOutputBytes(descriptor)));
+            return ToolResult.Structured(SerializeSuccess(
+                ForThisHost(result.Value),
+                MaximumOutputBytes(descriptor)));
         }
         catch (RepositoryTrustRequiredException ex)
         {
@@ -157,6 +159,17 @@ internal sealed class McpCommandAdapter(
             return new ToolResult(true, ex.Message);
         }
     }
+
+    /// <summary>Whether this host lists the tool and accepts calls to it.</summary>
+    internal bool Offers(string toolName) =>
+        _descriptors.TryGetByToolName(toolName, out var descriptor)
+        && McpToolAvailability.IsAvailable(descriptor, _hostOptions);
+
+    // The primer is shared with the CLI, which cannot know what this host offers. Policy or
+    // missing trust can hide a tool the primer names, and calling it would fail as unknown.
+    private object? ForThisHost(object? value) => value is PrimeResult primer
+        ? primer with { McpTools = [.. primer.McpTools.Where(Offers)] }
+        : value;
 
     private static bool BelongsToDaemon(ApplicationCommandDescriptor descriptor) =>
         descriptor.Port is not null

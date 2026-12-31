@@ -44,6 +44,13 @@ public sealed class HostProjectionEquivalenceTests
             .Select(item => item.GetString())
             .ShouldBe(mcpPayload.GetProperty("hotCommands").EnumerateArray()
                 .Select(item => item.GetString()));
+        cli.RootElement.TryGetProperty("mcpNote", out var cliNote)
+            .ShouldBeTrue("the CLI primer should carry the MCP guidance too");
+        cliNote.GetString().ShouldBe(mcpPayload.GetProperty("mcpNote").GetString());
+        cli.RootElement.GetProperty("mcpTools").EnumerateArray()
+            .Select(item => item.GetString())
+            .ShouldBe(mcpPayload.GetProperty("mcpTools").EnumerateArray()
+                .Select(item => item.GetString()));
     }
 
     [Fact]

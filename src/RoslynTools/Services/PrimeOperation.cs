@@ -35,6 +35,19 @@ internal sealed class PrimeOperation
             "rt refactor rename \"<FQN>\" NewName --solution <slnx> --dry-run",
             "rt refactor move --type <FQN> --to-namespace <NS> --solution <slnx> --dry-run",
             "rt suggest \"<task in English>\""
+        ],
+        McpNote: "Over MCP, call these tools in place of the rt commands. Pass solution as an absolute path. "
+                 + "A tool that changes code only previews until told to apply.",
+        // Only tools that read are listed, because a host with no trusted repository does not
+        // offer the tools that change code. Each tool gives its arguments in its own schema.
+        McpTools:
+        [
+            "suggest_command",
+            "search_symbols",
+            "describe",
+            "outline",
+            "relationships",
+            "source"
         ]);
 }
 

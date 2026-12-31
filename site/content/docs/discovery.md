@@ -27,7 +27,17 @@ Run `rt suggest` without a query to classify the current Git changes and recomme
 rt prime
 ```
 
-MCP clients invoke `prime` with an empty object and receive the same structured primer. It is intended for coding agents that need the product's operating rules without loading the complete human-formatted reference.
+MCP clients invoke `prime` with an empty object and receive the same structured primer, less any tool the host does not offer. It is intended for coding agents that need the product's operating rules without loading the complete human-formatted reference.
+
+The primer serves both hosts. `hotCommands` holds `rt` commands for a CLI session. `mcpTools` names the MCP tools to start with, and `mcpNote` gives the rules for calling them. Each tool's input schema gives its arguments.
+
+An MCP client also receives short `instructions` when it connects, before it reads any tool schema:
+
+- Pass `solution` as an absolute `.sln` or `.slnx` path.
+- Find a symbol with `search_symbols`, then inspect it by its fully qualified name.
+- A tool that changes code only previews until told to apply. For most tools that is the dry-run parameter set to false; a few also need an `apply` or `reviewed` parameter.
+
+Both the instructions and `mcpTools` name only the tools the host offers. If an MCP policy hides a tool, the host leaves it out.
 
 ## Browse the canonical catalogue
 
