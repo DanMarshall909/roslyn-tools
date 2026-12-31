@@ -201,13 +201,15 @@ internal sealed class WorkspaceEvaluationEvidence : IWorkspaceEvaluationEvidence
         private void Observe(Project project, bool isLoad)
         {
             var sdkRoot = PackageBuildFiles.FindSdkRoot(project);
+            var addedToSdk = PackageBuildFiles.FindAddedToSdk(project.Imports.Select(import =>
+                (import.ImportingElement.ContainingProject.FullPath, import.ImportedProject.FullPath)));
             var sdkFiles = new Dictionary<string, bool>(PathComparer);
             // The SDK's folder can also hold packages that a restore added, and those are not the SDK's own.
             bool IsSdkFile(string file) => sdkFiles.TryGetValue(file, out var known)
                 ? known
                 : sdkFiles[file] = !PathComparer.Equals(file, project.FullPath)
                                    && PackageBuildFiles.IsWithin(Path.GetFullPath(file), sdkRoot)
-                                   && PackageBuildFiles.IsShippedWithSdk(file)
+                                   && !addedToSdk.Contains(file)
                                    && !IsInPackage(file);
 
             ObserveRestore(project);

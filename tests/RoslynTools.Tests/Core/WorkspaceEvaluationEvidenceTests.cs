@@ -170,6 +170,8 @@ public sealed class WorkspaceEvaluationEvidenceTests
     [InlineData("<ItemGroup><Reference Include=\"Vendor.Api\" /></ItemGroup>")]
     [InlineData("<ItemGroup><Reference><HintPath>other.dll</HintPath></Reference></ItemGroup>")]
     [InlineData("<ItemGroup><ProjectReference Include=\"Other.csproj\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><Analyzer Include=\"..\\Generator.dll\" /></ItemGroup>")]
+    [InlineData("<ItemGroup><TargetPathWithTargetPlatformMoniker Include=\"Extra.dll\" /></ItemGroup>")]
     [InlineData("<ItemGroup><AdditionalFiles Include=\"%(Source.Pattern)\" /></ItemGroup>")]
     [InlineData("<ItemGroup><AdditionalFiles Include=\"@(Source->'%(Pattern)')\" /></ItemGroup>")]
     [InlineData("<PropertyGroup><P>%(Source.Pattern)</P></PropertyGroup><ItemGroup><AdditionalFiles Include=\"$(P)\" /></ItemGroup>")]
@@ -210,14 +212,18 @@ public sealed class WorkspaceEvaluationEvidenceTests
         (await CollectAsync(project)).Doubt.ShouldNotBeNull().ShouldContain(expected);
     }
 
-    [Fact]
-    public async Task a_file_that_a_step_looks_for_gives_another_value()
+    [Theory]
+    [InlineData("x.txt")]
+    [InlineData("flags\\x.txt")]
+    public async Task a_file_that_a_step_looks_for_gives_another_value(string name)
     {
         using var project = await RestoredPackageProject.CreateAsync(targets: Target(BeforeCompiler,
-            "<PropertyGroup><Found Condition=\"Exists('$(MSBuildThisFileDirectory)x.txt')\">1</Found></PropertyGroup>"));
+            $"<PropertyGroup><Found Condition=\"Exists('$(MSBuildThisFileDirectory){name}')\">1</Found></PropertyGroup>"));
         var before = await CollectAsync(project);
 
-        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(project.TargetsPath)!, "x.txt"), "");
+        var file = Path.Combine(Path.GetDirectoryName(project.TargetsPath)!, Path.Combine(name.Split('\\')));
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        await File.WriteAllTextAsync(file, "");
         var after = await CollectAsync(project);
 
         after.Value.ShouldNotBeNull().ShouldNotBe(before.Value);
@@ -300,12 +306,16 @@ public sealed class WorkspaceEvaluationEvidenceTests
     }
 
     [Theory]
-    [InlineData("InitializeSourceRootMappedPaths", false)]
-    [InlineData("GenerateCode", true)]
-    public async Task a_shipped_coverage_step_may_only_ask_for_source_roots(string called, bool isDoubt)
+    [InlineData("InitializeSourceRootMappedPaths", "", false)]
+    [InlineData("GenerateCode", "", true)]
+    [InlineData(
+        "InitializeSourceRootMappedPaths",
+        "<Target Name=\"Early\" BeforeTargets=\"CoreCompile\"><PropertyGroup><_msCoverageExtensionSourceRootTargetName>GenerateCode</_msCoverageExtensionSourceRootTargetName></PropertyGroup></Target>",
+        true)]
+    public async Task a_shipped_coverage_step_may_only_ask_for_source_roots(string called, string otherTarget, bool isDoubt)
     {
         using var project = await RestoredPackageProject.CreateAsync(
-            targets: $"<Project><PropertyGroup><_msCoverageExtensionSourceRootTargetName>{called}</_msCoverageExtensionSourceRootTargetName></PropertyGroup>{CoverageStep}</Project>");
+            targets: $"<Project><PropertyGroup><_msCoverageExtensionSourceRootTargetName>{called}</_msCoverageExtensionSourceRootTargetName></PropertyGroup>{otherTarget}{CoverageStep}</Project>");
 
         ((await CollectAsync(project)).Doubt is not null).ShouldBe(isDoubt);
     }
@@ -377,6 +387,22 @@ public sealed class WorkspaceEvaluationEvidenceTests
     [InlineData("Microsoft.Common.CurrentVersion.targets", true)]
     public void a_hook_file_that_was_added_to_the_sdk_is_not_the_sdks_own(string file, bool isShipped) =>
         PackageBuildFiles.IsShippedWithSdk(Path.Combine(Path.GetTempPath(), file)).ShouldBe(isShipped);
+
+    [Fact]
+    public void what_an_added_hook_file_imports_is_not_the_sdks_own_either()
+    {
+        const string hook = "sdk/ImportAfter/Corp.targets";
+        const string shipped = "sdk/ImportAfter/Microsoft.TestPlatform.ImportAfter.targets";
+        (string, string)[] imports =
+        [
+            ("sdk/Common.targets", hook), (hook, "sdk/Corp/First.targets"),
+            ("sdk/Corp/First.targets", "sdk/Corp/Second.targets"),
+            ("sdk/Common.targets", shipped), (shipped, "sdk/TestPlatform.targets")
+        ];
+
+        PackageBuildFiles.FindAddedToSdk(imports)
+            .ShouldBe([hook, "sdk/Corp/First.targets", "sdk/Corp/Second.targets"], ignoreOrder: true);
+    }
 
     private static Task<WorkspaceEvaluation> CollectAsync(RestoredPackageProject project) =>
         ((IWorkspaceEvaluationEvidence)new WorkspaceEvaluationEvidence())

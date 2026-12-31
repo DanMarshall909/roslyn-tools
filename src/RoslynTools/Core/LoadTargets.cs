@@ -25,9 +25,10 @@ internal sealed partial class LoadTargets
     private static readonly HashSet<string> TargetAttributes = Names(
         "Name", "Condition", "BeforeTargets", "AfterTargets", "DependsOnTargets", "Label", "Returns");
 
-    // A load turns these into files of its own, and the fingerprint of a loaded solution covers those.
+    // A load turns these into documents, and a solution with a missing document is not kept. An analyzer
+    // is not one of them: a missing one is ignored until it exists.
     private static readonly HashSet<string> LoadedFileItems = Names(
-        "AdditionalFiles", "Analyzer", "Compile", "EditorConfigFiles", "FileWrites");
+        "AdditionalFiles", "Compile", "EditorConfigFiles", "FileWrites");
 
     private static readonly HashSet<string> ItemSelections = Names("Include", "Exclude", "Remove");
 
@@ -247,7 +248,7 @@ internal sealed partial class LoadTargets
     private bool IsUndisturbed(ShippedLoadStep step, XElement element, ProjectTargetInstance target)
     {
         if (step.CalledTargetProperty is { } called
-            && !Roots.Contains(_evaluated.GetPropertyValue(called)))
+            && (!Roots.Contains(_evaluated.GetPropertyValue(called)) || IsAssignedElsewhere(called, target)))
             return false;
         var package = step.PackageName(element);
         if (step.PlainNames.Select(name => ShippedLoadStep.NameFor(package, name))
@@ -451,7 +452,7 @@ internal sealed partial class LoadTargets
                     .Concat([item.Include, item.Exclude, item.Remove, item.Condition]))
                 .Append(group.Condition),
             _ => []
-        }).Concat([target.Condition, target.Inputs, target.Outputs]);
+        }).Concat([target.Condition, target.Inputs, target.Outputs, target.Returns ?? ""]);
 
     private static string PropertyKey(string name) => $"$({name})";
 

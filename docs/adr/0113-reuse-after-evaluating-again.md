@@ -60,12 +60,13 @@ use a task that another file registered. Any other target must be one of these:
 
 A target of the first kind may not set a property, or add an item, that a step of the SDK then uses. The
 SDK could look for files with it that nothing records. Items that only become files of the loaded solution,
-such as `Compile` and `Analyzer`, are allowed, because the fingerprint covers those files. What a target
+such as `Compile`, are allowed, because the fingerprint covers those files. `Analyzer` is not: a load
+ignores a missing analyzer, and nothing would notice when it appears. What a target
 includes or removes may not come from metadata or from a property that a target sets, because either can
 hold a wildcard. A property that names an item list counts as unknown until the targets run.
 
-A file that a machine adds to the SDK's own `ImportBefore` and `ImportAfter` folders is not a step of the
-SDK.
+A file that a machine adds to the SDK's own `ImportBefore` and `ImportAfter` folders is not part of the
+SDK, and neither is a file it imports.
 
 Anything else is a **doubt**, and the workspace is loaded for each request as before. So are strong-name
 keys, rulesets, custom assembly search paths, COM references, a `.NETFramework` reference without a hint

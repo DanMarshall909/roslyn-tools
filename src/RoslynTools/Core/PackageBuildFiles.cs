@@ -325,6 +325,23 @@ internal sealed class PackageBuildFiles
         || !ExtensionFolders.Contains(folder, StringComparer.OrdinalIgnoreCase)
         || ShippedExtensions.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Finds the files that were added to the SDK's extension folders, and what those files import.</summary>
+    internal static HashSet<string> FindAddedToSdk(IEnumerable<(string Importer, string Imported)> imports)
+    {
+        var importsOf = imports.ToLookup(import => import.Importer, import => import.Imported, PathComparer);
+        var pending = new Queue<string>(importsOf.SelectMany(files => files).Where(path => !IsShippedWithSdk(path)));
+        var added = new HashSet<string>(PathComparer);
+        while (pending.TryDequeue(out var path))
+        {
+            if (!added.Add(path))
+                continue;
+            foreach (var imported in importsOf[path])
+                pending.Enqueue(imported);
+        }
+
+        return added;
+    }
+
     /// <summary>Gives a path the separators of this system. Build files may use a backslash on every system.</summary>
     internal static string WithSystemSeparators(string path) =>
         OperatingSystem.IsWindows() ? path : path.Replace('\\', Path.DirectorySeparatorChar);
